@@ -120,6 +120,8 @@ export type CanonicalSnapshot = {
   room: CanonicalRoomRow;
   players: readonly CanonicalPlayerRow[];
   submissions: readonly CanonicalSubmissionRow[];
+  /** Exact Negation rows left behind only when no persisted response window is active. */
+  retiredNegationSubmissions?: readonly CanonicalSubmissionRow[];
   work: readonly CanonicalWorkRow[];
   scheduler: CanonicalSchedulerRow | null;
   scratchCount: number;
@@ -224,6 +226,64 @@ export type CanonicalW05PlayInput = {
   runtimeFence: CanonicalHeroRuntimeFence | null;
 };
 
+export type CanonicalW05StratagemEffectKind =
+  | "draw_two" | "oath" | "harvest" | "borrowed_sword" | "dismantle" | "steal"
+  | "duel" | "group" | "overindulgence" | "lightning" | "rations_depleted";
+
+/** One protected Play root and its already-constructed first continuation. */
+export type CanonicalW05StratagemRootInput = {
+  kind: "w05_stratagem_root";
+  effectKind: CanonicalW05StratagemEffectKind;
+  destination: "discard" | "held" | "judgement";
+  actorId: string;
+  tokenHash: string;
+  actionRevision: string;
+  expectedTurnSeat: number;
+  expectedTurnEpoch: number;
+  expectedPhase: string;
+  expectedPendingJson: null;
+  physicalCard: Card;
+  effectiveCard: Card;
+  targetId: string;
+  observedAtMs: number;
+  phase: string;
+  pendingJson: string | null;
+  deckJson: string;
+  discardJson: string;
+  logJson: string;
+  skillStateJson: string | null;
+  causalEnvelopeJson: string | null;
+  handJson: string;
+  judgementJson: string;
+  runtimeFence: CanonicalHeroRuntimeFence | null;
+  /** Private exact tuples observed in the same D1 snapshot before opening a fresh Negation window. */
+  retiredNegationRows: readonly CanonicalSubmissionRow[];
+};
+
+/** Atomically records an accepted/declined Cultivation choice and resumes its paid Stratagem. */
+export type CanonicalW05StratagemContinueInput = {
+  kind: "w05_stratagem_continue";
+  actorId: string;
+  tokenHash: string;
+  actionRevision: string;
+  expectedTurnSeat: number;
+  expectedTurnEpoch: number;
+  expectedPhase: "response";
+  expectedPendingJson: string;
+  observedAtMs: number;
+  choice: "apply" | "decline";
+  phase: string;
+  pendingJson: string | null;
+  deckJson: string;
+  discardJson: string;
+  logJson: string;
+  skillStateJson: string | null;
+  causalEnvelopeJson: string | null;
+  handJson: string;
+  judgementJson: string;
+  runtimeFence: CanonicalHeroRuntimeFence | null;
+};
+
 export type CanonicalTestHandPreset = {
   id: string;
   handsBySeat: Readonly<Record<number, readonly string[]>>;
@@ -261,7 +321,9 @@ export type CanonicalOperationInput =
       skillStateJson: string | null; turnStartPublicSequence: number | null;
       players: readonly CanonicalInitialDealPlayer[]; runtimeFence: CanonicalHeroRuntimeFence | null }
   | CanonicalW04TransitionInput
-  | CanonicalW05PlayInput;
+  | CanonicalW05PlayInput
+  | CanonicalW05StratagemRootInput
+  | CanonicalW05StratagemContinueInput;
 
 export type CanonicalPermit = {
   roomUuid: string;

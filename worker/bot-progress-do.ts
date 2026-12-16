@@ -825,7 +825,7 @@ function hasCanonicalW04Snapshot(snapshot: CanonicalSnapshot): boolean {
   return true;
 }
 
-function hasCanonicalW05Snapshot(snapshot: CanonicalSnapshot): boolean {
+export function hasCanonicalW05Snapshot(snapshot: CanonicalSnapshot): boolean {
   const { room } = snapshot;
   if (room.status !== "playing" || room.write_protocol !== 1 || room.turn_seat === null
     || !Number.isSafeInteger(room.turn_epoch) || room.turn_epoch < 1
@@ -837,6 +837,62 @@ function hasCanonicalW05Snapshot(snapshot: CanonicalSnapshot): boolean {
     const pending: unknown = JSON.parse(room.pending_json);
     if (!pending || typeof pending !== "object" || Array.isArray(pending)) return false;
     const value = pending as Record<string, unknown>;
+    if (value.kind === "negation_window") {
+      const continuation = value.continuation as Record<string, unknown> | undefined;
+      const effect = continuation?.effect as Record<string, unknown> | undefined;
+      const rootKinds: Record<string, string> = {
+        draw_two: "DrawTwo", oath: "Oath", harvest_target: "BumperHarvest", borrowed_sword: "BorrowedSword",
+        dismantle: "Dismantle", steal: "Steal", duel: "Duel", overindulgence: "Overindulgence",
+        rations_depleted: "RationsDepleted",
+      };
+      if (continuation?.kind !== "negation" || typeof continuation.sourceId !== "string"
+        || typeof continuation.effectTargetId !== "string" || !effect || typeof effect.kind !== "string") return false;
+      if (effect.kind === "group") {
+        const response = effect.pending as Record<string, unknown> | undefined;
+        const group = response?.continuation as Record<string, unknown> | undefined;
+        const outerHeld = continuation.heldCards as unknown[] | undefined;
+        const groupHeld = group?.heldCards as unknown[] | undefined;
+        return response?.kind === "response" && group?.kind === "group"
+          && ["BarbarianInvasion", "RainingArrows"].includes(String(group.cardKind))
+          && Array.isArray(outerHeld) && outerHeld.length === 1 && Array.isArray(groupHeld) && groupHeld.length === 1
+          && JSON.stringify(outerHeld[0]) === JSON.stringify(groupHeld[0]);
+      }
+      if (effect.kind === "harvest_target") {
+        const harvest = effect.pending as Record<string, unknown> | undefined;
+        const held = continuation.heldCards as unknown[] | undefined;
+        const harvestHeld = harvest?.heldCards as unknown[] | undefined;
+        const progress = harvest?.participantProgress as Record<string, unknown> | undefined;
+        const participants = Array.isArray(progress?.participants) ? progress.participants as Record<string, unknown>[] : [];
+        return harvest?.kind === "harvest" && Array.isArray(held) && held.length === 1
+          && continuation.rootCardKind === "BumperHarvest" && typeof continuation.rootCardId === "string"
+          && (held[0] as Record<string, unknown> | undefined)?.id === continuation.rootCardId
+          && Array.isArray(harvestHeld) && harvestHeld.length === 1
+          && (harvestHeld[0] as Record<string, unknown> | undefined)?.id === continuation.rootCardId
+          && progress?.version === 2 && typeof progress.interactionId === "string" && progress.interactionId.length > 0
+          && typeof progress.rootFrameId === "string" && progress.rootFrameId.length > 0
+          && progress.rootEventId === continuation.rootEventId
+          && progress.rootResolutionId === continuation.rootResolutionId
+          && progress.rootCardId === continuation.rootCardId
+          && progress.currentParticipantId === harvest.actorId
+          && participants.some((participant) => participant.playerId === harvest.actorId && participant.status === "CURRENT");
+      }
+      const expectedRootKind = rootKinds[effect.kind];
+      const heldEffect = effect.kind === "dismantle" || effect.kind === "steal";
+      const held = continuation.heldCards as unknown[] | undefined;
+      return Boolean(expectedRootKind && continuation.rootCardKind === expectedRootKind
+        && typeof continuation.rootCardId === "string" && typeof continuation.rootEventId === "string"
+        && (heldEffect ? Array.isArray(held) && held.length === 1
+          && (held[0] as Record<string, unknown> | undefined)?.id === continuation.rootCardId
+          : !Array.isArray(held) || held.length === 0));
+    }
+    if (value.kind === "trigger" && value.event === "stratagem_used") {
+      const continuation = value.continuation as Record<string, unknown> | undefined;
+      const effect = continuation?.effect as Record<string, unknown> | undefined;
+      return continuation?.kind === "stratagem_used_event" && typeof continuation.sourceId === "string"
+        && typeof continuation.physicalCardId === "string" && typeof continuation.effectTargetId === "string"
+        && Boolean(effect && ["draw_two", "oath", "harvest", "borrowed_sword", "dismantle", "steal", "duel",
+          "group", "overindulgence", "lightning", "rations_depleted"].includes(String(effect.kind)));
+    }
     const requirement = value.requirement as Record<string, unknown> | undefined;
     const continuation = value.continuation as Record<string, unknown> | undefined;
     return value.kind === "response" && typeof value.actorId === "string"

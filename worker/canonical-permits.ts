@@ -155,6 +155,8 @@ export function canonicalPermitOperationKind(operation: CanonicalOperationInput)
     w03_initial_deal: "f1.w03.initial_deal",
     w04_transition: "f1.w04.transition",
     w05_play: "f1.w05.play",
+    w05_stratagem_root: "f1.w05.play",
+    w05_stratagem_continue: "f1.w05.play",
   };
   return operationKinds[operation.kind];
 }
@@ -366,12 +368,180 @@ function parseCanonicalW05Play(value: Record<string, unknown>): Extract<Canonica
     equipmentJson: value.equipmentJson, hp: value.hp as number | null, runtimeFence };
 }
 
+function parseCanonicalW05RootCard(value: unknown, allowRationsDepleted: boolean): Card | null {
+  const standard = parsePhysicalCard(value);
+  if (standard || !allowRationsDepleted || !value || typeof value !== "object" || Array.isArray(value)) return standard;
+  const card = value as Record<string, unknown>;
+  if (!exactRecord(card, ["id", "kind", "suit", "rank"]) || card.kind !== "RationsDepleted"
+    || typeof card.id !== "string" || !/^[0-9a-f-]{36}$/i.test(card.id)
+    || !["♥", "♦", "♣", "♠"].includes(String(card.suit))
+    || !["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"].includes(String(card.rank))) return null;
+  return { id: card.id, kind: "RationsDepleted", suit: card.suit as Card["suit"], rank: card.rank as Card["rank"] };
+}
+
+function parseCanonicalW05StratagemRoot(value: Record<string, unknown>): Extract<CanonicalOperationInput, { kind: "w05_stratagem_root" }> | null {
+  const fields = ["kind", "effectKind", "destination", "actorId", "tokenHash", "actionRevision",
+    "expectedTurnSeat", "expectedTurnEpoch", "expectedPhase", "expectedPendingJson", "physicalCard",
+    "effectiveCard", "targetId", "observedAtMs", "phase", "pendingJson", "deckJson", "discardJson",
+    "logJson", "skillStateJson", "causalEnvelopeJson", "handJson", "judgementJson", "runtimeFence",
+    "retiredNegationRows"] as const;
+  const nullableText = (field: string, max = 100_000) => value[field] === null
+    || typeof value[field] === "string" && (value[field] as string).length <= max;
+  const allowRationsDepleted = value.effectKind === "rations_depleted";
+  if (!exactRecord(value, fields) || value.kind !== "w05_stratagem_root"
+    || !["draw_two", "oath", "harvest", "borrowed_sword", "dismantle", "steal", "duel", "group",
+      "overindulgence", "lightning", "rations_depleted"].includes(String(value.effectKind))
+    || !["discard", "held", "judgement"].includes(String(value.destination))
+    || typeof value.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(value.actorId)
+    || !validCredentialHash(value.tokenHash)
+    || typeof value.actionRevision !== "string" || value.actionRevision.length < 1 || value.actionRevision.length > 1024
+    || !Number.isSafeInteger(value.expectedTurnSeat) || (value.expectedTurnSeat as number) < 0 || (value.expectedTurnSeat as number) >= 6
+    || !Number.isSafeInteger(value.expectedTurnEpoch) || (value.expectedTurnEpoch as number) < 0
+    || typeof value.expectedPhase !== "string" || value.expectedPhase.length > 80 || !value.expectedPhase.startsWith("play")
+    || value.expectedPendingJson !== null
+    || !parseCanonicalW05RootCard(value.physicalCard, allowRationsDepleted)
+    || !parseCanonicalW05RootCard(value.effectiveCard, allowRationsDepleted)
+    || typeof value.targetId !== "string" || !/^[0-9a-f-]{36}$/i.test(value.targetId)
+    || !Number.isSafeInteger(value.observedAtMs) || (value.observedAtMs as number) < 0
+    || typeof value.phase !== "string" || value.phase.length > 80
+    || !nullableText("pendingJson") || typeof value.deckJson !== "string" || value.deckJson.length > 100_000
+    || typeof value.discardJson !== "string" || value.discardJson.length > 100_000
+    || typeof value.logJson !== "string" || value.logJson.length > 100_000
+    || !nullableText("skillStateJson") || !nullableText("causalEnvelopeJson")
+    || typeof value.handJson !== "string" || value.handJson.length > 20_000
+    || typeof value.judgementJson !== "string" || value.judgementJson.length > 20_000
+    || !Array.isArray(value.retiredNegationRows) || value.retiredNegationRows.length > 6) return null;
+  const retiredNegationRows: Extract<CanonicalOperationInput, { kind: "w05_stratagem_root" }>['retiredNegationRows'][number][] = [];
+  const retiredPlayers = new Set<string>();
+  let retiredWindowId: string | null = null;
+  for (const candidate of value.retiredNegationRows) {
+    if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return null;
+    const row = candidate as Record<string, unknown>;
+    if (!exactRecord(row, ["table_kind", "room_id", "window_id", "player_id", "submission_json", "created_at"])
+      || row.table_kind !== "negation" || typeof row.room_id !== "string" || !/^[0-9a-f-]{36}$/i.test(row.room_id)
+      || typeof row.window_id !== "string" || !/^[0-9a-f-]{36}$/i.test(row.window_id)
+      || typeof row.player_id !== "string" || !/^[0-9a-f-]{36}$/i.test(row.player_id)
+      || typeof row.submission_json !== "string" || row.submission_json.length < 2 || row.submission_json.length > 4_096
+      || !Number.isSafeInteger(row.created_at) || (row.created_at as number) < 0
+      || retiredPlayers.has(row.player_id) || retiredWindowId !== null && retiredWindowId !== row.window_id) return null;
+    try { JSON.parse(row.submission_json); } catch { return null; }
+    retiredWindowId = row.window_id;
+    retiredPlayers.add(row.player_id);
+    retiredNegationRows.push({ table_kind: "negation", room_id: row.room_id, window_id: row.window_id,
+      player_id: row.player_id, submission_json: row.submission_json, created_at: row.created_at as number });
+  }
+  const parseCardsJson = (field: "deckJson" | "discardJson" | "handJson" | "judgementJson"): Card[] | null => {
+    try {
+      const raw: unknown = JSON.parse(value[field] as string);
+      if (!Array.isArray(raw) || raw.length > 108) return null;
+      const cards = raw.map((candidate) => parseCanonicalW05RootCard(candidate, allowRationsDepleted));
+      return cards.every(Boolean) ? cards as Card[] : null;
+    } catch { return null; }
+  };
+  if (!parseCardsJson("deckJson") || !parseCardsJson("discardJson")
+    || !parseCardsJson("handJson") || !parseCardsJson("judgementJson")) return null;
+  let runtimeFence: Extract<CanonicalOperationInput, { kind: "w05_stratagem_root" }>["runtimeFence"] = null;
+  if (value.runtimeFence !== null) {
+    if (!value.runtimeFence || typeof value.runtimeFence !== "object" || Array.isArray(value.runtimeFence)) return null;
+    const fence = value.runtimeFence as Record<string, unknown>;
+    if (!exactRecord(fence, ["decisionId", "actionRevision", "workLeaseToken", "roomLeaseToken", "now"])
+      || typeof fence.decisionId !== "string" || fence.decisionId.length < 1 || fence.decisionId.length > 128
+      || fence.actionRevision !== value.actionRevision
+      || typeof fence.workLeaseToken !== "string" || !/^[0-9a-f-]{36}$/i.test(fence.workLeaseToken)
+      || typeof fence.roomLeaseToken !== "string" || !/^[0-9a-f-]{36}$/i.test(fence.roomLeaseToken)
+      || fence.now !== value.observedAtMs) return null;
+    runtimeFence = { decisionId: fence.decisionId, actionRevision: fence.actionRevision as string,
+      workLeaseToken: fence.workLeaseToken, roomLeaseToken: fence.roomLeaseToken, now: fence.now as number };
+  }
+  return { kind: "w05_stratagem_root", effectKind: value.effectKind as Extract<CanonicalOperationInput, { kind: "w05_stratagem_root" }>["effectKind"],
+    destination: value.destination as "discard" | "held" | "judgement", actorId: value.actorId,
+    tokenHash: value.tokenHash as string, actionRevision: value.actionRevision,
+    expectedTurnSeat: value.expectedTurnSeat as number, expectedTurnEpoch: value.expectedTurnEpoch as number,
+    expectedPhase: value.expectedPhase, expectedPendingJson: null,
+    physicalCard: parseCanonicalW05RootCard(value.physicalCard, allowRationsDepleted)!,
+    effectiveCard: parseCanonicalW05RootCard(value.effectiveCard, allowRationsDepleted)!,
+    targetId: value.targetId, observedAtMs: value.observedAtMs as number, phase: value.phase,
+    pendingJson: value.pendingJson as string | null, deckJson: value.deckJson, discardJson: value.discardJson,
+    logJson: value.logJson, skillStateJson: value.skillStateJson as string | null,
+    causalEnvelopeJson: value.causalEnvelopeJson as string | null, handJson: value.handJson,
+    judgementJson: value.judgementJson, runtimeFence, retiredNegationRows };
+}
+
+function parseCanonicalW05StratagemContinue(value: Record<string, unknown>): Extract<CanonicalOperationInput, { kind: "w05_stratagem_continue" }> | null {
+  const fields = ["kind", "actorId", "tokenHash", "actionRevision", "expectedTurnSeat", "expectedTurnEpoch",
+    "expectedPhase", "expectedPendingJson", "observedAtMs", "choice", "phase", "pendingJson", "deckJson",
+    "discardJson", "logJson", "skillStateJson", "causalEnvelopeJson", "handJson", "judgementJson", "runtimeFence"] as const;
+  const nullableText = (field: string, max = 100_000) => value[field] === null
+    || typeof value[field] === "string" && (value[field] as string).length <= max;
+  if (!exactRecord(value, fields) || value.kind !== "w05_stratagem_continue"
+    || typeof value.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(value.actorId)
+    || !validCredentialHash(value.tokenHash)
+    || typeof value.actionRevision !== "string" || value.actionRevision.length < 1 || value.actionRevision.length > 512
+    || !Number.isSafeInteger(value.expectedTurnSeat) || (value.expectedTurnSeat as number) < 0 || (value.expectedTurnSeat as number) >= 6
+    || !Number.isSafeInteger(value.expectedTurnEpoch) || (value.expectedTurnEpoch as number) < 0
+    || value.expectedPhase !== "response"
+    || typeof value.expectedPendingJson !== "string" || value.expectedPendingJson.length < 2 || value.expectedPendingJson.length > 100_000
+    || !Number.isSafeInteger(value.observedAtMs) || (value.observedAtMs as number) < 0
+    || value.choice !== "apply" && value.choice !== "decline"
+    || (value.phase === "response" ? typeof value.pendingJson !== "string" || value.pendingJson.length < 2
+      || value.pendingJson.length > 100_000 : typeof value.phase !== "string" || !value.phase.startsWith("play")
+      || value.phase.length > 80 || value.pendingJson !== null)
+    || typeof value.deckJson !== "string" || value.deckJson.length > 100_000
+    || typeof value.discardJson !== "string" || value.discardJson.length > 100_000
+    || typeof value.logJson !== "string" || value.logJson.length > 100_000
+    || !nullableText("skillStateJson") || !nullableText("causalEnvelopeJson")
+    || typeof value.handJson !== "string" || value.handJson.length > 20_000
+    || typeof value.judgementJson !== "string" || value.judgementJson.length > 20_000) return null;
+  const parseCardsJson = (field: "deckJson" | "discardJson" | "handJson" | "judgementJson", allowsRationsDepleted: boolean): Card[] | null => {
+    try {
+      const raw: unknown = JSON.parse(value[field] as string);
+      if (!Array.isArray(raw) || raw.length > 108) return null;
+      const cards = raw.map((candidate) => parseCanonicalW05RootCard(candidate, allowsRationsDepleted));
+      return cards.every(Boolean) ? cards as Card[] : null;
+    } catch { return null; }
+  };
+  try {
+    const expectedPending = JSON.parse(value.expectedPendingJson) as { continuation?: { effect?: { kind?: unknown } } } | null;
+    const pending: unknown = typeof value.pendingJson === "string" ? JSON.parse(value.pendingJson) : null;
+    const log: unknown = JSON.parse(value.logJson);
+    const allowsRationsDepleted = expectedPending?.continuation?.effect?.kind === "rations_depleted";
+    if (!expectedPending || typeof expectedPending !== "object" || Array.isArray(expectedPending)
+      || value.phase === "response" && (!pending || typeof pending !== "object" || Array.isArray(pending))
+      || !Array.isArray(log) || log.some((entry) => typeof entry !== "string")
+      || !parseCardsJson("deckJson", allowsRationsDepleted) || !parseCardsJson("discardJson", allowsRationsDepleted)
+      || !parseCardsJson("handJson", allowsRationsDepleted) || !parseCardsJson("judgementJson", allowsRationsDepleted)) return null;
+  } catch { return null; }
+  let runtimeFence: Extract<CanonicalOperationInput, { kind: "w05_stratagem_continue" }>["runtimeFence"] = null;
+  if (value.runtimeFence !== null) {
+    if (!value.runtimeFence || typeof value.runtimeFence !== "object" || Array.isArray(value.runtimeFence)) return null;
+    const fence = value.runtimeFence as Record<string, unknown>;
+    if (!exactRecord(fence, ["decisionId", "actionRevision", "workLeaseToken", "roomLeaseToken", "now"])
+      || typeof fence.decisionId !== "string" || fence.decisionId.length < 1 || fence.decisionId.length > 128
+      || fence.actionRevision !== value.actionRevision
+      || typeof fence.workLeaseToken !== "string" || !/^[0-9a-f-]{36}$/i.test(fence.workLeaseToken)
+      || typeof fence.roomLeaseToken !== "string" || !/^[0-9a-f-]{36}$/i.test(fence.roomLeaseToken)
+      || fence.now !== value.observedAtMs) return null;
+    runtimeFence = { decisionId: fence.decisionId, actionRevision: fence.actionRevision as string,
+      workLeaseToken: fence.workLeaseToken, roomLeaseToken: fence.roomLeaseToken, now: fence.now as number };
+  }
+  return { kind: "w05_stratagem_continue", actorId: value.actorId, tokenHash: value.tokenHash as string,
+    actionRevision: value.actionRevision, expectedTurnSeat: value.expectedTurnSeat as number,
+    expectedTurnEpoch: value.expectedTurnEpoch as number, expectedPhase: "response",
+    expectedPendingJson: value.expectedPendingJson, observedAtMs: value.observedAtMs as number,
+    choice: value.choice, phase: value.phase as string, pendingJson: value.pendingJson as string | null,
+    deckJson: value.deckJson, discardJson: value.discardJson, logJson: value.logJson,
+    skillStateJson: value.skillStateJson as string | null, causalEnvelopeJson: value.causalEnvelopeJson as string | null,
+    handJson: value.handJson, judgementJson: value.judgementJson, runtimeFence };
+}
+
 /** Accepts only the existing fixed canonical operation inputs; callers never supply SQL or tuple fields. */
 export function parseCanonicalOperationInput(value: unknown): CanonicalOperationInput | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const operation = value as Record<string, unknown>;
   if (operation.kind === "w04_transition") return parseCanonicalW04Transition(operation);
   if (operation.kind === "w05_play") return parseCanonicalW05Play(operation);
+  if (operation.kind === "w05_stratagem_root") return parseCanonicalW05StratagemRoot(operation);
+  if (operation.kind === "w05_stratagem_continue") return parseCanonicalW05StratagemContinue(operation);
   if (operation.kind === "w03_start_heroes") {
     const heroIds = new Set(IMPLEMENTED_STANDARD_HEROES.map((hero) => hero.id));
     if (!exactRecord(operation, ["kind", "actorId", "tokenHash", "claim", "assignments", "activeRoomCutoff"])

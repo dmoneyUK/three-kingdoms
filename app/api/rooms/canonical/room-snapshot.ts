@@ -34,6 +34,12 @@ const SUBMISSIONS_SQL = `SELECT 'shared' AS table_kind, s.room_id, s.window_id, 
    AND s.player_id IN (SELECT p.id FROM players p WHERE p.room_id = r.id)
  ORDER BY table_kind, room_id, player_id LIMIT 65`;
 
+const RETIRED_NEGATION_SQL = `SELECT 'negation' AS table_kind, s.room_id, s.window_id, s.player_id,
+ s.submission_json, s.created_at
+ FROM negation_window_submissions s JOIN rooms r ON r.id = s.room_id
+ WHERE r.id = ?1 AND r.pending_json IS NULL
+ ORDER BY s.window_id, s.player_id LIMIT 7`;
+
 const WORK_SQL = `SELECT decision_id, room_id, bot_id, action_revision, status, attempts, available_at,
  lease_token, lease_until, budget_reserved, error_code, created_at, updated_at
  FROM bot_work WHERE room_id = ?1 ORDER BY decision_id LIMIT 33`;
@@ -62,6 +68,7 @@ export async function readCanonicalSnapshot(database: D1Database, roomUuid: stri
       database.prepare(WORK_SQL).bind(roomUuid),
       database.prepare(SCHEDULER_SQL).bind(roomUuid),
       database.prepare(SCRATCH_SQL).bind(roomUuid),
+      database.prepare(RETIRED_NEGATION_SQL).bind(roomUuid),
     ]);
     const roomRows = rowResult(results[0] as D1Result<CanonicalRoomRow & {
       room_uuid: string | null;
@@ -100,10 +107,12 @@ export async function readCanonicalSnapshot(database: D1Database, roomUuid: stri
     const work = rowResult(results[3] as D1Result<CanonicalWorkRow> | undefined);
     const scheduler = rowResult(results[4] as D1Result<CanonicalSchedulerRow> | undefined)[0] ?? null;
     const scratchCount = rowResult(results[5] as D1Result<{ count: number }> | undefined)[0]?.count;
+    const retiredNegationSubmissions = rowResult(results[6] as D1Result<CanonicalSubmissionRow> | undefined);
     if (players.length > 7 || submissions.length > 64 || work.length > 32 || !Number.isSafeInteger(scratchCount)) {
       return { kind: "blocked", reason: "snapshot_invalid" };
     }
-    return { kind: "snapshot", snapshot: { protocol, room, players, submissions, work, scheduler, scratchCount: scratchCount! } };
+    return { kind: "snapshot", snapshot: { protocol, room, players, submissions, retiredNegationSubmissions,
+      work, scheduler, scratchCount: scratchCount! } };
   } catch (error) {
     return { kind: "blocked", reason: schemaFailureReason(error) };
   }
