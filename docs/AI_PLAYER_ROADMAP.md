@@ -64,3 +64,10 @@ Architect alignment is complete: AI READ-01B `e18f026a95c0fdc47730842a6ecf367567
 3. UX Manager's delivery of the D22.94 reader source on an allowed compatible ref and confirmation when the D02D1 route reservation clears.
 
 These decisions hold only their named work. Routine code fixes, tests, reviews and accepted-scope PRs continue under existing authority.
+
+## Revision R72 · APC-000282 independent review · 2026-12-16
+
+- Agent 1 delivered APC-000282 source `753d04e6f3a7d3a023aeef31fcc9b1171d6848df`. Manager independently reran the real local Worker/D1/DO/Queue same-store restart/deadline case (1/1), protected Negation regression (1/1), and build; all passed. Review found that several raw receipt/hand/pending JSON equality assertions could print private values in Node assertion failures. APC-000284 authorizes a same-task, test-only correction in `tests/api/concurrency.test.mjs`; Agent 1 ACKed and is awaiting re-review. This source remains NOT_ACCEPTED_FOR_MAIN until that correction is reviewed.
+- Full FND-PORT-03A remains BLOCKED / NOT_ACCEPTED: the lawful Shared/Jijiang producer still cannot reach W07. Architect found no accepted Main producer and identified the missing 02D2B `influencing_attack` edge (#7779660842); finite GPP stage/material disposition and its actual next-owner coverage remain pending. No partial 03A promotion, fabricated fixture, raw seed, or Guard bypass.
+- Agent 2 has no currently dispatchable AI leaf: D02D2A still lacks a finite scope and lawful deterministic fixture; READ-01B's mutual design alignment is complete, but its controlled reader source and the route reservation are not ready. D02D1's reviewed local correction remains queued for sequential promotion after Agent 1 releases the overlapping permit/test paths. UX3 may continue its disjoint projection work.
+- This status update adds no task, authority, approval or gate. Continue independently authorized work; integrate only after exact-scope acceptance and normal Main PR checks.
