@@ -1181,11 +1181,13 @@ async function openProtectedCanonicalResponseWindow(kind, { playerCount = 4 } = 
       phase: view.data.phase, pendingKind: view.data.pending?.kind ?? null,
       actorId: view.data.actionPlayerId, windowId },
     choice: { kind: "intent", providerId: option.providerId, cardIds: [cardId] } };
-    second = first;
+    const otherParticipantId = pending.seatOrderPlayerIds.find((id) => id !== participantId);
+    assert.ok(otherParticipantId, "the Negation window has a distinct participant for the privacy assertion");
+    second = { actorId: otherParticipantId };
   }
-  return { ...room, windowId, first, second, participants: kind === "negation"
-    ? JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(room.roomUuid)}`)).seatOrderPlayerIds
-    : undefined };
+  const currentPending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(room.roomUuid)}`));
+  return { ...room, windowId, first, second,
+    participants: kind === "negation" ? currentPending.seatOrderPlayerIds : currentPending.eligiblePlayerIds };
 }
 
 async function createCanonicalTestLobby() {
@@ -1453,6 +1455,8 @@ registerProtectedRuntimeTest("FND-PORT-01A PROTECTED (03A W07): submits a legal 
   assert.equal(controlAfter.reserved, controlBefore.reserved + 1);
   assert.equal(controlAfter.sealed, controlBefore.sealed + 1);
   assert.equal(controlAfter.acked, controlBefore.acked + 1);
+  assert.equal(controlAfter.reserved === controlAfter.sealed && controlAfter.sealed === controlAfter.acked, true,
+    "the exact terminal W07 receipt is covered and acknowledged before the route reports success");
   assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(fixture.roomUuid)}`)), 0,
     "the verified submission is sealed and acknowledged without residual permits");
   const revisionsAfterFirst = controlAfter;
@@ -1493,6 +1497,22 @@ registerProtectedRuntimeTest("FND-PORT-01A PROTECTED (03A W07): submits a legal 
     providerId: fixture.first.choice.providerId, cardIds: fixture.first.choice.cardIds,
     cardId: fixture.first.choice.cardIds[0] });
   const responseData = response.data;
+
+  const stillOpen = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(fixture.roomUuid)}`));
+  assert.equal(stillOpen.kind, "negation_window", "the W07 submission leaves its real Negation window open");
+  assert.equal(stillOpen.windowId, fixture.windowId, "the current obligation remains the same Negation window");
+  assert.equal(stillOpen.settlement ?? null, null, "the W07 submission does not settle the Negation window");
+  const nextActorId = fixture.participants.find((id) => id !== fixture.first.actorId
+    && JSON.parse(query(`SELECT hand_json FROM players WHERE room_id=${quote(fixture.roomUuid)} AND id=${quote(id)}`) ?? "null")
+      ?.some((card) => card.kind === "Negation"));
+  assert.ok(nextActorId, "a different eligible participant still has a physical Negation for the open window");
+  const nextActorView = await state(fixture.code, fixture.token, false, nextActorId);
+  assert.equal(nextActorView.status, 200, "the remaining participant has an authenticated current projection");
+  assert.equal(nextActorView.data.currentAction?.kind, "response", "the next obligation is a real player response");
+  assert.equal(nextActorView.data.currentAction?.negationWindowId === fixture.windowId, true,
+    "the current response action is bound to the still-open Negation window");
+  assert.equal(nextActorView.data.currentAction?.legalActions.includes("respond"), true,
+    "the next participant has a currently legal response action");
 
   const boundedPermitState = query(`SELECT json_object('operation',operation_kind,'state',state,
     'effectMatches',effect_id='f1:'||mutation_id,'s',committed_s,'p',committed_p)

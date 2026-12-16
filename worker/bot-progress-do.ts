@@ -23,7 +23,8 @@ import { canonicalPendingTimerDescriptor } from "./bot-obligation";
 import { readCanonicalSnapshot } from "../app/api/rooms/canonical/room-snapshot";
 import { CanonicalPermitStore } from "../app/api/rooms/canonical/permit-store";
 import { canonicalIntentDigest, compileCanonicalPlan } from "../app/api/rooms/canonical/registry";
-import type { CanonicalAckWitness, CanonicalOperationInput, CanonicalPermit, CanonicalPermitRow, CanonicalSnapshot } from "../app/api/rooms/canonical/contracts";
+import type { CanonicalAckWitness, CanonicalOperationInput, CanonicalPermit, CanonicalPermitRow,
+  CanonicalSnapshot, CanonicalSubmissionRow } from "../app/api/rooms/canonical/contracts";
 import {
   canonicalPermitOperationKind,
   canonicalPermitNextAlarmAt,
@@ -825,11 +826,11 @@ function hasCanonicalW04Snapshot(snapshot: CanonicalSnapshot): boolean {
   return true;
 }
 
-export function hasCanonicalW05Snapshot(snapshot: CanonicalSnapshot): boolean {
+function hasCanonicalW05RoomSnapshot(snapshot: CanonicalSnapshot): boolean {
   const { room } = snapshot;
   if (room.status !== "playing" || room.write_protocol !== 1 || room.turn_seat === null
     || !Number.isSafeInteger(room.turn_epoch) || room.turn_epoch < 1
-    || snapshot.scratchCount !== 0 || snapshot.submissions.length !== 0
+    || snapshot.scratchCount !== 0
     || !snapshot.players.some((player) => player.seat === room.turn_seat && player.alive === 1)) return false;
   if (room.phase?.startsWith("play")) return room.pending_json === null;
   if (room.phase !== "response" || room.pending_json === null) return false;
@@ -899,6 +900,148 @@ export function hasCanonicalW05Snapshot(snapshot: CanonicalSnapshot): boolean {
       && requirement?.kind === "dodge" && continuation?.kind === "attack"
       && typeof continuation.sourceId === "string" && typeof continuation.targetId === "string";
   } catch { return false; }
+}
+
+export function hasCanonicalW05Snapshot(snapshot: CanonicalSnapshot): boolean {
+  return snapshot.submissions.length === 0 && hasCanonicalW05RoomSnapshot(snapshot);
+}
+
+/**
+ * W07 records private choices without changing the still-open public response
+ * window. Coverage is safe only while that exact window has at least one
+ * unsubmitted, currently eligible actor; the next action is then a real
+ * participant obligation rather than a synthetic idle/settlement claim.
+ */
+function hasCanonicalW07ResponseWindowSnapshot(snapshot: CanonicalSnapshot, now = Date.now()): boolean {
+  const { room, players, submissions, work, scheduler, protocol } = snapshot;
+  const control = protocol.kind === "protected" ? protocol.control : null;
+  if (!control || room.status !== "playing" || room.write_protocol !== 1 || room.turn_seat === null
+    || !Number.isSafeInteger(room.turn_seat) || room.turn_seat < 0
+    || !Number.isSafeInteger(room.turn_epoch) || room.turn_epoch < 1
+    || !["response", "dying"].includes(room.phase ?? "") || control.lifecycle !== "active"
+    || control.protocol !== 1 || control.room_uuid !== room.id || control.scheduler_initialized !== 1
+    || !Number.isSafeInteger(control.scheduling_revision) || control.scheduling_revision < 0
+    || !Number.isSafeInteger(control.projection_revision) || control.projection_revision < 0
+    || !Number.isSafeInteger(control.reserved_high) || !Number.isSafeInteger(control.sealed_through)
+    || !Number.isSafeInteger(control.acked_through) || control.reserved_high !== control.sealed_through
+    || control.acked_through > control.sealed_through || snapshot.scratchCount !== 0
+    || !players.some((player) => player.seat === room.turn_seat && player.alive === 1)
+    || !Number.isSafeInteger(now) || now < 0) return false;
+
+  let pending: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(room.pending_json ?? "");
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    pending = parsed as Record<string, unknown>;
+  } catch { return false; }
+  if (typeof pending.windowId !== "string" || !pending.windowId || pending.windowId.length > 128
+    || !Number.isSafeInteger(pending.openedAt) || !Number.isSafeInteger(pending.deadline)
+    || (pending.openedAt as number) > now || (pending.deadline as number) <= now
+    || (pending.deadline as number) <= (pending.openedAt as number) || pending.settlement != null) return false;
+
+  let participantIds: unknown[];
+  let tableKind: CanonicalSubmissionRow["table_kind"];
+  if (pending.kind === "negation_window") {
+    if (room.phase !== "response" || !hasCanonicalW05RoomSnapshot(snapshot)
+      || !Number.isSafeInteger(pending.startSeat)) return false;
+    const continuation = pending.continuation as Record<string, unknown> | undefined;
+    if (!continuation || continuation.kind !== "negation" || typeof continuation.sourceId !== "string"
+      || typeof continuation.effectTargetId !== "string") return false;
+    const seated = players.filter((player) => player.seat >= 0 && player.alive === 1)
+      .sort((left, right) => left.seat - right.seat);
+    if (!seated.length) return false;
+    const exactStart = seated.findIndex((player) => player.seat === pending.startSeat);
+    const following = seated.findIndex((player) => player.seat > (pending.startSeat as number));
+    const start = exactStart >= 0 ? exactStart : following >= 0 ? following : 0;
+    const expectedOrder = [...seated.slice(start), ...seated.slice(0, start)].map((player) => player.id);
+    participantIds = pending.seatOrderPlayerIds as unknown[];
+    if (!Array.isArray(participantIds) || JSON.stringify(participantIds) !== JSON.stringify(expectedOrder)) return false;
+    tableKind = "negation";
+  } else if (pending.kind === "shared_response_window") {
+    if (!["response", "dying"].includes(room.phase ?? "") || pending.version !== 1
+      || !Number.isSafeInteger(pending.round) || (pending.round as number) < 1
+      || typeof pending.requesterId !== "string" || typeof pending.targetId !== "string") return false;
+    const continuation = pending.continuation as Record<string, unknown> | undefined;
+    const mode = continuation?.mode;
+    if (!continuation || !["ENTOURAGE_DODGE", "INFLUENCING_ATTACK", "DYING_PEACH"].includes(String(mode))) return false;
+    if (mode === "DYING_PEACH") {
+      const dying = continuation.dying as Record<string, unknown> | undefined;
+      if (room.phase !== "dying" || dying?.kind !== "dying" || dying.targetId !== pending.targetId) return false;
+    } else {
+      const response = continuation.response as Record<string, unknown> | undefined;
+      const requirement = response?.requirement as Record<string, unknown> | undefined;
+      if (room.phase !== "response" || response?.kind !== "response"
+        || requirement?.kind !== (mode === "ENTOURAGE_DODGE" ? "dodge" : "attack")) return false;
+    }
+    const eligible = pending.eligiblePlayerIds as unknown[];
+    const priority = pending.priorityPlayerIds as unknown[];
+    if (!Array.isArray(eligible) || !eligible.length || !Array.isArray(priority)
+      || JSON.stringify(eligible) !== JSON.stringify(priority)
+      || mode !== "DYING_PEACH" && eligible.includes(pending.requesterId)
+      || !players.some((player) => player.id === pending.requesterId && player.seat >= 0 && player.alive === 1)
+      || !players.some((player) => player.id === pending.targetId && player.seat >= 0 && player.alive === 1)) return false;
+    participantIds = eligible;
+    tableKind = "shared";
+  } else return false;
+
+  if (!Array.isArray(participantIds) || participantIds.length === 0
+    || participantIds.length > players.length || participantIds.some((id) => typeof id !== "string" || !id)
+    || new Set(participantIds).size !== participantIds.length
+    || participantIds.some((id) => !players.some((player) => player.id === id && player.seat >= 0 && player.alive === 1))) return false;
+
+  const terminalWorkStatuses = new Set(["consumed", "waiting_for_human", "unsupported", "stale", "failed"]);
+  const unresolvedWork = work.filter((row) => !terminalWorkStatuses.has(row.status));
+  if (unresolvedWork.length > 1) return false;
+  if (unresolvedWork.length === 0) {
+    if (scheduler && (scheduler.room_id !== room.id || scheduler.lease_token !== null || scheduler.lease_until !== 0)) return false;
+  } else {
+    const active = unresolvedWork[0];
+    if (active.room_id !== room.id || active.status !== "claimed" || active.budget_reserved !== 1
+      || !active.lease_token || !Number.isSafeInteger(active.lease_until) || active.lease_until! <= now
+      || !scheduler || scheduler.room_id !== room.id || !scheduler.lease_token
+      || !Number.isSafeInteger(scheduler.lease_until) || scheduler.lease_until <= now
+      || !players.some((player) => player.id === active.bot_id && player.controller_type === "bot" && player.is_test_player === 0)) return false;
+  }
+
+  const submitted = new Set<string>();
+  if (!Array.isArray(submissions) || submissions.length === 0 || submissions.length > participantIds.length) return false;
+  for (const row of submissions) {
+    if (row.table_kind !== tableKind || row.room_id !== room.id || row.window_id !== pending.windowId
+      || !participantIds.includes(row.player_id) || submitted.has(row.player_id)
+      || !Number.isSafeInteger(row.created_at) || row.created_at < (pending.openedAt as number)
+      || row.created_at >= (pending.deadline as number) || row.created_at > now) return false;
+    let choice: unknown;
+    try { choice = JSON.parse(row.submission_json); } catch { return false; }
+    if (!choice || typeof choice !== "object" || Array.isArray(choice)) return false;
+    const value = choice as Record<string, unknown>;
+    if (value.kind === "pass") {
+      if (Object.keys(value).length !== 1 || !Object.hasOwn(value, "kind")) return false;
+    } else if (value.kind === "intent") {
+      if (Object.keys(value).length !== 3 || typeof value.providerId !== "string" || !value.providerId.trim()
+        || !Array.isArray(value.cardIds) || value.cardIds.some((id) => typeof id !== "string" || !id)
+        || new Set(value.cardIds).size !== value.cardIds.length) return false;
+    } else return false;
+    submitted.add(row.player_id);
+  }
+
+  const nextActorId = participantIds.find((id) => !submitted.has(id));
+  const nextActor = players.find((player) => player.id === nextActorId && player.alive === 1);
+  if (!nextActor) return false;
+  if (nextActor.controller_type === "human") return nextActor.is_test_player === 0;
+  if (nextActor.controller_type === "test") return room.test_room === 1 && nextActor.is_test_player === 1;
+  if (nextActor.controller_type !== "bot" || nextActor.is_test_player !== 0) return false;
+  return unresolvedWork.length === 1 && unresolvedWork[0].bot_id === nextActor.id && scheduler !== null;
+}
+
+function canonicalW07SubmissionOperation(snapshot: CanonicalSnapshot): CanonicalPermit["operationKind"] | null {
+  try {
+    const pending: unknown = JSON.parse(snapshot.room.pending_json ?? "");
+    if (!pending || typeof pending !== "object" || Array.isArray(pending)) return null;
+    const kind = (pending as Record<string, unknown>).kind;
+    if (kind === "shared_response_window") return "f1.test.w07.shared_submission";
+    if (kind === "negation_window") return "f1.test.w07.negation_submission";
+    return null;
+  } catch { return null; }
 }
 
 /**
@@ -1649,10 +1792,13 @@ export class BotProgressAlarm {
     const exactLobbyWait = snapshot.room.status === "lobby" && snapshot.room.pending_json === null
       && snapshot.room.turn_seat === null && snapshot.work.length === 0 && snapshot.scheduler === null
       && snapshot.scratchCount === 0;
+    const w07Operation = hasCanonicalW07ResponseWindowSnapshot(snapshot, this.now())
+      ? canonicalW07SubmissionOperation(snapshot) : null;
     let coverageKind: CanonicalPermitDescriptor["kind"] | null = exactLobbyWait ? "no_obligation_lobby"
       : hasCanonicalInitialDealSnapshot(snapshot) ? "w03_initial_deal"
         : hasCanonicalHeroSelectionSnapshot(snapshot) ? "w03_hero_selection"
-          : hasCanonicalW04Snapshot(snapshot) ? "w04_turn_progress" : null;
+          : w07Operation !== null ? "w07_response_window"
+            : hasCanonicalW04Snapshot(snapshot) ? "w04_turn_progress" : null;
     const captured = await this.serialized(async () => {
       const record = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
       if (!record || record.blocked || record.initState !== "ready" || !coverageKind
@@ -1732,6 +1878,11 @@ export class BotProgressAlarm {
     }
     if (hasCanonicalW05Snapshot(snapshot) && permits.at(-1)?.operationKind === "f1.w05.play") {
       coverageKind = "w05_play";
+    }
+    if (coverageKind === "w07_response_window"
+      && (!hasCanonicalW07ResponseWindowSnapshot(snapshot, this.now())
+        || permits.at(-1)?.operationKind !== w07Operation)) {
+      return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
     }
     if (coverageKind === "w03_hero_selection"
       && !["f1.w03.start_heroes", "f1.w03.choose_hero"].includes(permits.at(-1)?.operationKind ?? "")) {
