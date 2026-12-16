@@ -4,7 +4,7 @@ import { runSharedResponseExpiryAttempt } from "../../game/shared-response-expir
 import { shouldAcceptPublicPresentationTurn, type PublicPresentationTurnViewer } from "../../game/public-presentation-turn";
 import type { Room } from "./room-contracts";
 import { resolveTestControllerHeroViewer, RoomCommandGateway, type RoomSessionView, type TestControllerHeroViewerReturn } from "./room-command-gateway";
-import { RoomSessionStore } from "./room-session-store";
+import { RoomSessionStore, useRoomActionClock, type RoomActionClock } from "./room-session-store";
 import { reducePublicGameHistory } from "./public-game-history";
 import { PUBLIC_NEGATION_COUNTER_READ_MS } from "../presentation/lifecycle/use-negation-read";
 import { beginAttackDodgeUxTraceSession, getAttackDodgeUxTraceId, getAttackDodgeUxTraceServerSnapshot, hasAttackDodgeUxTrace, recordAttackDodgeUxTrace, recordPublicGameRoomSnapshot, resumeAttackDodgeUxTraceSession, sanitizeAttackDodgeUxTraceData, stopAttackDodgeUxTrace, subscribeToAttackDodgeUxTraceActive } from "../attack-dodge-ux-trace";
@@ -43,12 +43,28 @@ const ROOM_ENTRY_TIMING = {
   inactivityCheck: 60000,
 } as const;
 
+/** Recheck the deadline under the accepted generation before claiming a watcher attempt. */
+function checkRoomDeadline(
+  clock: RoomActionClock<Room> | undefined,
+  generation: number | undefined,
+  deadline: number,
+  schedule: (delay: number) => void,
+): boolean {
+  const reading = clock?.read();
+  if (clock && !reading) { clock.recover(); return false; }
+  if (clock && generation !== undefined && reading?.generation !== generation) return false;
+  const remaining = deadline - (reading?.lower ?? Date.now());
+  if (remaining > 0) { schedule(clock ? Math.ceil(remaining) : remaining); return false; }
+  return true;
+}
+
 export function useRoomEntrySession(): RoomEntrySession {
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
   const [roomSessionStore] = useState(() => new RoomSessionStore<Room>(reducePublicGameHistory));
-  const room = useSyncExternalStore(roomSessionStore.subscribe, roomSessionStore.getSnapshot, roomSessionStore.getServerSnapshot);
-  const [sessionView, setSessionView] = useState<RoomSessionView>({ roomCode: "", viewerId: null, epoch: 0, active: false });
+  const { room, sessionView } = useSyncExternalStore(
+    roomSessionStore.subscribePaired, roomSessionStore.getPairedSnapshot, roomSessionStore.getPairedSnapshot,
+  );
   const [busy, setBusy] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -65,9 +81,6 @@ export function useRoomEntrySession(): RoomEntrySession {
   const lastPublicCounterReadIdentity = useRef<string | null>(null);
   const pendingTestViewerFocusIdRef = useRef<string | null>(null);
   const automaticHeroViewerReturnRef = useRef<TestControllerHeroViewerReturn | null>(null);
-  const harvestCompletionWatcherRef = useRef<{ key: string; attempt: number; timer: number | null } | null>(null);
-  const harvestCompletionRequestInFlightRef = useRef(false);
-  const sharedResponseExpiryWatcherRef = useRef<{ key: string; attempt: number; inFlight: boolean; timer: ReturnType<typeof setTimeout> | null } | null>(null);
   const sharedResponseExpiryAdvanceRef = useRef<() => Promise<boolean>>(async () => false);
   useLayoutEffect(() => { roomRef.current = room; }, [room]);
 
@@ -85,26 +98,30 @@ export function useRoomEntrySession(): RoomEntrySession {
   const [gateway] = useState(() => new RoomCommandGateway<Room>());
   useLayoutEffect(() => {
     gateway.setCallbacks({
-      onSessionChange: (view) => {
+      onSessionChange: (view, previous) => {
         latestTurnPresentationScope.current = null;
         roomRef.current = null;
+        if (view.instance !== null && view.instance !== previous.instance) {
+          automaticHeroViewerReturnRef.current = null;
+          pendingTestViewerFocusIdRef.current = null;
+        }
         roomSessionStore.setSession(view);
-        setSessionView(view);
         setCode(view.roomCode);
         setConnectionInterrupted(view.active && pendingTestViewerFocusIdRef.current === view.viewerId);
         setError("");
         setPublicCounterReadUntil(0);
         lastPublicCounterReadIdentity.current = null;
       },
-      onRoom: (nextRoom, source) => {
+      onRoom: (nextRoom, source, view) => {
         if (!acceptPublicPresentationTurn(nextRoom)) return false;
-        if (!roomSessionStore.publish(nextRoom)) return false;
+        if (!roomSessionStore.publish(nextRoom, view) || roomSessionStore.getSnapshot() !== nextRoom) return false;
         recordPublicGameRoomSnapshot(nextRoom, source);
         if (nextRoom.status === "finished") stopAttackDodgeUxTrace("game-finished");
         roomRef.current = nextRoom;
         setCode(nextRoom.code);
         return true;
       },
+      onClock: roomSessionStore.setClock,
       onConnection: setConnectionInterrupted,
       onBusy: (nextBusy, action) => { setBusy(nextBusy); setBusyAction(action); },
       onError: setError,
@@ -164,11 +181,15 @@ export function useRoomEntrySession(): RoomEntrySession {
   }, [gateway]);
 
   useEffect(() => {
-    const updateVisibility = () => setPageVisible(document.visibilityState !== "hidden");
+    const updateVisibility = () => {
+      const visible = document.visibilityState !== "hidden";
+      gateway.setReadVisibility(visible);
+      setPageVisible(visible);
+    };
     updateVisibility();
     document.addEventListener("visibilitychange", updateVisibility);
     return () => document.removeEventListener("visibilitychange", updateVisibility);
-  }, []);
+  }, [gateway]);
 
   const roomCode = sessionView.active ? sessionView.roomCode : undefined;
   useEffect(() => {
@@ -203,6 +224,9 @@ export function useRoomEntrySession(): RoomEntrySession {
   }, [publicCounterReadUntil]);
 
   async function send(action: "create" | "join" | "start" | "add_test_players" | "enable_test_room" | "configure_test_hands" | "choose_hero" | "heartbeat" | "expire_inactive_room" | GameplayAction, extra: Record<string, unknown> = {}) {
+    const currentView = roomSessionStore.getPairedSnapshot().sessionView;
+    if ((sessionView.instance !== null || currentView.instance !== null)
+      && (sessionView.epoch !== currentView.epoch || sessionView.instance !== currentView.instance)) return false;
     if (action === "create" || action === "join") beginAttackDodgeUxTraceSession();
     const currentRoom = roomRef.current;
     const context = currentRoom && !["create", "join", "start", "add_test_players", "enable_test_room", "configure_test_hands", "choose_hero", "heartbeat", "advance_timers"].includes(action)
@@ -244,6 +268,7 @@ export function useRoomEntrySession(): RoomEntrySession {
     return () => window.cancelAnimationFrame(frame);
   }, [room?.meId]);
 
+  const protectedSessionEpoch = sessionView.instance === null ? null : sessionView.epoch;
   useEffect(() => {
     if (!roomCode || !sessionView.active || !pageVisible || room?.isTestController) return;
     const timer = setInterval(() => { void send("heartbeat"); }, ROOM_ENTRY_TIMING.presenceHeartbeat);
@@ -251,7 +276,7 @@ export function useRoomEntrySession(): RoomEntrySession {
   // Presence is independent of room mutations; it intentionally tracks only
   // this browser session and never makes normal GET polling write to D1.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [roomCode, sessionView.active, pageVisible, room?.isTestController]);
+  }, [roomCode, sessionView.active, pageVisible, room?.isTestController, protectedSessionEpoch]);
 
   useEffect(() => {
     if (!roomCode || !sessionView.active) return;
@@ -261,167 +286,11 @@ export function useRoomEntrySession(): RoomEntrySession {
     return () => clearInterval(timer);
   }, [roomCode, sessionView.active, gateway]);
 
-  const harvestDeadline = room?.pendingHarvest?.complete ? room.pendingHarvest.countdownUntil : 0;
-  const harvestComplete = room?.phase === "response" && room.pendingHarvest?.complete === true;
-  const harvestRevealEventId = room?.pendingHarvest?.revealEventId ?? "";
-  useEffect(() => {
-    if (!roomCode || !sessionView.active || !harvestComplete || !harvestDeadline) {
-      const existing = harvestCompletionWatcherRef.current;
-      if (existing?.timer !== null && existing?.timer !== undefined) clearTimeout(existing.timer);
-      harvestCompletionWatcherRef.current = null;
-      return;
-    }
-    const viewerId = sessionView.viewerId ?? room?.meId ?? "";
-    const key = `${roomCode}|${harvestRevealEventId}|${harvestDeadline}|${viewerId}`;
-    let watcher = harvestCompletionWatcherRef.current;
-    if (!watcher || watcher.key !== key) {
-      if (watcher?.timer !== null && watcher?.timer !== undefined) clearTimeout(watcher.timer);
-      watcher = { key, attempt: 0, timer: null };
-      harvestCompletionWatcherRef.current = watcher;
-    }
-    let cancelled = false;
-    const retryDelays = [1_000, 2_000, 4_000, 8_000, 15_000];
-    const sameExpiredHarvest = (fresh: Room | false): fresh is Room => Boolean(fresh
-      && fresh.code === roomCode
-      && fresh.meId === viewerId
-      && fresh.phase === "response"
-      && fresh.pendingHarvest?.complete === true
-      && fresh.pendingHarvest.revealEventId === harvestRevealEventId
-      && fresh.pendingHarvest.countdownUntil === harvestDeadline);
-    const schedule = (delay: number) => {
-      if (watcher!.timer !== null) clearTimeout(watcher!.timer);
-      watcher!.timer = window.setTimeout(() => { void checkAndAdvance(); }, Math.max(0, delay));
-    };
-    const scheduleRetry = () => {
-      watcher!.attempt += 1;
-      const delay = retryDelays[Math.min(watcher!.attempt - 1, retryDelays.length - 1)];
-      console.warn(`Harvest completion state could not be confirmed; the next room check is in ${delay} ms.`);
-      schedule(delay);
-    };
-    const refresh = () => fetchRoom({ viewerId, forceFresh: true, reason: "harvest-deadline" });
-    const checkAndAdvance = async () => {
-      watcher!.timer = null;
-      if (cancelled || !pageVisible || harvestCompletionWatcherRef.current !== watcher) return;
-      if (harvestCompletionRequestInFlightRef.current) {
-        schedule(1_000);
-        return;
-      }
-      harvestCompletionRequestInFlightRef.current = true;
-      try {
-        const fresh = await refresh();
-        if (cancelled || harvestCompletionWatcherRef.current !== watcher) return;
-        if (fresh === false) {
-          scheduleRetry();
-          return;
-        }
-        if (!sameExpiredHarvest(fresh)) return;
-        if (fresh.pendingHarvest.countdownUntil > Date.now()) {
-          schedule(fresh.pendingHarvest.countdownUntil - Date.now());
-          return;
-        }
-        await send("advance_timers");
-        const after = await refresh();
-        if (cancelled || harvestCompletionWatcherRef.current !== watcher) return;
-        if (after === false) {
-          scheduleRetry();
-          return;
-        }
-        if (!sameExpiredHarvest(after)) return;
-        if (after.pendingHarvest.countdownUntil > Date.now()) {
-          schedule(after.pendingHarvest.countdownUntil - Date.now());
-          return;
-        }
-        scheduleRetry();
-      } finally {
-        harvestCompletionRequestInFlightRef.current = false;
-      }
-    };
-    if (pageVisible) schedule(Math.max(0, harvestDeadline - Date.now()));
-    return () => {
-      cancelled = true;
-      if (watcher!.timer !== null) clearTimeout(watcher!.timer);
-      watcher!.timer = null;
-    };
-  // Only the final result-hold deadline advances Harvest state. Each attempt
-  // first refreshes authoritative room state and retries only the same expired
-  // completion. Chooser countdown expiry never selects a card automatically.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [roomCode, sessionView.active, sessionView.viewerId, pageVisible, harvestComplete, harvestDeadline, harvestRevealEventId, room?.meId, fetchRoom]);
-  const sharedWindow = room?.presentationV2?.sharedResponseWindow ?? room?.presentationSnapshot?.sharedResponseWindow;
-  useEffect(() => {
-    const validWindow = roomCode && sessionView.active && sharedWindow?.semantics === "PROVEN"
-      && sharedWindow.windowId && Number.isSafeInteger(sharedWindow.deadline)
-      ? sharedWindow : null;
-    let watcher = sharedResponseExpiryWatcherRef.current;
-    if (!validWindow) {
-      if (watcher?.timer) clearTimeout(watcher.timer);
-      sharedResponseExpiryWatcherRef.current = null;
-      return;
-    }
-    const { windowId, deadline } = validWindow;
-    const key = `${roomCode}|${windowId}|${deadline}`;
-    if (!watcher || watcher.key !== key) {
-      if (watcher?.timer) clearTimeout(watcher.timer);
-      watcher = { key, attempt: 0, inFlight: false, timer: null };
-      sharedResponseExpiryWatcherRef.current = watcher;
-    }
-    let cancelled = false;
-    const retryDelays = [1_000, 2_000, 4_000, 8_000, 15_000];
-    const isCurrent = () => !cancelled && sharedResponseExpiryWatcherRef.current === watcher;
-    const schedule = (delay: number) => {
-      if (!isCurrent() || !pageVisible) return;
-      if (watcher!.timer) clearTimeout(watcher!.timer);
-      watcher!.timer = setTimeout(() => { void advance(); }, Math.max(0, delay));
-    };
-    const retry = () => {
-      watcher!.attempt += 1;
-      schedule(retryDelays[Math.min(watcher!.attempt - 1, retryDelays.length - 1)]);
-    };
-    const advance = async () => {
-      watcher!.timer = null;
-      if (!isCurrent() || !pageVisible) return;
-      if (Date.now() < deadline) { schedule(deadline - Date.now()); return; }
-      if (watcher!.inFlight) { schedule(1_000); return; }
-      watcher!.inFlight = true;
-      try {
-        const selectedViewerId = sessionView.viewerId ?? undefined;
-        await runSharedResponseExpiryAttempt({
-          expected: { windowId, deadline },
-          readCurrentWindow: async () => {
-            const current = await fetchRoom({ viewerId: selectedViewerId, forceFresh: true, reason: "shared-response-expiry" });
-            return current === false ? false : current.presentationV2?.sharedResponseWindow ?? current.presentationSnapshot?.sharedResponseWindow ?? null;
-          },
-          advanceTimers: () => sharedResponseExpiryAdvanceRef.current(),
-          isCurrent,
-          now: Date.now,
-          scheduleDeadline: schedule,
-          retry,
-        });
-      } catch {
-        if (isCurrent()) retry();
-      } finally {
-        watcher!.inFlight = false;
-      }
-    };
-    if (pageVisible) schedule(Math.max(0, deadline - Date.now()));
-    return () => {
-      cancelled = true;
-      if (watcher!.timer) clearTimeout(watcher!.timer);
-      watcher!.timer = null;
-    };
-  // The public window identity, not the selected viewer or action revision, owns this timer.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [roomCode, sessionView.active, sessionView.viewerId, pageVisible, sharedWindow?.windowId, sharedWindow?.deadline, sharedWindow?.stage, fetchRoom]);
+  const refreshClock = useCallback(() => fetchRoom({ forceFresh: true, reason: "room-clock-recovery" }), [fetchRoom]);
+  const { clock: actionClock } = useRoomActionClock(roomSessionStore, sessionView, refreshClock);
 
-  const negationDeadline = room?.pendingNegation?.deadline ?? 0;
-  useEffect(() => {
-    if (!roomCode || !sessionView.active || !pageVisible || !negationDeadline) return;
-    const timer = setTimeout(() => { void send("advance_timers"); }, Math.max(0, negationDeadline - Date.now()));
-    return () => clearTimeout(timer);
-  // Any connected viewer may advance an expired Negation decision. The
-  // server rechecks the capability and deadline before moving the chain.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [roomCode, sessionView.active, pageVisible, negationDeadline]);
+  const advanceTimers = useCallback(() => sharedResponseExpiryAdvanceRef.current(), []);
+  useRoomDeadlineWatchers({ room, sessionView, pageVisible, actionClock, fetchRoom, advanceTimers });
 
   async function retryGameScreen() {
     return Boolean(await fetchRoom({ viewerId: sessionView.viewerId ?? room?.meId, forceFresh: true, reason: "game-screen-recovery" }));
@@ -454,4 +323,271 @@ export function useRoomEntrySession(): RoomEntrySession {
     retryGameScreen,
     leave,
   };
+}
+
+/** The existing Home watchers retain their timers and recovery ownership. */
+export function useRoomDeadlineWatchers({
+  room, sessionView, pageVisible, actionClock, fetchRoom, advanceTimers,
+}: {
+  room: Room | null;
+  sessionView: RoomSessionView;
+  pageVisible: boolean;
+  actionClock: RoomActionClock<Room> | undefined;
+  fetchRoom: RoomEntrySession["fetchRoom"];
+  advanceTimers: () => Promise<boolean>;
+}) {
+  const roomCode = sessionView.active ? sessionView.roomCode : undefined;
+  const harvestCompletionWatcherRef = useRef<{ key: string; attempt: number; timer: ReturnType<typeof setTimeout> | null } | null>(null);
+  const harvestCompletionRequestInFlightRef = useRef(false);
+  const sharedResponseExpiryWatcherRef = useRef<{ key: string; attempt: number; inFlight: boolean; timer: ReturnType<typeof setTimeout> | null } | null>(null);
+  const harvestDeadline = room?.pendingHarvest?.complete ? room.pendingHarvest.countdownUntil : 0;
+  const harvestComplete = room?.phase === "response" && room.pendingHarvest?.complete === true;
+  const harvestRevealEventId = room?.pendingHarvest?.revealEventId ?? "";
+  useEffect(() => {
+    if (!roomCode || !sessionView.active || !harvestComplete || !harvestDeadline
+      || actionClock && !harvestRevealEventId) {
+      const existing = harvestCompletionWatcherRef.current;
+      if (existing?.timer !== null && existing?.timer !== undefined) clearTimeout(existing.timer);
+      harvestCompletionWatcherRef.current = null;
+      return;
+    }
+    const viewerId = sessionView.viewerId ?? room?.meId ?? "";
+    const key = actionClock
+      ? JSON.stringify([roomCode, sessionView.instance, sessionView.epoch, viewerId, harvestRevealEventId, harvestDeadline])
+      : `${roomCode}|${harvestRevealEventId}|${harvestDeadline}|${viewerId}`;
+    let watcher = harvestCompletionWatcherRef.current;
+    if (!watcher || watcher.key !== key) {
+      if (watcher?.timer !== null && watcher?.timer !== undefined) clearTimeout(watcher.timer);
+      watcher = { key, attempt: 0, timer: null };
+      harvestCompletionWatcherRef.current = watcher;
+    }
+    let cancelled = false;
+    let timerGeneration: number | undefined;
+    const retryDelays = [1_000, 2_000, 4_000, 8_000, 15_000];
+    const sameExpiredHarvest = (fresh: Room | false): fresh is Room => Boolean(fresh
+      && fresh.code === roomCode
+      && fresh.meId === viewerId
+      && fresh.phase === "response"
+      && fresh.pendingHarvest?.complete === true
+      && fresh.pendingHarvest.revealEventId === harvestRevealEventId
+      && fresh.pendingHarvest.countdownUntil === harvestDeadline);
+    const isCurrent = () => !cancelled && pageVisible && harvestCompletionWatcherRef.current === watcher
+      && (!actionClock || sameExpiredHarvest(actionClock.getRoom() ?? false));
+    const schedule = (delay: number) => {
+      if (!isCurrent()) return;
+      if (watcher!.timer !== null) clearTimeout(watcher!.timer);
+      const generation = actionClock?.read()?.generation;
+      timerGeneration = generation;
+      const timer = setTimeout(() => {
+        if (watcher!.timer !== timer) return;
+        void checkAndAdvance(generation);
+      }, Math.max(0, actionClock ? Math.ceil(delay) : delay));
+      watcher!.timer = timer;
+    };
+    const scheduleRetry = () => {
+      watcher!.attempt += 1;
+      const delay = retryDelays[Math.min(watcher!.attempt - 1, retryDelays.length - 1)];
+      console.warn(`Harvest completion state could not be confirmed; the next room check is in ${delay} ms.`);
+      schedule(delay);
+    };
+    const refresh = () => fetchRoom({ viewerId, forceFresh: true, reason: "harvest-deadline" });
+    const checkAndAdvance = async (generation?: number) => {
+      watcher!.timer = null;
+      if (!isCurrent() || actionClock && !checkRoomDeadline(actionClock, generation, harvestDeadline, schedule)) return;
+      if (harvestCompletionRequestInFlightRef.current) {
+        schedule(1_000);
+        return;
+      }
+      harvestCompletionRequestInFlightRef.current = true;
+      try {
+        const fresh = await refresh();
+        if (!isCurrent()) return;
+        if (fresh === false) {
+          scheduleRetry();
+          return;
+        }
+        if (!sameExpiredHarvest(fresh)) return;
+        if (!checkRoomDeadline(actionClock, undefined, harvestDeadline, schedule)) return;
+        await advanceTimers();
+        const after = await refresh();
+        if (!isCurrent()) return;
+        if (after === false) {
+          scheduleRetry();
+          return;
+        }
+        if (!sameExpiredHarvest(after)) return;
+        if (!checkRoomDeadline(actionClock, undefined, harvestDeadline, schedule)) return;
+        scheduleRetry();
+      } finally {
+        harvestCompletionRequestInFlightRef.current = false;
+      }
+    };
+    const arm = () => {
+      if (!isCurrent()) return;
+      const reading = actionClock?.read();
+      if (!actionClock || reading) schedule(harvestDeadline - (reading?.lower ?? Date.now()));
+    };
+    const unsubscribe = actionClock?.subscribe(() => {
+      if (harvestCompletionRequestInFlightRef.current) return;
+      if (watcher!.timer === null || (timerGeneration !== undefined
+        && actionClock.read()?.generation !== timerGeneration)) arm();
+    });
+    arm();
+    if (isCurrent() && actionClock && !actionClock.read()) actionClock.recover();
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+      if (watcher!.timer !== null) clearTimeout(watcher!.timer);
+      watcher!.timer = null;
+    };
+  // Only the final result-hold deadline advances Harvest state. Each attempt
+  // first refreshes authoritative room state and retries only the same expired
+  // completion. Chooser countdown expiry never selects a card automatically.
+  }, [actionClock, advanceTimers, roomCode, sessionView.active, sessionView.epoch, sessionView.instance, sessionView.viewerId, pageVisible, harvestComplete, harvestDeadline, harvestRevealEventId, room?.meId, fetchRoom]);
+  const sharedWindow = room?.presentationV2?.sharedResponseWindow ?? room?.presentationSnapshot?.sharedResponseWindow;
+  useEffect(() => {
+    const validWindow = roomCode && sessionView.active && sharedWindow?.semantics === "PROVEN"
+      && sharedWindow.windowId && Number.isSafeInteger(sharedWindow.deadline)
+      ? sharedWindow : null;
+    let watcher = sharedResponseExpiryWatcherRef.current;
+    if (!validWindow) {
+      if (watcher?.timer) clearTimeout(watcher.timer);
+      sharedResponseExpiryWatcherRef.current = null;
+      return;
+    }
+    const { windowId, deadline } = validWindow;
+    const key = actionClock
+      ? JSON.stringify([roomCode, sessionView.instance, sessionView.epoch, sessionView.viewerId, windowId, deadline])
+      : `${roomCode}|${windowId}|${deadline}`;
+    if (!watcher || watcher.key !== key) {
+      if (watcher?.timer) clearTimeout(watcher.timer);
+      watcher = { key, attempt: 0, inFlight: false, timer: null };
+      sharedResponseExpiryWatcherRef.current = watcher;
+    }
+    let cancelled = false;
+    let timerGeneration: number | undefined;
+    const retryDelays = [1_000, 2_000, 4_000, 8_000, 15_000];
+    const currentWindow = () => {
+      const room = actionClock?.getRoom();
+      return room?.presentationV2?.sharedResponseWindow ?? room?.presentationSnapshot?.sharedResponseWindow;
+    };
+    const isCurrent = () => {
+      if (cancelled || sharedResponseExpiryWatcherRef.current !== watcher) return false;
+      if (!actionClock) return true;
+      const window = currentWindow();
+      return window?.semantics === "PROVEN" && window.windowId === windowId && window.deadline === deadline;
+    };
+    const schedule = (delay: number) => {
+      if (!isCurrent() || !pageVisible) return;
+      if (watcher!.timer) clearTimeout(watcher!.timer);
+      const generation = actionClock?.read()?.generation;
+      timerGeneration = generation;
+      const timer = setTimeout(() => {
+        if (watcher!.timer !== timer) return;
+        void advance(generation);
+      }, Math.max(0, actionClock ? Math.ceil(delay) : delay));
+      watcher!.timer = timer;
+    };
+    const retry = () => {
+      watcher!.attempt += 1;
+      schedule(retryDelays[Math.min(watcher!.attempt - 1, retryDelays.length - 1)]);
+    };
+    const advance = async (generation?: number) => {
+      watcher!.timer = null;
+      if (!isCurrent() || !pageVisible || !checkRoomDeadline(actionClock, generation, deadline, schedule)) return;
+      if (watcher!.inFlight) { schedule(1_000); return; }
+      watcher!.inFlight = true;
+      try {
+        const selectedViewerId = sessionView.viewerId ?? undefined;
+        let lower: number | undefined;
+        await runSharedResponseExpiryAttempt({
+          expected: { windowId, deadline },
+          readCurrentWindow: async () => {
+            const current = await fetchRoom({ viewerId: selectedViewerId, forceFresh: true, reason: "shared-response-expiry" });
+            lower = actionClock?.read()?.lower;
+            if (current === false || actionClock && lower === undefined) return false;
+            return current.presentationV2?.sharedResponseWindow ?? current.presentationSnapshot?.sharedResponseWindow ?? null;
+          },
+          advanceTimers: () => {
+            if (actionClock && !checkRoomDeadline(actionClock, undefined, deadline, schedule)) return Promise.resolve(false);
+            return advanceTimers();
+          },
+          isCurrent,
+          now: actionClock ? () => lower ?? Number.NEGATIVE_INFINITY : Date.now,
+          scheduleDeadline: schedule,
+          retry,
+        });
+      } catch {
+        if (isCurrent()) retry();
+      } finally {
+        watcher!.inFlight = false;
+      }
+    };
+    const arm = () => {
+      const reading = actionClock?.read();
+      if (!actionClock || reading) schedule(deadline - (reading?.lower ?? Date.now()));
+    };
+    const unsubscribe = actionClock?.subscribe(() => {
+      if (watcher!.inFlight) return;
+      if (watcher!.timer === null || (timerGeneration !== undefined
+        && actionClock.read()?.generation !== timerGeneration)) arm();
+    });
+    arm();
+    if (pageVisible && isCurrent() && actionClock && !actionClock.read()) actionClock.recover();
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+      if (watcher!.timer) clearTimeout(watcher!.timer);
+      watcher!.timer = null;
+    };
+  // The public window identity, not the selected viewer or action revision, owns this timer.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [actionClock, advanceTimers, roomCode, sessionView.active, sessionView.epoch, sessionView.instance, sessionView.viewerId, pageVisible, sharedWindow?.windowId, sharedWindow?.deadline, sharedWindow?.stage, fetchRoom]);
+
+  const negationDeadline = room?.pendingNegation?.deadline ?? 0;
+  const negationWindowId = actionClock ? room?.currentAction?.negationWindowId : undefined;
+  const negationAdvancedRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!roomCode || !sessionView.active || !pageVisible || !negationDeadline) return;
+    if (!actionClock) {
+      const timer = setTimeout(() => { void advanceTimers(); }, Math.max(0, negationDeadline - Date.now()));
+      return () => clearTimeout(timer);
+    }
+    if (!negationWindowId) return;
+    const viewerId = sessionView.viewerId ?? room?.meId ?? "";
+    const key = JSON.stringify([roomCode, viewerId, sessionView.epoch, sessionView.instance, negationWindowId, negationDeadline]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timerGeneration: number | undefined;
+    let active = true;
+    const isCurrent = () => {
+      const room = actionClock.getRoom();
+      return active && negationAdvancedRef.current !== key && room?.currentAction?.negationWindowId === negationWindowId
+        && room.pendingNegation?.deadline === negationDeadline;
+    };
+    const schedule = (delay: number) => {
+      const generation = actionClock.read()?.generation;
+      timerGeneration = generation;
+      clearTimeout(timer);
+      const scheduled = setTimeout(() => {
+        if (timer !== scheduled) return;
+        timer = undefined;
+        if (!isCurrent() || !checkRoomDeadline(actionClock, generation, negationDeadline, schedule)) return;
+        negationAdvancedRef.current = key;
+        void advanceTimers();
+      }, Math.max(0, Math.ceil(delay)));
+      timer = scheduled;
+    };
+    const arm = () => {
+      const reading = actionClock.read();
+      if (isCurrent() && reading && (timer === undefined || reading.generation !== timerGeneration)) {
+        schedule(negationDeadline - reading.lower);
+      }
+    };
+    const unsubscribe = actionClock.subscribe(arm);
+    arm();
+    if (isCurrent() && !actionClock.read()) actionClock.recover();
+    return () => { active = false; unsubscribe(); clearTimeout(timer); };
+  // Any connected viewer may advance an expired Negation decision. The
+  // server rechecks the capability and deadline before moving the chain.
+  }, [actionClock, advanceTimers, roomCode, sessionView.active, sessionView.epoch, sessionView.instance, sessionView.viewerId, pageVisible, negationDeadline, negationWindowId, room?.meId]);
 }

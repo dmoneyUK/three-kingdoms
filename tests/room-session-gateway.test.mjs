@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolveTestControllerHeroViewer, RoomCommandGateway } from "../app/room-session/room-command-gateway.ts";
 import { RoomSessionStore } from "../app/room-session/room-session-store.ts";
+import { estimateRoomClock } from "../app/room-session/room-clock.ts";
 import { reducePublicGameHistory } from "../app/room-session/public-game-history.ts";
 import {
   decideRoomReadResponse,
@@ -771,7 +772,7 @@ const v1Instance = "b".repeat(64);
 const validReadHeaders = () => new Headers({
   "X-WTK-Read-Mode": "v1",
   ETag: `W/"${v1Tag.opaque}"`,
-  "X-WTK-Instance": v1Instance,
+  "X-WTK-Room-Instance": v1Instance,
   "X-WTK-Server-Now": "1700000000000",
 });
 
@@ -833,23 +834,27 @@ test("negotiated response headers accept only exact v1 metadata and safe decimal
   assert.deepEqual(parseNegotiatedReadHeaders(new Headers({ "X-WTK-Read-Mode": "v1" })), { kind: "invalid", reason: "partial" });
 
   const cases = [
-    [new Headers({ "X-WTK-Read-Mode": "v2", ETag: `W/"${v1Tag.opaque}"`, "X-WTK-Instance": v1Instance, "X-WTK-Server-Now": "1" }), "read-mode"],
-    [new Headers({ "X-WTK-Read-Mode": "v1", ETag: `"${v1Tag.opaque}"`, "X-WTK-Instance": v1Instance, "X-WTK-Server-Now": "1" }), "etag"],
-    [new Headers({ "X-WTK-Read-Mode": "v1", ETag: "W/\"wtk1-short\"", "X-WTK-Instance": v1Instance, "X-WTK-Server-Now": "1" }), "etag"],
-    [new Headers({ "X-WTK-Read-Mode": "v1", ETag: `W/"${v1Tag.opaque}"`, "X-WTK-Instance": "bad,instance", "X-WTK-Server-Now": "1" }), "instance"],
-    [new Headers({ "X-WTK-Read-Mode": "v1", ETag: `W/"${v1Tag.opaque}"`, "X-WTK-Instance": v1Instance, "X-WTK-Server-Now": "-1" }), "server-time"],
-    [new Headers({ "X-WTK-Read-Mode": "v1", ETag: `W/"${v1Tag.opaque}"`, "X-WTK-Instance": v1Instance, "X-WTK-Server-Now": "9007199254740992" }), "server-time"],
-    [new Headers({ "X-WTK-Read-Mode": "v1", ETag: `W/"${v1Tag.opaque}"`, "X-WTK-Instance": v1Instance, "X-WTK-Server-Now": "1e3" }), "server-time"],
+    [new Headers({ "X-WTK-Read-Mode": "v2", ETag: `W/"${v1Tag.opaque}"`, "X-WTK-Room-Instance": v1Instance, "X-WTK-Server-Now": "1" }), "read-mode"],
+    [new Headers({ "X-WTK-Read-Mode": "v1", ETag: `"${v1Tag.opaque}"`, "X-WTK-Room-Instance": v1Instance, "X-WTK-Server-Now": "1" }), "etag"],
+    [new Headers({ "X-WTK-Read-Mode": "v1", ETag: "W/\"wtk1-short\"", "X-WTK-Room-Instance": v1Instance, "X-WTK-Server-Now": "1" }), "etag"],
+    [new Headers({ "X-WTK-Read-Mode": "v1", ETag: `W/"${v1Tag.opaque}"`, "X-WTK-Room-Instance": "bad,instance", "X-WTK-Server-Now": "1" }), "instance"],
+    [new Headers({ "X-WTK-Read-Mode": "v1", ETag: `W/"${v1Tag.opaque}"`, "X-WTK-Room-Instance": v1Instance, "X-WTK-Server-Now": "-1" }), "server-time"],
+    [new Headers({ "X-WTK-Read-Mode": "v1", ETag: `W/"${v1Tag.opaque}"`, "X-WTK-Room-Instance": v1Instance, "X-WTK-Server-Now": "9007199254740992" }), "server-time"],
+    [new Headers({ "X-WTK-Read-Mode": "v1", ETag: `W/"${v1Tag.opaque}"`, "X-WTK-Room-Instance": v1Instance, "X-WTK-Server-Now": "1e3" }), "server-time"],
   ];
   for (const [headers, reason] of cases) assert.deepEqual(parseNegotiatedReadHeaders(headers), { kind: "invalid", reason });
 
   const duplicateTime = new Headers();
   duplicateTime.append("X-WTK-Read-Mode", "v1");
   duplicateTime.append("ETag", `W/"${v1Tag.opaque}"`);
-  duplicateTime.append("X-WTK-Instance", v1Instance);
+  duplicateTime.append("X-WTK-Room-Instance", v1Instance);
   duplicateTime.append("X-WTK-Server-Now", "1");
   duplicateTime.append("X-WTK-Server-Now", "2");
   assert.deepEqual(parseNegotiatedReadHeaders(duplicateTime), { kind: "invalid", reason: "server-time" });
+  const oldSpelling = validReadHeaders();
+  oldSpelling.delete("X-WTK-Room-Instance");
+  oldSpelling.set("X-WTK-Instance", v1Instance);
+  assert.deepEqual(parseNegotiatedReadHeaders(oldSpelling), { kind: "invalid", reason: "partial" });
   assert.deepEqual(parseNegotiatedReadHeaders({ get() { throw new Error("sensitive header source"); } }), { kind: "invalid", reason: "unreadable" });
 });
 
@@ -1034,16 +1039,583 @@ test("synthetic 200 yields candidate data only after current-scope body validati
   assert.deepEqual(legacy.body, body);
 });
 
-test("production Gateway has one literal legacy adapter call and no negotiation/header path", () => {
+test("Gateway reuses U1 and Home supplies no read capability", () => {
   const gateway = readFileSync(new URL("../app/room-session/room-command-gateway.ts", import.meta.url), "utf8");
   const responseHelper = readFileSync(new URL("../app/room-session/room-read-response.ts", import.meta.url), "utf8");
+  const homeSession = readFileSync(new URL("../app/room-session/use-room-entry-session.ts", import.meta.url), "utf8");
   const readStart = gateway.indexOf("private async performRead(");
   const readEnd = gateway.indexOf("private activeWrites(", readStart);
   assert.ok(readStart >= 0 && readEnd > readStart);
   const performRead = gateway.slice(readStart, readEnd);
   assert.equal((gateway.match(/interpretRoomReadResponse\(/g) ?? []).length, 1);
-  assert.match(performRead, /interpretRoomReadResponse\(response, \{ kind: "legacy" \}\)/);
-  assert.doesNotMatch(performRead, /response\.headers|If-None-Match|X-WTK-Read-Mode|parseNegotiatedReadHeaders|parseIfNoneMatch/);
-  assert.doesNotMatch(gateway, /validator|acceptedRoomReadBody|serverNow/i);
+  assert.match(performRead, /interpretRoomReadResponse\(response, context\)/);
+  assert.doesNotMatch(performRead, /response\.headers|response\.json|parseNegotiatedReadHeaders|parseIfNoneMatch/);
+  assert.match(homeSession, /new RoomCommandGateway<Room>\(\)/);
+  assert.doesNotMatch(homeSession, /readCapability|If-None-Match|X-WTK-Read-Mode/);
   assert.doesNotMatch(responseHelper, /roomSessionStore|room-session-store|Date\.now|performance\.now|setTimeout|localStorage/);
+});
+
+const wireTag = `W/"${v1Tag.opaque}"`;
+const wireNow = 1_700_000_000_000;
+
+function v1Response({ status = 200, value = room(), headers = {}, onJson } = {}) {
+  const wireHeaders = validReadHeaders();
+  for (const [name, header] of Object.entries(headers)) {
+    if (header === null) wireHeaders.delete(name);
+    else wireHeaders.set(name, header);
+  }
+  const response = status === 304
+    ? new Response(null, { status, headers: wireHeaders })
+    : Response.json(value, { status, headers: wireHeaders });
+  if (onJson) Object.defineProperty(response, "json", { value: onJson });
+  return response;
+}
+
+function v1Harness({ onSessionChange } = {}) {
+  const steps = [];
+  const requests = [];
+  const roomCalls = [];
+  const roomNotifications = [];
+  const clockNotifications = [];
+  const connection = [];
+  const retired = [];
+  const storage = memoryStorage({
+    "three-realms-session": JSON.stringify({ code: "ABCDE", token: "component-token", name: "Player One" }),
+  });
+  const store = new RoomSessionStore(reducePublicGameHistory);
+  let wall = 100;
+  let monotonic = 100;
+  let acceptRoom = true;
+  let traceId = null;
+  const gateway = new RoomCommandGateway({
+    readCapability: "v1",
+    storage: () => storage,
+    now: () => wall,
+    monotonicNow: () => monotonic,
+    fetcher: async (url, init) => {
+      const headers = new Headers(init.headers);
+      requests.push({
+        url: new URL(url, "http://component.invalid"),
+        method: init.method ?? "GET",
+        mode: headers.get("X-WTK-Read-Mode"),
+        tag: headers.get("If-None-Match"),
+        cache: init.cache,
+        signal: init.signal,
+      });
+      if (!steps.length) throw new Error("No controlled response queued");
+      return steps.shift()();
+    },
+    callbacks: {
+      onSessionChange(view, previous) {
+        store.setSession(view);
+        onSessionChange?.(view, previous, gateway, store);
+      },
+      onRoom(value, source, view) {
+        roomCalls.push({ value, source });
+        return acceptRoom && store.publish(value, view);
+      },
+      onClock: store.setClock,
+      onConnection: (interrupted) => connection.push(interrupted),
+      onRetired: (category) => retired.push(category),
+      traceId: () => traceId,
+    },
+  });
+  store.subscribe(() => roomNotifications.push(store.getSnapshot()));
+  store.subscribeClock(() => clockNotifications.push(store.getClockSnapshot()));
+  return {
+    gateway, store, requests, roomCalls, roomNotifications, clockNotifications, connection, retired, storage,
+    queue: (...responses) => steps.push(...responses.map((result) => typeof result === "function" ? result : () => result)),
+    advance: (elapsed) => { monotonic += elapsed; },
+    setWall: (value) => { wall = value; },
+    now: () => monotonic,
+    acceptRoom: (value) => { acceptRoom = value; },
+    setTrace: (value) => { traceId = value; },
+  };
+}
+
+async function bindV1Harness(h) {
+  h.queue(json(room("ABCDE", "player-1", { serverNow: 1 })));
+  assert.equal((await h.gateway.restoreSavedSession()).serverNow, 1);
+  assert.equal(h.requests[0].mode, null);
+  assert.equal(h.requests[0].url.searchParams.has("testViewerId"), false);
+  assert.equal(h.store.getClockSnapshot(), null);
+}
+
+async function establishV1(h) {
+  await bindV1Harness(h);
+  h.queue(v1Response());
+  const accepted = await h.gateway.refresh();
+  assert.strictEqual(accepted, h.store.getSnapshot());
+  assert.equal(accepted.serverNow, wireNow);
+  assert.equal(h.requests[1].tag, null);
+  assert.equal(h.requests[1].mode, "v1");
+  assert.equal(h.requests[1].url.searchParams.get("testViewerId"), "player-1");
+  assert.equal(h.requests[1].cache, "no-store");
+  return accepted;
+}
+
+test("B01 accepted 200 and 304 share the Room reference while only the clock notifies", async () => {
+  const h = v1Harness();
+  const accepted = await establishV1(h);
+  const history = h.store.getHistorySnapshot();
+  const roomCalls = h.roomCalls.length;
+  const roomNotifications = h.roomNotifications.length;
+  const clock = h.store.getClockSnapshot();
+  const saved = h.storage.getItem("three-realms-session");
+  let jsonCalls = 0;
+  h.queue(
+    () => { throw new TypeError("disconnected"); },
+    v1Response({ status: 304, headers: { "X-WTK-Server-Now": String(wireNow + 500) }, onJson: () => { jsonCalls++; } }),
+  );
+  assert.equal(await h.gateway.refresh(), false);
+  assert.equal(h.gateway.stale, true);
+  assert.strictEqual(await h.gateway.refresh(), accepted);
+  assert.equal(h.gateway.stale, false);
+  assert.deepEqual(h.connection.slice(-2), [true, false]);
+  assert.equal(h.requests.at(-1).tag, wireTag);
+  assert.equal(jsonCalls, 0);
+  assert.equal(h.roomCalls.length, roomCalls);
+  assert.equal(h.roomNotifications.length, roomNotifications);
+  assert.strictEqual(h.store.getSnapshot(), accepted);
+  assert.strictEqual(h.store.getHistorySnapshot(), history);
+  assert.equal(accepted.serverNow, wireNow);
+  assert.equal(h.store.getClockSnapshot().serverEpochMs, wireNow + 500);
+  assert.deepEqual(h.clockNotifications, [clock, h.store.getClockSnapshot()]);
+  assert.equal(h.storage.getItem("three-realms-session"), saved);
+});
+
+test("B02 invalid responses trigger exactly one unconditional request in the coalesced flight", async (t) => {
+  const instance = "c".repeat(64);
+  const bad = [
+    ["missing tag", () => v1Response({ status: 304, headers: { ETag: null } })],
+    ["mismatched tag", () => v1Response({ status: 304, headers: { ETag: `W/"wtk1-${"d".repeat(64)}"` } })],
+    ["invalid server time", () => v1Response({ headers: { "X-WTK-Server-Now": "9007199254740992" } })],
+    ["invalid instance format", () => v1Response({ headers: { "X-WTK-Room-Instance": "not-a-digest" } })],
+    ["malformed JSON", () => new Response("bad json", { headers: validReadHeaders() })],
+    ["wrong viewer", () => v1Response({ value: room("ABCDE", "player-2") })],
+    ["wrong room", () => v1Response({ value: room("VWXYZ") })],
+    ["invalid room body", () => v1Response({ value: { code: "ABCDE", meId: "player-1" } })],
+  ];
+  for (const [name, response] of bad) await t.test(name, async () => {
+    const h = v1Harness();
+    await establishV1(h);
+    const recovery = deferred();
+    h.queue(response, () => recovery.promise);
+    const before = h.roomCalls.length;
+    const first = h.gateway.refresh();
+    await nextTurn();
+    assert.equal(h.requests.length, 4);
+    const joined = h.gateway.refresh();
+    assert.deepEqual(h.requests.slice(-2).map(({ mode, tag }) => [mode, tag]), [["v1", wireTag], ["v1", null]]);
+    assert.strictEqual(h.requests[2].signal, h.requests[3].signal);
+    recovery.resolve(v1Response({ value: room("ABCDE", "player-1", { actionRevision: "recovered" }) }));
+    const result = await first;
+    assert.strictEqual(await joined, result);
+    assert.equal(result.actionRevision, "recovered");
+    assert.equal(h.roomCalls.length, before + 1);
+  });
+
+  const h = v1Harness();
+  const accepted = await establishV1(h);
+  h.queue(
+    v1Response({ status: 304, headers: { ETag: null } }),
+    v1Response({ value: room("ABCDE", "player-2"), headers: { "X-WTK-Room-Instance": instance } }),
+  );
+  assert.equal(await h.gateway.refresh(), false);
+  assert.deepEqual(h.requests.slice(-2).map(({ tag }) => tag), [wireTag, null]);
+  assert.equal(h.requests.length, 4);
+  assert.strictEqual(h.store.getSnapshot(), accepted);
+  assert.equal(h.gateway.view.active, true);
+  assert.equal(h.connection.at(-1), true);
+});
+
+test("B02 legacy first compatibility, no established downgrade, and trace never negotiates", async () => {
+  const h = v1Harness();
+  await bindV1Harness(h);
+  h.queue(json(room("ABCDE", "player-1", { serverNow: 2 })), v1Response());
+  assert.equal((await h.gateway.refresh()).serverNow, 2);
+  assert.equal(h.store.getClockSnapshot(), null);
+  const accepted = await h.gateway.refresh();
+  assert.equal(h.requests.at(-1).tag, null);
+  h.queue(json(room()), json(room()));
+  assert.equal(await h.gateway.refresh(), false);
+  assert.strictEqual(h.store.getSnapshot(), accepted);
+  assert.deepEqual(h.requests.slice(-2).map(({ tag }) => tag), [wireTag, null]);
+  h.setTrace("trace-component");
+  h.queue(json(room()));
+  assert.equal(await h.gateway.refresh(), false);
+  assert.deepEqual([h.requests.at(-1).mode, h.requests.at(-1).tag], [null, null]);
+  assert.equal(h.requests.at(-1).url.searchParams.get("uxTraceId"), "trace-component");
+  assert.equal(h.store.getClockSnapshot(), null);
+  assert.strictEqual(h.store.getSnapshot(), accepted);
+  h.setTrace(null);
+  h.queue(v1Response());
+  assert.ok(await h.gateway.refresh());
+  assert.equal(h.requests.at(-1).tag, null);
+});
+
+test("B03 forceFresh supersedes in-flight JSON and ignores the old 304", async () => {
+  const h = v1Harness();
+  const initial = await establishV1(h);
+  const delayed = deferred();
+  const jsonStarted = deferred();
+  h.queue(v1Response({ onJson: () => { jsonStarted.resolve(); return delayed.promise; } }));
+  const stale = h.gateway.refresh();
+  await jsonStarted.promise;
+  h.queue(v1Response({ headers: { "X-WTK-Server-Now": String(wireNow + 1) } }));
+  const current = await h.gateway.refresh({ forceFresh: true });
+  assert.notStrictEqual(current, initial);
+  assert.equal(h.requests[2].signal.aborted, true);
+  assert.equal(h.requests[3].tag, null);
+  delayed.resolve(room("ABCDE", "player-1", { actionRevision: "late" }));
+  assert.equal(await stale, false);
+  assert.strictEqual(h.store.getSnapshot(), current);
+  assert.equal(h.store.getClockSnapshot().serverEpochMs, wireNow + 1);
+
+  const late304 = deferred();
+  h.queue(() => late304.promise);
+  const pending = h.gateway.refresh();
+  h.gateway.retire();
+  late304.resolve(v1Response({ status: 304 }));
+  assert.equal(await pending, false);
+  assert.equal(h.requests.length, 5);
+  assert.equal(h.store.getSnapshot(), null);
+  assert.equal(h.store.getClockSnapshot(), null);
+});
+
+test("B03 POST invalidates the validator, quarantines old reads, and drains to one full GET", async () => {
+  const h = v1Harness();
+  const initial = await establishV1(h);
+  const oldGet = deferred();
+  const post = deferred();
+  const fresh = deferred();
+  h.queue(() => oldGet.promise, () => post.promise, () => fresh.promise);
+  const stale = h.gateway.refresh();
+  const command = h.gateway.command({ action: "end_turn", name: "Player One", code: "ABCDE", room: initial });
+  const recovery = h.gateway.refresh();
+  assert.deepEqual(h.requests.map(({ method, tag }) => [method, tag]).slice(-2), [["GET", wireTag], ["POST", null]]);
+  assert.equal(h.store.getClockSnapshot(), null);
+  oldGet.resolve(v1Response({ status: 304 }));
+  assert.equal(await stale, false);
+  assert.equal(h.requests.length, 4);
+  post.resolve(json({ room: room("ABCDE", "player-1", { actionRevision: "post", serverNow: 2 }) }));
+  await nextTurn();
+  assert.equal(h.requests.length, 5);
+  assert.equal(h.requests.at(-1).tag, null);
+  assert.equal(h.store.getSnapshot().actionRevision, "post");
+  assert.equal(h.store.getClockSnapshot(), null);
+  fresh.resolve(v1Response({ value: room("ABCDE", "player-1", { actionRevision: "post-drain" }) }));
+  assert.equal(await command, true);
+  assert.strictEqual(await recovery, h.store.getSnapshot());
+  assert.equal(h.store.getSnapshot().actionRevision, "post-drain");
+  assert.equal(h.store.getClockSnapshot().serverEpochMs, wireNow);
+});
+
+test("B03 a viewer switch discards the old validator and an in-flight POST body", async () => {
+  const h = v1Harness();
+  const initial = await establishV1(h);
+  const post = deferred();
+  h.queue(() => post.promise, v1Response({ value: room("ABCDE", "player-2") }));
+  const command = h.gateway.command({ action: "end_turn", name: "Player One", code: "ABCDE", room: initial });
+  const switched = h.gateway.refresh({ viewerId: "player-2", forceFresh: true });
+  assert.equal(h.store.getSnapshot(), null);
+  assert.equal(h.store.getClockSnapshot(), null);
+  post.resolve(json({ token: "old-returned-token", room: room() }));
+  assert.equal(await command, false);
+  assert.strictEqual(await switched, h.store.getSnapshot());
+  assert.equal(h.store.getSnapshot().meId, "player-2");
+  assert.equal(h.store.getClockSnapshot().viewerId, "player-2");
+  assert.equal(h.requests.at(-1).tag, null);
+  assert.equal(h.requests.at(-1).url.searchParams.get("token"), "component-token");
+});
+
+test("B03 a credential change for the same viewer requires a full read in the new epoch", async () => {
+  const h = v1Harness();
+  const initial = await establishV1(h);
+  const oldEpoch = h.gateway.view.epoch;
+  const refresh = deferred();
+  h.queue(json({ token: "rotated-component-token", room: room() }), () => refresh.promise);
+  const command = h.gateway.command({ action: "end_turn", name: "Player One", code: "ABCDE", room: initial });
+  await nextTurn();
+  assert.ok(h.gateway.view.epoch > oldEpoch);
+  assert.equal(h.requests.at(-1).url.searchParams.get("token"), "rotated-component-token");
+  assert.equal(h.requests.at(-1).tag, null);
+  assert.equal(h.store.getClockSnapshot(), null);
+  refresh.resolve(v1Response());
+  assert.equal(await command, true);
+  assert.equal(h.store.getClockSnapshot().epoch, h.gateway.view.epoch);
+});
+
+test("B04 clock boundaries use monotonic time, bounded freshness, and a new read after resume", async () => {
+  const h = v1Harness();
+  await bindV1Harness(h);
+  assert.equal(estimateRoomClock(h.store.getClockSnapshot(), h.now(), true), null);
+  h.queue(() => { h.advance(10_000); return v1Response(); });
+  assert.ok(await h.gateway.refresh());
+  const first = h.store.getClockSnapshot();
+  assert.equal(first.rttMs, 10_000);
+  h.setWall(-200_000);
+  h.advance(30_000);
+  assert.deepEqual(estimateRoomClock(first, h.now(), true), { lower: wireNow + 30_000, upper: wireNow + 40_000 });
+  h.advance(0.01);
+  assert.equal(estimateRoomClock(first, h.now(), true), null);
+
+  h.queue(
+    () => { h.advance(10_001); return v1Response({ status: 304 }); },
+    () => { h.advance(10_001); return v1Response(); },
+  );
+  assert.equal(await h.gateway.refresh(), false);
+  assert.deepEqual(h.requests.slice(-2).map(({ tag }) => tag), [wireTag, null]);
+  assert.strictEqual(h.store.getClockSnapshot(), first);
+  assert.equal(estimateRoomClock(first, h.now(), true), null);
+
+  h.gateway.setReadVisibility(false);
+  assert.equal(h.store.getClockSnapshot(), null);
+  const whileHidden = deferred();
+  h.queue(() => whileHidden.promise, v1Response());
+  const hiddenRead = h.gateway.refresh();
+  h.gateway.setReadVisibility(true);
+  const resumed = h.gateway.refresh({ forceFresh: true, reason: "visibility-resume" });
+  whileHidden.resolve(v1Response({ headers: { "X-WTK-Server-Now": String(wireNow - 1) } }));
+  assert.equal(await hiddenRead, false);
+  assert.ok(await resumed);
+  assert.equal(h.requests.at(-1).tag, null);
+  assert.equal(h.store.getClockSnapshot().serverEpochMs, wireNow);
+});
+
+test("B05 current denial and authoritative grant loss retire, 503 and rejected Store publication cannot commit a clock", async () => {
+  for (const [response, reason, conditional] of [
+    [new Response(null, { status: 403 }), "invalid-session", true],
+    [new Response(null, { status: 404 }), "missing-room", true],
+    [json(room("ABCDE", null)), "invalid-session", false],
+  ]) {
+    const h = v1Harness();
+    await establishV1(h);
+    h.queue(response);
+    assert.equal(await h.gateway.refresh({ forceFresh: !conditional }), false);
+    assert.deepEqual(h.retired, [reason]);
+    assert.equal(h.gateway.view.active, false);
+    assert.equal(h.storage.getItem("three-realms-session"), null);
+    assert.equal(h.store.getClockSnapshot(), null);
+    assert.equal(h.store.getSnapshot(), null);
+  }
+
+  const h = v1Harness();
+  const initial = await establishV1(h);
+  const first = h.store.getClockSnapshot();
+  h.queue(json({ error: "temporary" }, 503), v1Response());
+  assert.equal(await h.gateway.refresh(), false);
+  assert.strictEqual(h.store.getSnapshot(), initial);
+  assert.strictEqual(h.store.getClockSnapshot(), first);
+  assert.ok(estimateRoomClock(first, h.now(), true));
+  assert.equal(h.retired.length, 0);
+  h.acceptRoom(false);
+  assert.equal(await h.gateway.refresh(), false);
+  assert.strictEqual(h.store.getSnapshot(), initial);
+  assert.equal(h.store.getClockSnapshot(), null);
+  h.acceptRoom(true);
+  h.queue(v1Response());
+  assert.ok(await h.gateway.refresh());
+  assert.equal(h.requests.at(-1).tag, null);
+});
+
+test("B06 Room-less POSTs leave the accepted core and make the next normal GET unconditional", async () => {
+  for (const post of [
+    (gateway) => gateway.command({ action: "heartbeat", name: "Player One", code: "ABCDE" }),
+    (gateway) => gateway.expireInactiveRoom(),
+    (gateway) => gateway.downloadServerDiagnostics(),
+  ]) {
+    const h = v1Harness();
+    const initial = await establishV1(h);
+    h.queue(json({ success: true }));
+    await post(h.gateway);
+    assert.equal(h.requests.length, 3);
+    assert.equal(h.requests.at(-1).method, "POST");
+    assert.equal(h.requests.at(-1).mode, null);
+    assert.strictEqual(h.store.getSnapshot(), initial);
+    assert.equal(h.store.getClockSnapshot(), null);
+    h.queue(v1Response());
+    assert.ok(await h.gateway.refresh());
+    assert.equal(h.requests.at(-1).tag, null);
+  }
+});
+
+test("C01 instance transition publishes one current pair and coalesces refresh reentry", async () => {
+  const transitions = [];
+  const reentered = [];
+  const h = v1Harness({ onSessionChange(view, previous, gateway, store) {
+    if (view.instance == null) return;
+    transitions.push({ view, previous, room: store.getSnapshot(), clock: store.getClockSnapshot() });
+    reentered.push(gateway.refresh(), gateway.refresh({ forceFresh: true, reason: "reentered-session-change" }));
+  } });
+  await bindV1Harness(h);
+  const unsubscribe = h.store.subscribePaired(() => {
+    const pair = h.store.getPairedSnapshot();
+    if (pair.sessionView.instance !== v1Instance) return;
+    reentered.push(h.gateway.refresh(), h.gateway.refresh({ forceFresh: true, reason: "reentered-store" }));
+  });
+  const oldEpoch = h.gateway.view.epoch;
+  const oldRoomCount = h.roomCalls.length;
+  const oldReads = h.requests.length;
+  h.queue(v1Response());
+  const room = await h.gateway.refresh();
+  assert.equal(transitions.length, 1);
+  assert.equal(h.requests.length - oldReads, 1);
+  assert.equal(h.roomCalls.length - oldRoomCount, 1);
+  unsubscribe();
+  assert.equal(reentered.length, 6, "view change, accepted Room and session callback each reenter both ways");
+  for (const joined of await Promise.all(reentered)) assert.strictEqual(joined, room);
+  assert.deepEqual(transitions[0], {
+    view: h.gateway.view,
+    previous: { roomCode: "ABCDE", viewerId: "player-1", epoch: oldEpoch, active: true, instance: null },
+    room: null,
+    clock: null,
+  });
+  assert.equal(h.gateway.view.epoch, oldEpoch + 1);
+  assert.equal(h.gateway.view.instance, v1Instance);
+  const pair = h.store.getPairedSnapshot();
+  assert.strictEqual(h.store.getPairedSnapshot(), pair);
+  assert.strictEqual(pair.room, room);
+  assert.deepEqual(pair.sessionView, h.gateway.view);
+  assert.equal(h.store.getClockSnapshot().epoch, pair.sessionView.epoch);
+  assert.equal(h.store.getClockSnapshot().generation, 0);
+  assert.equal(h.store.getClockSnapshot().instance, v1Instance);
+  h.queue(v1Response({ status: 304 }));
+  assert.strictEqual(await h.gateway.refresh(), room);
+  assert.equal(h.requests.length - oldReads, 2, "cleanup removed the completed alias without affecting the next read");
+  assert.equal(h.requests.at(-1).tag, wireTag);
+});
+
+test("C01 reentrant callers settle false on retirement or rejected Room publication", async () => {
+  for (const disposition of ["retired", "rejected"]) {
+    const reentered = [];
+    let transitionCount = 0;
+    let intercept = true;
+    const h = v1Harness({ onSessionChange(view, previous, gateway) {
+      if (view.instance === null || !intercept) return;
+      transitionCount++;
+      reentered.push(gateway.refresh(), gateway.refresh({ forceFresh: true }));
+      if (disposition === "retired") gateway.retire("left", false);
+    } });
+    await bindV1Harness(h);
+    const unsubscribe = h.store.subscribePaired(() => {
+      const pair = h.store.getPairedSnapshot();
+      if (pair.sessionView.instance === v1Instance && pair.room === null) {
+        reentered.push(h.gateway.refresh(), h.gateway.refresh({ forceFresh: true }));
+      }
+    });
+    if (disposition === "rejected") h.acceptRoom(false);
+    h.queue(v1Response());
+    const requestsBefore = h.requests.length;
+    const roomAttemptsBefore = h.roomCalls.length;
+    assert.equal(await h.gateway.refresh(), false);
+    unsubscribe();
+    assert.equal(reentered.length, 4);
+    assert.deepEqual(await Promise.all(reentered), [false, false, false, false]);
+    assert.equal(transitionCount, 1);
+    assert.equal(h.requests.length - requestsBefore, 1);
+    assert.equal(h.roomCalls.length - roomAttemptsBefore, disposition === "retired" ? 0 : 1);
+    assert.equal(h.store.getSnapshot(), null);
+    assert.equal(h.store.getClockSnapshot(), null);
+    assert.equal(h.requests.at(-1).signal.aborted, disposition === "retired");
+
+    intercept = false;
+    if (disposition === "retired") {
+      h.queue(json(room()));
+      assert.ok(await h.gateway.restoreSavedSession());
+    }
+    h.acceptRoom(true);
+    h.queue(v1Response({ value: room("ABCDE", "player-1", { actionRevision: "later" }) }));
+    const later = await h.gateway.refresh();
+    assert.equal(later.actionRevision, "later");
+    assert.equal(h.requests.at(-1).tag, null);
+    assert.strictEqual(h.store.getSnapshot(), later);
+  }
+});
+
+test("C01 stale POST and its drain cannot affect a retired negotiated session", async () => {
+  const h = v1Harness();
+  await establishV1(h);
+  const post = deferred();
+  h.queue(() => post.promise);
+  const heartbeat = h.gateway.command({ action: "heartbeat", code: "ABCDE", name: "Player One" });
+  const drained = h.gateway.refresh({ forceFresh: true });
+  h.gateway.retire();
+  post.resolve(json({ ok: true }));
+  assert.equal(await heartbeat, false);
+  assert.equal(await drained, false);
+  assert.equal(h.requests.length, 3);
+  assert.equal(h.store.getSnapshot(), null);
+  assert.equal(h.store.getClockSnapshot(), null);
+});
+
+test("C02 a revoked protected viewer cannot fall back to a legacy auto-selected seat", async () => {
+  const h = v1Harness();
+  await bindV1Harness(h);
+  h.queue(v1Response({ value: room("ABCDE", "player-1", { isTestController: true }) }));
+  assert.ok(await h.gateway.refresh());
+  h.setTrace("trace-controller-scope");
+  h.queue(json({ error: "That test viewer is not controlled by this session." }, 403));
+  assert.equal(await h.gateway.refresh(), false);
+  assert.equal(h.requests.length, 3);
+  assert.deepEqual(h.retired, ["invalid-session"]);
+  assert.equal(h.store.getSnapshot(), null);
+  assert.equal(h.store.getClockSnapshot(), null);
+});
+
+test("C01 A to B to A admits only a full authorized response in a new epoch", async () => {
+  const h = v1Harness();
+  const first = await establishV1(h);
+  const firstEpoch = h.gateway.view.epoch;
+  const alternate = "c".repeat(64);
+  const late = deferred();
+  const requestCount = h.requests.length;
+  h.queue(() => late.promise, v1Response({ value: room("ABCDE", "player-1", { actionRevision: "alternate" }),
+    headers: { "X-WTK-Room-Instance": alternate } }));
+  const staleRead = h.gateway.refresh();
+  const accepted = await h.gateway.refresh({ forceFresh: true });
+  assert.equal(accepted.actionRevision, "alternate");
+  assert.notStrictEqual(accepted, first);
+  assert.equal(h.gateway.view.instance, alternate);
+  assert.equal(h.gateway.view.epoch, firstEpoch + 1);
+  late.resolve(v1Response({ status: 304 }));
+  assert.equal(await staleRead, false);
+  assert.strictEqual(h.store.getSnapshot(), accepted);
+  assert.equal(h.requests[requestCount].signal.aborted, true);
+  assert.equal(h.requests[requestCount + 1].tag, null);
+
+  h.queue(v1Response({ status: 304 }), v1Response({ value: room("ABCDE", "player-1", { actionRevision: "return" }) }));
+  const countBeforeReturn = h.roomCalls.length;
+  const returned = await h.gateway.refresh();
+  assert.equal(h.requests.length - requestCount, 4);
+  assert.deepEqual(h.requests.slice(-2).map(({ tag }) => tag), [wireTag, null]);
+  assert.equal(h.roomCalls.length - countBeforeReturn, 1);
+  assert.equal(returned.actionRevision, "return");
+  assert.equal(h.gateway.view.epoch, firstEpoch + 2);
+  assert.equal(h.gateway.view.instance, v1Instance);
+  assert.equal(h.store.getClockSnapshot().epoch, firstEpoch + 2);
+});
+
+test("C02 rejects an unconfirmed different instance and clears on rejected authorized publication", async () => {
+  const h = v1Harness();
+  const first = await establishV1(h);
+  const alternate = "c".repeat(64);
+  const initialEpoch = h.gateway.view.epoch;
+  h.queue(v1Response({ status: 304, headers: { "X-WTK-Room-Instance": alternate } }),
+    v1Response({ headers: { "X-WTK-Server-Now": "invalid" } }));
+  assert.equal(await h.gateway.refresh(), false);
+  assert.equal(h.gateway.view.epoch, initialEpoch);
+  assert.equal(h.gateway.view.instance, v1Instance);
+  assert.strictEqual(h.store.getSnapshot(), first);
+  assert.equal(h.store.getClockSnapshot(), null);
+
+  h.acceptRoom(false);
+  const next = v1Response({ headers: { "X-WTK-Room-Instance": alternate } });
+  h.queue(next);
+  assert.equal(await h.gateway.refresh(), false);
+  assert.equal(h.gateway.view.epoch, initialEpoch + 1);
+  assert.equal(h.gateway.view.instance, alternate);
+  assert.equal(h.store.getSnapshot(), null);
+  assert.equal(h.store.getClockSnapshot(), null);
+  assert.equal(h.gateway.stale, true);
 });

@@ -106,7 +106,7 @@ import { conciseActionLabel, entourageAttackBlockMessage, HERO_PASSIVE_SKILL_NAM
 import { publicDiscardAnnouncement, routePublicDiscardTransition, type PublicDiscardTimelineEvent, type PublicDiscardTransitionRoute } from "../../public-discard-transition";
 import { resolveCanonicalPublicDiscardPresentation } from "../../public-discard-presentation-owner";
 import { normalizePublicDiscardSettlements, publicDiscardSettlementCopyForFacts } from "../../public-discard-settlement";
-import { RoomSessionStore, useRoomSessionHistory, useRoomSessionSelector } from "../../room-session/room-session-store";
+import { RoomSessionStore, useRoomActionClock, useRoomSessionHistory, useRoomSessionSelector } from "../../room-session/room-session-store";
 import { EMPTY_HISTORY, reducePublicGameHistory } from "../../room-session/public-game-history";
 import { endTurnConfirmationScopeFor, useEndTurnConfirmation } from "../../interaction/end-turn-confirmation";
 import { useActiveSkillDraftController } from "../../interaction/active-skill-draft";
@@ -119,14 +119,19 @@ import { routePublicHandRevealTransition, type PublicHandRevealTimelineEvent, ty
 import { presentationEventBlocksActions, publicRetaliationSettlementOwnsEvent, uniquePublicH4Facts, type PublicPresentationRoute } from "../../public-presentation-routing";
 import { publicActionAnnouncementOverride, publicEffectFrameOwnsInteractionRoot, publicInteractionNarrationBelongsToAction, publicInteractionNarrationWithJudgement, publicJudgementH4OwnerInput, publicJudgementNarrationBelongsToAction, publicJudgementNarrationForPresentation, publicJudgementReplacementFrameOwnsCursor, selectJudgementAwarePublicCardAction } from "../../../game/public-judgement-presentation";
 
-type RetiredAttackDodgeComposition = { roomCode: string; eventIds: Set<string>; cardIds: Set<string> };
+type RetiredAttackDodgeComposition = {
+  roomCode: string; instance?: string | null; sessionEpoch?: number; eventIds: Set<string>; cardIds: Set<string>;
+};
 function persistAttackHitSettlementRetirement(held: AttackHitSettlementHoldIdentity): RetiredAttackDodgeComposition {
   let storage: Storage | null = null;
   try {
     if (typeof window !== "undefined") storage = window.localStorage;
   } catch { /* In-memory retirement remains available when persistent storage is blocked. */ }
-  const persisted = persistRetiredAttackDodgeComposition(storage, held.roomCode, [held.rootEventId, held.eventId], [held.rootCardId]);
-  return { roomCode: held.roomCode, eventIds: new Set(persisted.eventIds), cardIds: new Set(persisted.cardIds) };
+  const persisted = persistRetiredAttackDodgeComposition(
+    storage, held.roomCode, [held.rootEventId, held.eventId], [held.rootCardId], held.instance,
+  );
+  return { roomCode: held.roomCode, instance: held.instance, sessionEpoch: held.sessionEpoch,
+    eventIds: new Set(persisted.eventIds), cardIds: new Set(persisted.cardIds) };
 }
 
 type LocalTargetFlow = "normal" | "serpent" | "active-skill" | "trigger" | "borrowed-sword";
@@ -347,7 +352,7 @@ function privateResponseGuidanceForRoom(room: Room, input: Parameters<typeof der
   return entouragePrivateConsoleInstruction(room) ?? derivePrivateResponseGuidance(input);
 }
 
-export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentationView, busy, busyAction = null, error, onAction, onRefreshRoom, onLeave, onPublicCounterReadVisible, onSwitchTestViewer = async () => undefined, onDownloadServerDiagnostics }: { room: Room; roomSessionStore: RoomSessionStore<Room>; sessionEpoch?: number; presentationView?: PresentationClientView; busy: boolean; busyAction?: string | null; error: string; onAction: (action: GameplayAction, extra?: Record<string, unknown>) => Promise<boolean>; onRefreshRoom: () => Promise<Room | false>; onLeave: () => void; onPublicCounterReadVisible: (identity: string, durationMs?: number, renew?: boolean) => void; onSwitchTestViewer?: (playerId: string) => Promise<void>; onDownloadServerDiagnostics?: () => Promise<Blob> }) {
+export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInstance = null, presentationView, busy, busyAction = null, error, onAction, onRefreshRoom, onLeave, onPublicCounterReadVisible, onSwitchTestViewer = async () => undefined, onDownloadServerDiagnostics }: { room: Room; roomSessionStore: RoomSessionStore<Room>; sessionEpoch?: number; sessionInstance?: string | null; presentationView?: PresentationClientView; busy: boolean; busyAction?: string | null; error: string; onAction: (action: GameplayAction, extra?: Record<string, unknown>) => Promise<boolean>; onRefreshRoom: () => Promise<Room | false>; onLeave: () => void; onPublicCounterReadVisible: (identity: string, durationMs?: number, renew?: boolean) => void; onSwitchTestViewer?: (playerId: string) => Promise<void>; onDownloadServerDiagnostics?: () => Promise<Blob> }) {
   const currentDecision = useRoomSessionSelector(roomSessionStore, selectRoomSessionDecision, sameRoomSessionDecision);
   const publishedHistory = useRoomSessionHistory(roomSessionStore);
   const gameHistory = useMemo(() => {
@@ -411,15 +416,20 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
   const endTurnConfirmation = useEndTurnConfirmation(endTurnConfirmationScope);
   const endTurnConfirmationIdentity = endTurnConfirmation.identity;
   const endTurnConfirmationSubmitting = endTurnConfirmation.submitting;
+  const { clock: actionClock, generation: clockGeneration, sample: clockSample } = useRoomActionClock(roomSessionStore, {
+    roomCode: room.code, viewerId: room.meId, epoch: sessionEpoch, instance: sessionInstance,
+  }, onRefreshRoom);
+  const readDeadlineTime = useCallback(() => actionClock?.read()?.lower ?? null, [actionClock]);
   const [expiredSharedWindowIdentity, setExpiredSharedWindowIdentity] = useState("");
   const publicSharedResponseWindow = room.presentationV2?.sharedResponseWindow ?? room.presentationSnapshot?.sharedResponseWindow;
   const sharedWindowIdentity = publicSharedResponseWindow ? `${publicSharedResponseWindow.windowId}|${publicSharedResponseWindow.deadline}` : "";
+  const publicSharedWindowId = publicSharedResponseWindow?.windowId;
   const publicSharedWindowDeadline = publicSharedResponseWindow?.deadline ?? 0;
   const publicSharedWindowStage = publicSharedResponseWindow?.stage ?? null;
   const activeSharedResponseWindow = Boolean(room.currentAction?.sharedWindow || publicSharedResponseWindow);
   const sharedWindowExpired = Boolean(publicSharedResponseWindow && (
     publicSharedResponseWindow.stage === "SETTLING"
-    || Date.now() >= publicSharedResponseWindow.deadline
+    || (!actionClock && Date.now() >= publicSharedResponseWindow.deadline)
     || expiredSharedWindowIdentity === sharedWindowIdentity
   ));
   const endTurnConfirmationTraceSignatureRef = endTurnConfirmation.traceSignatureRef;
@@ -427,12 +437,25 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
   const endTurnConfirmationCancelRef = endTurnConfirmation.cancelButtonRef;
   const closeEndTurnConfirmation = endTurnConfirmation.close;
   useEffect(() => {
-    if (!sharedWindowIdentity || !publicSharedWindowDeadline || publicSharedWindowStage === "SETTLING"
-      || Date.now() >= publicSharedWindowDeadline) return;
-    const timer = setTimeout(() => setExpiredSharedWindowIdentity(sharedWindowIdentity),
-      Math.max(0, publicSharedWindowDeadline - Date.now()));
-    return () => clearTimeout(timer);
-  }, [sharedWindowIdentity, publicSharedWindowDeadline, publicSharedWindowStage]);
+    if (!sharedWindowIdentity || !publicSharedWindowDeadline || publicSharedWindowStage === "SETTLING") return;
+    let timer: ReturnType<typeof setTimeout>;
+    let active = true;
+    const check = () => {
+      if (!active) return;
+      if (actionClock) {
+        const current = actionClock.getRoom();
+        const window = current?.presentationV2?.sharedResponseWindow ?? current?.presentationSnapshot?.sharedResponseWindow;
+        if (!window || window.windowId !== publicSharedWindowId || window.deadline !== publicSharedWindowDeadline) return;
+      }
+      const now = actionClock ? readDeadlineTime() : Date.now();
+      if (now === null) return;
+      const remaining = publicSharedWindowDeadline - now;
+      if (remaining <= 0) setExpiredSharedWindowIdentity(sharedWindowIdentity);
+      else timer = setTimeout(check, actionClock ? Math.ceil(remaining) : remaining);
+    };
+    if (actionClock || Date.now() < publicSharedWindowDeadline) check();
+    return () => { active = false; clearTimeout(timer); };
+  }, [actionClock, clockSample, publicSharedWindowId, publicSharedWindowDeadline, publicSharedWindowStage, readDeadlineTime, sharedWindowIdentity]);
   const isPhoneViewport = useSyncExternalStore(subscribeToPhoneViewport, getPhoneViewportSnapshot, () => false);
   const playerBoardMeasurement = usePlayerBoardMeasurementState();
   const { playerBoardRef, mobileSeatRingMetrics } = playerBoardMeasurement;
@@ -637,7 +660,8 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
   const { automaticResponseTimeout, automaticRescueSkip } = useAutomaticResponseTimeoutRefs();
   const [turnNotice, setTurnNotice] = useState(""); const onActionRef = useRef(onAction);
   const [privateDrawPresentation, setPrivateDrawPresentation] = usePrivateDrawPresentationState(room.meId);
-  const normalDrawPresentation = privateDrawPresentation.normalDraw;
+  const normalDrawPresentation = privateDrawPresentation.normalDraw?.instance === sessionInstance
+    ? privateDrawPresentation.normalDraw : null;
   const [privateStealViewerSwitchPending, setPrivateStealViewerSwitchPending] = useState(false);
   const activePrivateStealParticipantResult = room.privateStealParticipantResult?.viewerId === room.meId
     ? room.privateStealParticipantResult
@@ -647,6 +671,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
   const knownHandCards = useKnownPrivateHandCards({
     roomCode: room.code,
     viewerId: room.meId,
+    instance: sessionInstance,
     hand: room.myHand,
     privateHandEvents,
     serverNow: room.serverNow,
@@ -659,6 +684,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
   } = usePrivateHandArrivalAdapter({
     roomCode: room.code,
     viewerId: room.meId,
+    instance: sessionInstance,
     hand: room.myHand,
     privateHandEvents,
     serverNow: room.serverNow,
@@ -732,29 +758,40 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     setAttackDodgeSettlementCapturedEventIdsSnapshot,
     attackDodgeSettlementRetirementLoggedEventIds,
   } = useAttackDodgeSettlementState();
-  const retiredAttackDodgeComposition = useRef<RetiredAttackDodgeComposition>({ roomCode: room.code, eventIds: new Set(), cardIds: new Set() });
+  const retiredAttackDodgeComposition = useRef<RetiredAttackDodgeComposition>({
+    roomCode: room.code, instance: sessionInstance, sessionEpoch, eventIds: new Set(), cardIds: new Set(),
+  });
   const publishRetiredAttackDodgeComposition = useCallback((composition: RetiredAttackDodgeComposition) => {
-    retiredAttackDodgeComposition.current = composition;
-  }, []);
+    if (composition.roomCode === room.code && (composition.instance ?? null) === sessionInstance
+      && (composition.sessionEpoch ?? 0) === sessionEpoch) {
+      retiredAttackDodgeComposition.current = composition;
+    }
+  }, [room.code, sessionEpoch, sessionInstance]);
   const retiredAttackDodgeStorageRaw = useSyncExternalStore(
-    useCallback((listener) => subscribeRetiredAttackDodgeComposition(room.code, listener), [room.code]),
-    useCallback(() => retiredAttackDodgeCompositionStorageSnapshot(room.code), [room.code]),
+    useCallback((listener) => subscribeRetiredAttackDodgeComposition(room.code, listener, sessionInstance), [room.code, sessionInstance]),
+    useCallback(() => retiredAttackDodgeCompositionStorageSnapshot(room.code, sessionInstance), [room.code, sessionInstance]),
     retiredAttackDodgeCompositionServerSnapshot,
   );
   const persistedAttackDodgeComposition = useMemo(
-    () => parseRetiredAttackDodgeCompositionSnapshot(retiredAttackDodgeStorageRaw, room.code),
-    [retiredAttackDodgeStorageRaw, room.code],
+    () => parseRetiredAttackDodgeCompositionSnapshot(retiredAttackDodgeStorageRaw, room.code, sessionInstance),
+    [retiredAttackDodgeStorageRaw, room.code, sessionInstance],
   );
   const persistedRetiredAttackDodgeEvents = useMemo(() => new Set(persistedAttackDodgeComposition.eventIds), [persistedAttackDodgeComposition]);
   const recordAttackHitSettlementRetirement = useCallback((hold: AttackHitSettlementHoldIdentity) => {
+    if (hold.instance != null) {
+      const current = roomSessionStore.getPairedSnapshot().sessionView;
+      if (current.instance !== hold.instance || current.epoch !== hold.sessionEpoch) return;
+    }
     const retired = persistAttackHitSettlementRetirement(hold);
-    const prior = retiredAttackDodgeComposition.current.roomCode === hold.roomCode
-      ? retiredAttackDodgeComposition.current
-      : { roomCode: hold.roomCode, eventIds: new Set<string>(), cardIds: new Set<string>() };
+    const current = retiredAttackDodgeComposition.current;
+    const prior = current.roomCode === hold.roomCode && (current.instance ?? null) === (hold.instance ?? null)
+      && (current.sessionEpoch ?? 0) === (hold.sessionEpoch ?? 0)
+      ? current
+      : { roomCode: hold.roomCode, instance: hold.instance, sessionEpoch: hold.sessionEpoch, eventIds: new Set<string>(), cardIds: new Set<string>() };
     retired.eventIds.forEach((eventId) => prior.eventIds.add(eventId));
     retired.cardIds.forEach((cardId) => prior.cardIds.add(cardId));
     publishRetiredAttackDodgeComposition(prior);
-  }, [publishRetiredAttackDodgeComposition]);
+  }, [publishRetiredAttackDodgeComposition, roomSessionStore]);
   const [activePublicNegationRead, setActivePublicNegationReadRef] = useNegationReadState();
   // Events already present when the screen mounts have no new animation to
   // wait for. New event IDs enter this set only after their presentation ends.
@@ -995,6 +1032,19 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     !sharedWindowExpired && (canRespond && canUseAction(room.currentAction, "respond")
     || triggerResponse && canUseAction(room.currentAction, "trigger")),
   );
+  const actionRevision = room.actionRevision;
+  const draftAction = room.currentAction;
+  const isCurrentRoomDecision = useCallback(() => {
+    const current = actionClock?.getRoom();
+    const action = current?.currentAction;
+    const generation = actionClock?.read()?.generation;
+    return Boolean(current && actionRevision && current.actionRevision === actionRevision
+      && (generation === undefined || generation === clockGeneration)
+      && action?.actorId === draftAction?.actorId && action?.kind === draftAction?.kind
+      && action?.deadline === draftAction?.deadline
+      && action?.sharedWindow?.windowId === draftAction?.sharedWindow?.windowId
+      && action?.negationWindowId === draftAction?.negationWindowId);
+  }, [actionClock, actionRevision, clockGeneration, draftAction]);
   const responseDeadline = room.currentAction?.deadline ?? room.pendingNegation?.deadline ?? room.pendingGreenDragon?.deadline ?? room.pendingRockCleaving?.deadline ?? room.pendingDuel?.deadline ?? room.pendingAttack?.deadline ?? 0;
   const responseDraft = useResponseDraft({
     scope: {
@@ -1009,7 +1059,9 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     responseDecisionReady,
     genericResponse,
     expired: sharedWindowExpired,
-    deadline: responseDeadline,
+    deadline: actionClock ? room.currentAction?.deadline ?? 0 : responseDeadline,
+    readDeadlineTime: actionClock ? readDeadlineTime : undefined,
+    isCurrentRoomDecision: actionClock ? isCurrentRoomDecision : undefined,
     viewerPresent: Boolean(me),
     handCardIds: ordinaryPlayDraftHandCardIds,
     sharedDraft: ordinaryPlayDraft,
@@ -2369,22 +2421,25 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
   // Legacy seat positioning remains available through the "--countdown-x" and "--countdown-y" table tokens.
   useEffect(() => { onActionRef.current = onAction; }, [onAction]);
   useEffect(() => {
-    const previousNormalDraw = normalDrawPresentation;
-    if (previousNormalDraw && (previousNormalDraw.roomCode !== room.code || previousNormalDraw.viewerId !== room.meId)) {
-      rememberPrivateHandTransfers(previousNormalDraw.roomCode, previousNormalDraw.viewerId, previousNormalDraw.transferIds);
+    const previousNormalDraw = privateDrawPresentation.normalDraw;
+    if (previousNormalDraw && (previousNormalDraw.roomCode !== room.code || previousNormalDraw.viewerId !== room.meId
+      || previousNormalDraw.instance !== sessionInstance)) {
+      rememberPrivateHandTransfers(previousNormalDraw.roomCode, previousNormalDraw.viewerId, previousNormalDraw.transferIds, previousNormalDraw.instance);
       setPrivateDrawPresentation((current) => withNormalDrawPresentation(current, null));
     }
-    const seenTransferIds = readSeenPrivateHandTransfers(room.code, room.meId);
-    const previousHandBaseline = knownHandCards.current?.roomCode === room.code
-      ? knownHandCards.current.baseline
+    const seenTransferIds = readSeenPrivateHandTransfers(room.code, room.meId, sessionInstance);
+    const knownHand = knownHandCards.current;
+    const previousHandBaseline = knownHand?.roomCode === room.code && knownHand.instance === sessionInstance
+      && (sessionInstance === null || knownHand.viewerId === room.meId)
+      ? knownHand.baseline
       : baselineHand(room.meId, [], []);
     const result = updatePrivateHand(previousHandBaseline, room.meId, room.myHand, privateHandEvents, {
       now: room.serverNow ?? Date.now(),
       seenTransferIds,
     });
-    knownHandCards.current = { roomCode: room.code, baseline: result.baseline };
+    knownHandCards.current = { roomCode: room.code, viewerId: room.meId, instance: sessionInstance, baseline: result.baseline };
     if (result.switched) {
-      rememberPrivateHandTransfers(room.code, room.meId, result.ignoredTransferIds);
+      rememberPrivateHandTransfers(room.code, room.meId, result.ignoredTransferIds, sessionInstance);
       admitPrivateHandArrivalReceipts(result.presentedTransfers, result.drawn, room.serverNow ?? Date.now());
       setPrivateDrawPresentation({ playerId: room.meId, normalDraw: null });
       cardInfoReturnFocusRef.current = null;
@@ -2407,16 +2462,17 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     if (unpairedNormalTransferIds.length) retirePrivateHandArrivalTransfers(unpairedNormalTransferIds);
     if (normalDrawBatch) {
       if (normalDrawPresentation && normalDrawPresentation.eventId !== normalDrawBatch.eventId) {
-        rememberPrivateHandTransfers(normalDrawPresentation.roomCode, normalDrawPresentation.viewerId, normalDrawPresentation.transferIds);
+        rememberPrivateHandTransfers(normalDrawPresentation.roomCode, normalDrawPresentation.viewerId, normalDrawPresentation.transferIds, normalDrawPresentation.instance);
       }
       const expiresAtWallMs = Date.now() + Math.max(0, normalDrawBatch.expiresAt - (room.serverNow ?? Date.now()));
-      setPrivateDrawPresentation((state) => withNormalDrawPresentation(state, (current) => current?.roomCode === room.code && current.viewerId === room.meId
+      setPrivateDrawPresentation((state) => withNormalDrawPresentation(state, (current) => current?.roomCode === room.code && current.viewerId === room.meId && current.instance === sessionInstance
         && current.eventId === normalDrawBatch.eventId
         && JSON.stringify(current.transferIds) === JSON.stringify(normalDrawBatch.transferIds)
         ? current
         : {
           roomCode: room.code,
           viewerId: room.meId,
+          instance: sessionInstance,
           eventId: normalDrawBatch.eventId,
           cards: normalDrawBatch.cards,
           transferIds: normalDrawBatch.transferIds,
@@ -2429,7 +2485,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     const genericCardIds = new Set(genericTransfers.map((transfer) => transfer.cardId));
     const genericDrawn = result.drawn.filter((card) => genericCardIds.has(card.id));
     if (genericDrawn.length) admitPrivateHandArrivalReceipts(genericTransfers, genericDrawn, room.serverNow ?? Date.now());
-  }, [room.code, room.meId, room.myHand, room.serverNow, room.timeline, room.presentationSnapshot?.publicEventFacts, room.presentationSnapshot?.retainedPublicEventFacts, privateHandEvents, normalDrawPresentation, admitPrivateHandArrivalReceipts, retirePrivateHandArrivalTransfers]);
+  }, [room.code, room.meId, room.myHand, room.serverNow, room.timeline, room.presentationSnapshot?.publicEventFacts, room.presentationSnapshot?.retainedPublicEventFacts, privateHandEvents, normalDrawPresentation, privateDrawPresentation.normalDraw, sessionInstance, admitPrivateHandArrivalReceipts, retirePrivateHandArrivalTransfers]);
   useEffect(() => {
     if (queuedPublicH4RoomCode.current !== room.code) {
       queuedPublicH4RoomCode.current = room.code;
@@ -2602,6 +2658,8 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
         .map((candidate) => candidate.eventId);
       return [{ proof, lifecycle: {
         roomCode: room.code,
+        instance: sessionInstance,
+        sessionEpoch,
         phase: room.phase,
         turnSeat: room.turnSeat,
         eventId: proof.eventId,
@@ -2722,7 +2780,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
       setSelfTargetWindowEvents,
     });
     setProcessedTimelineKey(timelineKey);
-  }, [room.timeline, timelineKey, room.code, room.meId, room.phase, room.turnSeat, room.status, room.players, room.actionRevision, sessionEpoch, room.publicPresentationTurn?.epoch, room.presentationSnapshot?.diaoChanSkillNotices, room.presentationSnapshot?.publicCardEffects, room.presentationSnapshot?.publicEventFacts, room.presentationSnapshot?.retainedPublicEventFacts, room.presentationSnapshot?.publicJudgementPresentations, lustFramePresentationBlocked, optimisticPlay, activeEvent, activeGroupSettlement?.eventId, eventQueue, skillEffectSettlements, dismantleSettlements, stealSettlements, cardAcquisitionSettlements, attackHitSettlements, persistedRetiredAttackDodgeEvents, clientPresentation.rootAction?.rootEventId, clientPresentation.groupSettlements, clientPresentation.bumperHarvestSettlements, validatedJudgementTransitionSourceEventIds, latestDismantleSettlementPublicSequence]);
+  }, [room.timeline, timelineKey, room.code, room.meId, room.phase, room.turnSeat, room.status, room.players, room.actionRevision, sessionEpoch, sessionInstance, room.publicPresentationTurn?.epoch, room.presentationSnapshot?.diaoChanSkillNotices, room.presentationSnapshot?.publicCardEffects, room.presentationSnapshot?.publicEventFacts, room.presentationSnapshot?.retainedPublicEventFacts, room.presentationSnapshot?.publicJudgementPresentations, lustFramePresentationBlocked, optimisticPlay, activeEvent, activeGroupSettlement?.eventId, eventQueue, skillEffectSettlements, dismantleSettlements, stealSettlements, cardAcquisitionSettlements, attackHitSettlements, persistedRetiredAttackDodgeEvents, clientPresentation.rootAction?.rootEventId, clientPresentation.groupSettlements, clientPresentation.bumperHarvestSettlements, validatedJudgementTransitionSourceEventIds, latestDismantleSettlementPublicSequence]);
   useEffectNoticeQueue({
     effectNotice,
     roomCode: room.code,
@@ -2829,7 +2887,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     };
     if (!normalDrawPresentation) return cleanup;
     const retire = () => {
-      rememberPrivateHandTransfers(normalDrawPresentation.roomCode, normalDrawPresentation.viewerId, normalDrawPresentation.transferIds);
+      rememberPrivateHandTransfers(normalDrawPresentation.roomCode, normalDrawPresentation.viewerId, normalDrawPresentation.transferIds, normalDrawPresentation.instance);
       setPrivateDrawPresentation((state) => withNormalDrawPresentation(state, (currentState) => currentState === normalDrawPresentation ? null : currentState));
     };
     const deadline = normalDrawPresentation.visibleSinceMs !== null
@@ -2885,7 +2943,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
   }, [activeEvent, eventQueue.length, normalDrawPresentation, normalDrawVisible]);
   useEffect(() => {
     if (!normalDrawVisible || !normalDrawPresentation?.transferIds.length) return;
-    rememberPrivateHandTransfers(normalDrawPresentation.roomCode, normalDrawPresentation.viewerId, normalDrawPresentation.transferIds);
+    rememberPrivateHandTransfers(normalDrawPresentation.roomCode, normalDrawPresentation.viewerId, normalDrawPresentation.transferIds, normalDrawPresentation.instance);
   }, [normalDrawPresentation, normalDrawVisible]);
   useInvalidCardDetailsSourceEffect({ infoCardSourceAvailable, closeCardDetails });
   const gamePreviewScopeRef = useRef({ roomCode: room.code, viewerId: room.meId });
@@ -2957,6 +3015,8 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     automaticResponseTimeout,
     automaticRescueSkip,
     onActionRef,
+    actionClock,
+    clockGeneration,
     activeSharedResponseWindow,
     responseTimerActive,
     triggerResponse,
@@ -5095,8 +5155,10 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
   nextOperationGateRuntimeRef.current = nextOperationGateRuntime;
   nextOperationGateReaderRef.current = (action, expected) => {
     const runtime = nextOperationGateRuntimeRef.current;
-    const latestRoom = roomSessionStore.getSnapshot();
+    const { room: latestRoom, sessionView: latestSession } = roomSessionStore.getPairedSnapshot();
     const renderScopeMatches = Boolean(runtime
+      && latestSession.instance === sessionInstance
+      && (sessionInstance === null || latestSession.epoch === sessionEpoch)
       && nextOperationCommitExpectationMatches(expected, runtime.expectation));
     if (!runtime || !latestRoom) {
       return deriveNextOperationCommitGate({
@@ -5133,7 +5195,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     const latestPrivateHandEvents = privateHandTimelineEvents(latestRoom.timeline);
     const latestPendingPrivateCardIds = pendingPrivateHandCardIds(latestRoom.meId, latestRoom.myHand, latestPrivateHandEvents, {
       now: latestServerNow,
-      seenTransferIds: readSeenPrivateHandTransfers(latestRoom.code, latestRoom.meId),
+      seenTransferIds: readSeenPrivateHandTransfers(latestRoom.code, latestRoom.meId, sessionInstance),
     });
     const latestPrivateTransfers = latestPrivateHandEvents.flatMap((event) => {
       const transfer = event.privateHandTransfer;
@@ -5414,6 +5476,8 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
     attackDodgeSettlementAlreadyActive,
     attackDodgePublicActions,
     roomCode: room.code,
+    sessionInstance,
+    sessionEpoch,
     visibleActiveAttackDodgeSettlement,
     activeAttackDodgeSettlementReadingEventId,
     activeAttackDodgeSettlementRemainingMs,
@@ -6289,6 +6353,8 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
   return <main className="game-shell" data-room-phase={room.phase} data-room-action-revision={room.actionRevision} data-current-action-actor-id={room.currentAction?.actorId ?? ""} data-presentation-kind={clientPresentation.stableKind} data-presentation-has-interaction={clientPresentation.hasInteraction ? "true" : "false"} data-presentation-local-control={clientPresentation.hasLocalControl ? "true" : "false"} data-presentation-transition={presentationTransition.kind}><header className="topbar"><Brand /><div className="room"><span className="live-dot" /> ROOM <b>{room.code}</b></div></header>
     <AutomaticNormalDrawController
       room={room}
+      actionClock={actionClock}
+      clockGeneration={clockGeneration}
       busy={busy}
       onAction={onAction}
       onRefreshRoom={onRefreshRoom}
@@ -6840,7 +6906,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, presentatio
             };
             const pendingPrivateCards = pendingPrivateHandCardIds(room.meId, room.myHand, privateHandEvents, {
               now: room.serverNow ?? Date.now(),
-              seenTransferIds: readSeenPrivateHandTransfers(room.code, room.meId),
+              seenTransferIds: readSeenPrivateHandTransfers(room.code, room.meId, sessionInstance),
               initialDealOnly: knownHandCards.current?.baseline.playerId !== room.meId,
             });
             const handCardsInDock = selectPrivateHandDockCards({

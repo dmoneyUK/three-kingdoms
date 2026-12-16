@@ -148,3 +148,79 @@ test("a shared Dying Peach uses the legal private respond Confirm without an opt
   expect(spectator.currentAction.sharedWindow).toMatchObject({ locked: false, choice: null });
   expect(JSON.stringify(spectator)).not.toContain(peach.id);
 });
+
+test("E05 mounted Home uses the accepted clock to close a shared decision without an automatic Pass", async ({ page, request }) => {
+  const attack = card("Attack", "wp4e-clock-attack");
+  const seeded = await request.post(`${API}/__test/seed-playing-game`, {
+    data: { phase: "play", turnSeat: 2, players: [
+      { name: "SIMA YI", role: "Renegade", hero: "simayi", hp: 4, maxHp: 4, hand: [] },
+      { name: "CAO CAO", role: "Lord", hero: "cao-cao", hp: 4, maxHp: 4, hand: [] },
+      { name: "XIAHOU DUN", role: "Rebel", hero: "xiahou-dun", hp: 4, maxHp: 4, hand: [attack] },
+      { name: "ZHANG LIAO", role: "Loyalist", hero: "zhang-liao", hp: 4, maxHp: 4, hand: [card("Dodge", "wp4e-clock-dodge")] },
+    ] },
+  });
+  expect(seeded.ok()).toBe(true);
+  const { code, players: [viewer, lord, source] } = await seeded.json();
+  const attacked = await request.post(`${API}/api/rooms`, {
+    data: { action: "play_card", code, token: source.token, cardId: attack.id, targetId: lord.id },
+  });
+  expect(attacked.ok()).toBe(true);
+  const opened = await request.post(`${API}/api/rooms`, {
+    data: { action: "respond", code, token: lord.token, providerId: "cao_cao_hujia" },
+  });
+  expect(opened.ok()).toBe(true);
+  const actualRead = await request.get(`${API}/api/rooms?${new URLSearchParams({ code, token: viewer.token })}`);
+  expect(actualRead.ok()).toBe(true);
+  const actual = await actualRead.json();
+  const deadline = actual.presentationSnapshot?.sharedResponseWindow?.deadline;
+  expect(deadline).toBeGreaterThan(actual.serverNow);
+
+  const automaticPosts = [];
+  const deadlineActions = new Set(["advance_timers", "decline_response", "skip_rescue", "start_response_timer", "start_rescue_timer"]);
+  await page.route((url) => url.pathname === "/api/rooms", (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: actual });
+    const action = route.request().postDataJSON()?.action;
+    if (deadlineActions.has(action)) automaticPosts.push(action);
+    return route.fulfill({ status: 409, json: { error: "Controlled clock fixture records requests only" } });
+  });
+  await page.clock.install({ time: new Date(actual.serverNow) });
+  await page.addInitScript(({ code, token }) => {
+    localStorage.setItem("three-realms-session", JSON.stringify({ code, token }));
+  }, { code, token: viewer.token });
+  await page.goto(`${API}/`);
+  const skip = page.locator('[data-action-slot="decline"] button');
+  await expect(skip).toBeEnabled();
+
+  // Supply only accepted instance/clock metadata at the same Store boundary
+  // as the WP4-C browser proof. The Room is the actual authorized Worker DTO.
+  expect(await page.evaluate(() => {
+    const game = document.querySelector(".game-shell");
+    const fiberKey = game && Object.keys(game).find((key) => key.startsWith("__reactFiber$"));
+    let fiber = fiberKey ? game[fiberKey] : null;
+    while (fiber && !fiber.memoizedProps?.roomSessionStore) fiber = fiber.return;
+    const store = fiber?.memoizedProps.roomSessionStore;
+    if (!store) return false;
+    window.__wp4eClockStore = store;
+    const { room, sessionView } = store.getPairedSnapshot();
+    const scope = { ...sessionView, instance: "e".repeat(64), epoch: sessionView.epoch + 1 };
+    store.setSession(scope);
+    return store.publish(room, scope);
+  })).toBe(true);
+  await page.clock.setSystemTime(new Date(deadline + 60_000));
+  await expect(skip).toBeEnabled();
+
+  await page.evaluate((deadline) => {
+    const store = window.__wp4eClockStore;
+    const { epoch, instance, viewerId } = store.getPairedSnapshot().sessionView;
+    store.setClock({
+      epoch, instance, viewerId, generation: 0, serverEpochMs: deadline - 2_000,
+      receivedMonotonicMs: performance.now(), rttMs: 5_000, validity: "valid",
+    });
+  }, deadline);
+  await page.clock.fastForward(1_000);
+  await expect(skip).toBeEnabled();
+  await page.clock.fastForward(1_010);
+  await expect(skip).toBeDisabled();
+  await expect(page.locator(".console-guidance .decision-status")).toContainText("Waiting for window resolution.");
+  expect(automaticPosts).toEqual([]);
+});

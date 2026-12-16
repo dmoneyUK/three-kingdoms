@@ -58,7 +58,7 @@ test("page compatibility exports are the same canonical runtime bindings", () =>
   assert.equal(page.hpDisplay(3), "♥♥♥");
 });
 
-test("Home renders the imported canonical GameRoom behind the unchanged boundary and key", () => {
+test("Home renders the imported canonical GameRoom behind the existing boundary with a protected instance key", () => {
   const pageSource = read("../app/page.tsx");
   const gameRoomSource = read("../app/components/game/game-room.tsx");
   const home = pageSource.slice(pageSource.indexOf("export default function Home()"));
@@ -67,7 +67,8 @@ test("Home renders the imported canonical GameRoom behind the unchanged boundary
   assert.match(pageSource, /^export \{ GameRoom \};$/m);
   assert.match(pageSource, /^export \{ presentationViewKey \} from "\.\/components\/game\/game-room";$/m);
   assert.match(home, /const presentationTurnKey = \[room\.code, room\.meId, room\.publicPresentationTurn\?\.epoch \?\? 0, room\.publicPresentationTurn\?\.retireAll \? "finished" : "active"\]\.join\(":"\)/);
-  assert.match(home, /<GameRoomErrorBoundary key=\{presentationTurnKey\} room=\{room\} onRecover=\{retryGameScreen\} onLeave=\{leave\}><GameRoom room=\{room\} roomSessionStore=\{roomSessionStore\} sessionEpoch=\{sessionView\.epoch\} presentationView=\{presentationView \?\? buildPresentationClientView\(null, null\)\} busy=\{busy \|\| connectionInterrupted\} busyAction=\{busyAction\} error=\{error\} onAction=\{send\} onRefreshRoom=\{\(\) => fetchRoom\(\{ viewerId: sessionView\.viewerId \?\? room\.meId, forceFresh: true, reason: "game-screen-refresh" \}\)\} onLeave=\{leave\} onPublicCounterReadVisible=\{notePublicCounterReadVisible\} onSwitchTestViewer=\{switchTestViewer\} onDownloadServerDiagnostics=\{downloadServerDiagnostics\} \/>/);
+  assert.match(home, /const gameRoomKey = sessionView\.instance === null \? presentationTurnKey\s*: JSON\.stringify\(\[sessionView\.instance, sessionView\.epoch, presentationTurnKey\]\)/);
+  assert.match(home, /<GameRoomErrorBoundary key=\{gameRoomKey\} room=\{room\} onRecover=\{retryGameScreen\} onLeave=\{leave\}><GameRoom room=\{room\} roomSessionStore=\{roomSessionStore\} sessionEpoch=\{sessionView\.epoch\} sessionInstance=\{sessionView\.instance\} presentationView=\{presentationView \?\? buildPresentationClientView\(null, null\)\} busy=\{busy \|\| connectionInterrupted\} busyAction=\{busyAction\} error=\{error\} onAction=\{send\} onRefreshRoom=\{\(\) => fetchRoom\(\{ viewerId: sessionView\.viewerId \?\? room\.meId, forceFresh: true, reason: "game-screen-refresh" \}\)\} onLeave=\{leave\} onPublicCounterReadVisible=\{notePublicCounterReadVisible\} onSwitchTestViewer=\{switchTestViewer\} onDownloadServerDiagnostics=\{downloadServerDiagnostics\} \/>/);
   assert.doesNotMatch(pageSource, /(?:export\s+)?function GameRoom\s*\(/, "page retains an import and re-export rather than a second implementation");
   assert.doesNotMatch(gameRoomSource, /from ["'][^"']*(?:^|\/)page(?:\.tsx)?["']/,
     "the canonical GameRoom module does not depend on the route module");
