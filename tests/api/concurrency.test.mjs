@@ -5,6 +5,8 @@ import { readFileSync } from "node:fs";
 import { derivePublicInteractionNarration } from "../../game/public-activity.ts";
 import { canonicalIntentDigest, compileCanonicalPlan } from "../../app/api/rooms/canonical/registry.ts";
 import { canonicalOperationStatements } from "../../app/api/rooms/canonical/sql.ts";
+import { parseCanonicalOperationInput } from "../../worker/canonical-permits.ts";
+import { hasCanonicalW05Snapshot } from "../../worker/bot-progress-do.ts";
 import { assertPublicOutcomeHasH4Owner } from "./public-outcome-h4-assertions.mjs";
 import { baseUrl } from "./harness.mjs";
 import {
@@ -51,7 +53,7 @@ function port01cPlayer(id, roomId, { name, tokenHash, seat, controllerType, requ
     controller_request_id: requestId, connected_at: 100 };
 }
 
-function port01cSnapshot({ room = {}, control = {}, players, submissions = [], work = [], scheduler = null } = {}) {
+function port01cSnapshot({ room = {}, control = {}, players, submissions = [], retiredNegationSubmissions = [], work = [], scheduler = null } = {}) {
   const baseRoom = { id: PORT01C_ROOM_ID, code: "P01C1", host_player_id: PORT01C_HOST_ID, status: "lobby",
     max_players: 6, created_at: 1, turn_seat: null, turn_epoch: 0, turn_start_public_sequence: null,
     phase: null, deck_json: null, discard_json: null, log_json: null, pending_json: null,
@@ -64,7 +66,8 @@ function port01cSnapshot({ room = {}, control = {}, players, submissions = [], w
   const bot = port01cPlayer(PORT01C_BOT_ID, PORT01C_ROOM_ID, { name: "BOT 2",
     tokenHash: `bot:no-login:${PORT01C_BOT_ID}`, seat: 1, controllerType: "bot", requestId: PORT01C_REQUEST_ID });
   return { protocol: { kind: "protected", control: { ...baseControl, ...control } },
-    room: { ...baseRoom, ...room }, players: players ?? [host, bot], submissions, work, scheduler, scratchCount: 0 };
+    room: { ...baseRoom, ...room }, players: players ?? [host, bot], submissions,
+    retiredNegationSubmissions, work, scheduler, scratchCount: 0 };
 }
 
 function port01cAddSnapshot(overrides = {}) {
@@ -124,6 +127,532 @@ async function port02bDrawPlan(options = {}) {
   const { snapshot, permit, input } = await port02bDrawFixture(options);
   return compileCanonicalPlan(snapshot, permit, input);
 }
+
+async function port02d1StratagemRootPlan({ effectKind = "steal", targetSeat = 2, targetHasCards = true,
+  retiredNegationRows = [], suppliedRetiredNegationRows = retiredNegationRows,
+  pendingWindowId = "30000000-0000-4000-8000-000000000020" } = {}) {
+  const root = { ...card(effectKind === "dismantle" ? "Dismantle" : "Steal", "fnd-port-02d1-target-root"),
+    id: "30000000-0000-4000-8000-000000000099" };
+  const targetId = `30000000-0000-4000-8000-00000000000${targetSeat + 1}`;
+  const room = { status: "playing", turn_seat: 0, turn_epoch: 1, phase: "play", pending_json: null,
+    deck_json: "[]", discard_json: "[]", log_json: "[]", skill_state_json: "{}", causal_envelope_json: null };
+  const players = [0, 1, 2, 3].map((seat) => {
+    const id = `30000000-0000-4000-8000-00000000000${seat + 1}`;
+    const base = port01cPlayer(id, PORT01C_ROOM_ID, { name: `Player ${seat + 1}`,
+      tokenHash: seat === 0 ? PORT01C_HOST_HASH : String(seat).repeat(64), seat, controllerType: "human" });
+    const hand = seat === 0 ? [root] : seat === targetSeat && targetHasCards
+      ? [card("Peach", "fnd-port-02d1-targetable-card")] : [];
+    return { ...base, role: seat === 0 ? "Lord" : "Rebel", hero: "cao-cao", hp: 4, max_hp: 4,
+      hand_json: JSON.stringify(hand), judgement_json: "[]", equipment_json: "{}" };
+  });
+  const snapshot = port01cSnapshot({ room: { ...room, host_player_id: players[0].id }, players,
+    retiredNegationSubmissions: retiredNegationRows });
+  const effect = { kind: effectKind, targetId, cardId: root.id };
+  const pendingJson = JSON.stringify({ kind: "negation_window", windowId: pendingWindowId, openedAt: 100,
+    deadline: 30_100, startSeat: targetSeat, seatOrderPlayerIds: players.slice(1).map((player) => player.id),
+    continuation: { kind: "negation", sourceId: players[0].id, remainingIds: [], negated: false,
+      cardName: root.kind, effectTargetId: targetId, resumePhase: "play", effect,
+      rootCardId: root.id, rootCardKind: root.kind, heldCards: [root] } });
+  const input = { kind: "w05_stratagem_root", effectKind, destination: "held", actorId: players[0].id,
+    tokenHash: PORT01C_HOST_HASH, actionRevision: "fnd-port-02d1-target-legality", expectedTurnSeat: 0,
+    expectedTurnEpoch: 1, expectedPhase: "play", expectedPendingJson: null, physicalCard: root,
+    effectiveCard: root, targetId, observedAtMs: 100, phase: "response", pendingJson,
+    deckJson: "[]", discardJson: "[]", logJson: JSON.stringify([`Player 1 played ${root.id}`]),
+    skillStateJson: "{}", causalEnvelopeJson: null, handJson: "[]", judgementJson: "[]", runtimeFence: null };
+  input.retiredNegationRows = suppliedRetiredNegationRows;
+  const permit = { roomUuid: snapshot.room.id, sequence: 2, mutationId: `2:${"d".repeat(32)}`,
+    intentDigest: "0".repeat(64), operationKind: "f1.w05.play" };
+  permit.intentDigest = await canonicalIntentDigest(snapshot, permit, input);
+  return { snapshot, permit, input };
+}
+
+async function port02d1CanonicalRootPlan({ effectKind, physicalKind, physicalSuit = "♠", physicalRank = "A", effectiveKind = physicalKind,
+  targetSeat = 1, targetHasCards = true, targetHasWeapon = false, actorHero = "cao-cao", destination,
+  zeroHarvest = false } = {}) {
+  const rootId = "30000000-0000-4000-8000-000000000099";
+  const physicalCard = { ...card(physicalKind, "fnd-port-02d1-canonical-root", physicalSuit), rank: physicalRank, id: rootId };
+  const effectiveCard = { ...physicalCard, kind: effectiveKind };
+  const actorId = PORT01C_HOST_ID;
+  const ids = [PORT01C_HOST_ID, "30000000-0000-4000-8000-000000000004",
+    "30000000-0000-4000-8000-000000000005", "30000000-0000-4000-8000-000000000006"];
+  const targetId = ["draw_two", "oath", "harvest", "lightning"].includes(effectKind) ? actorId : ids[targetSeat];
+  const fixedCard = (kind, id, suit = "♠", rank = "A") => ({ ...card(kind, `fnd-port-02d1-${id}`, suit), rank,
+    id: `30000000-0000-4000-8000-${id.padStart(12, "0")}` });
+  const harvestCards = !zeroHarvest && effectKind === "harvest"
+    ? [fixedCard("Attack", "81", "♠", "7"), fixedCard("Peach", "82", "♥", "3")] : [];
+  const oldDeck = effectKind === "harvest" && zeroHarvest ? []
+    : [...harvestCards, fixedCard("Dodge", "83", "♥", "2")];
+  const nextDeck = effectKind === "harvest" ? oldDeck.slice(harvestCards.length) : oldDeck;
+  const baseEffect = effectKind === "harvest"
+    ? { kind: "harvest_target", pending: zeroHarvest ? null : { kind: "harvest", sourceId: actorId,
+      actorId, remainingIds: [], revealed: harvestCards, revealEventId: "30000000-0000-4000-8000-000000000021",
+      availableIds: harvestCards.map((candidate) => candidate.id), choices: [], resumePhase: "play",
+      reason: "Choose a revealed card", heldCards: [effectiveCard] } }
+    : { kind: effectKind, targetId, cardId: effectiveCard.id };
+  const expectedDestination = destination ?? (effectKind === "lightning" ? "judgement"
+    : effectKind === "harvest" && !zeroHarvest ? "held" : effectKind === "dismantle" || effectKind === "steal" ? "held" : "discard");
+  const pendingJson = zeroHarvest || effectKind === "lightning" ? null : JSON.stringify({
+    kind: "negation_window", windowId: "30000000-0000-4000-8000-000000000020", openedAt: 100,
+    deadline: 30_100, startSeat: targetSeat,
+    seatOrderPlayerIds: ids.slice(1),
+    continuation: { kind: "negation", sourceId: actorId, remainingIds: [], negated: false,
+      cardName: effectiveKind, effectTargetId: targetId, resumePhase: "play", effect: baseEffect,
+      rootCardId: rootId, rootCardKind: effectiveKind,
+      ...(["harvest", "dismantle", "steal"].includes(effectKind) && !zeroHarvest ? { heldCards: [effectiveCard] } : {}) },
+  });
+  const actorEquipment = JSON.stringify({});
+  const weapon = targetHasWeapon ? { weapon: fixedCard("BlueSteelSword", "85", "♠", "6") } : {};
+  const players = ids.map((id, seat) => {
+    const row = port01cPlayer(id, PORT01C_ROOM_ID, { name: `Player ${seat + 1}`,
+      tokenHash: seat === 0 ? PORT01C_HOST_HASH : String(seat + 1).repeat(64), seat, controllerType: "human" });
+    return { ...row, role: seat === 0 ? "Lord" : "Rebel", hero: seat === 0 ? actorHero : "xiahou-dun",
+      hp: 4, max_hp: 4, hand_json: JSON.stringify(seat === 0 ? [physicalCard]
+        : seat === targetSeat && targetHasCards ? [fixedCard("Peach", "84", "♥", "3")] : []),
+      judgement_json: "[]", equipment_json: seat === targetSeat && targetHasWeapon ? JSON.stringify(weapon) : actorEquipment };
+  });
+  const room = { status: "playing", turn_seat: 0, turn_epoch: 1, phase: "play", pending_json: null,
+    deck_json: JSON.stringify(oldDeck), discard_json: "[]", log_json: "[]", skill_state_json: "{}", causal_envelope_json: null };
+  const snapshot = port01cSnapshot({ room: { ...room, host_player_id: actorId }, players });
+  const nextDiscard = expectedDestination === "discard" ? [effectiveCard] : [];
+  const nextJudgement = expectedDestination === "judgement" ? [effectiveCard] : [];
+  const input = { kind: "w05_stratagem_root", effectKind, destination: expectedDestination,
+    actorId, tokenHash: PORT01C_HOST_HASH, actionRevision: "fnd-port-02d1-fixed-root-plan",
+    expectedTurnSeat: 0, expectedTurnEpoch: 1, expectedPhase: "play", expectedPendingJson: null,
+    physicalCard, effectiveCard, targetId, observedAtMs: 100, phase: pendingJson ? "response" : "play",
+    pendingJson, deckJson: JSON.stringify(nextDeck), discardJson: JSON.stringify(nextDiscard),
+    logJson: JSON.stringify([`Player 1 played ${rootId}`]), skillStateJson: "{}", causalEnvelopeJson: null,
+    handJson: "[]", judgementJson: JSON.stringify(nextJudgement), runtimeFence: null, retiredNegationRows: [] };
+  const permit = { roomUuid: snapshot.room.id, sequence: 2, mutationId: `2:${"e".repeat(32)}`,
+    intentDigest: "0".repeat(64), operationKind: "f1.w05.play" };
+  permit.intentDigest = await canonicalIntentDigest(snapshot, permit, input);
+  return { snapshot, permit, input };
+}
+
+test("FND-PORT-02D1 compiler rejects an out-of-range Steal target from the exact current roster", async () => {
+  const { snapshot, permit, input } = await port02d1StratagemRootPlan();
+  assert.equal(snapshot.room.phase, input.expectedPhase, "the root phase remains current");
+  assert.equal(snapshot.room.turn_epoch, input.expectedTurnEpoch, "the turn epoch remains current");
+  assert.equal(snapshot.players[input.expectedTurnSeat].id, input.actorId, "the actual current actor remains current");
+  const result = await compileCanonicalPlan(snapshot, permit, input);
+  assert.deepEqual(result, { kind: "blocked", reason: "stale_snapshot" },
+    "a live but illegal out-of-range Steal target cannot produce a canonical write plan");
+});
+
+test("FND-PORT-02D1 compiler rejects a Dismantle target with no targetable cards", async () => {
+  const { snapshot, permit, input } = await port02d1StratagemRootPlan({ effectKind: "dismantle", targetHasCards: false });
+  assert.equal(snapshot.players.find((player) => player.id === input.targetId)?.alive, 1,
+    "the Dismantle target remains alive and belongs to the exact room roster");
+  assert.deepEqual(await compileCanonicalPlan(snapshot, permit, input),
+    { kind: "blocked", reason: "stale_snapshot" },
+    "a living target with no hand, equipment, or Judgement card cannot produce a Dismantle plan");
+});
+
+test("FND-PORT-02D1 compiler accepts fixed Oath, Duel, Borrowed Sword, Rations, converted, and Harvest roots", async () => {
+  const scenarios = [
+    { effectKind: "oath", physicalKind: "Oath", physicalSuit: "♥" },
+    { effectKind: "duel", physicalKind: "Duel" },
+    { effectKind: "borrowed_sword", physicalKind: "BorrowedSword", physicalSuit: "♣", physicalRank: "Q", targetHasWeapon: true },
+    { effectKind: "rations_depleted", physicalKind: "RationsDepleted" },
+    { effectKind: "overindulgence", physicalKind: "Overindulgence", physicalSuit: "♠", physicalRank: "6" },
+    { effectKind: "overindulgence", physicalKind: "Attack", physicalSuit: "♦", physicalRank: "7", effectiveKind: "Overindulgence", actorHero: "daqiao" },
+    { effectKind: "harvest", physicalKind: "BumperHarvest", physicalSuit: "♥", physicalRank: "3", zeroHarvest: true },
+    { effectKind: "harvest", physicalKind: "BumperHarvest", physicalSuit: "♥", physicalRank: "3", zeroHarvest: false, destination: "held" },
+    { effectKind: "lightning", physicalKind: "Lightning", destination: "judgement" },
+  ];
+  for (const scenario of scenarios) {
+    const { snapshot, permit, input } = await port02d1CanonicalRootPlan(scenario);
+    assert.ok(parseCanonicalOperationInput(input), `${scenario.effectKind}: the strict Worker parser accepts the fixed typed operation`);
+    const compiled = await compileCanonicalPlan(snapshot, permit, input);
+    assert.equal(compiled.kind, "plan", `${scenario.effectKind}${scenario.zeroHarvest ? " zero-card" : ""}${scenario.destination ? ` ${scenario.destination}` : ""}: the production compiler accepts the legal root and exact continuation${compiled.kind === "blocked" ? ` (${compiled.reason})` : ""}`);
+    const statements = canonicalOperationStatements(compiled.plan.snapshot, compiled.plan.permit,
+      compiled.plan.input, compiled.plan.presetJson);
+    assert.equal(statements.filter((statement) => statement.sql.startsWith("UPDATE rooms SET phase")).length, 1,
+      `${scenario.effectKind}: the typed root has one exact room-state CAS`);
+    assert.equal(statements.filter((statement) => statement.sql.startsWith("UPDATE players SET hand_json")).length, 1,
+      `${scenario.effectKind}: the physical payment is paired with one exact player-zone CAS`);
+    const expectedDestination = scenario.destination ?? (scenario.effectKind === "lightning" ? "judgement"
+      : scenario.effectKind === "harvest" && !scenario.zeroHarvest ? "held" : "discard");
+    assert.equal(compiled.plan.input.destination, expectedDestination,
+      `${scenario.effectKind}: the exact physical root destination is frozen in the compiled plan`);
+  }
+});
+
+test("FND-PORT-02D1 compiler binds each root destination to its typed effect continuation", async () => {
+  const observed = [];
+  const lightning = await port02d1CanonicalRootPlan({
+    effectKind: "lightning", physicalKind: "Lightning", destination: "discard",
+  });
+  lightning.input.phase = "response";
+  lightning.input.pendingJson = JSON.stringify({ kind: "negation_window", windowId: "30000000-0000-4000-8000-000000000020",
+    openedAt: 100, deadline: 30_100, startSeat: 1,
+    seatOrderPlayerIds: lightning.snapshot.players.slice(1).map((player) => player.id),
+    continuation: { kind: "negation", sourceId: lightning.input.actorId, remainingIds: [], negated: false,
+      cardName: "Lightning", effectTargetId: lightning.input.targetId, resumePhase: "play",
+      effect: { kind: "lightning", targetId: lightning.input.targetId, cardId: lightning.input.effectiveCard.id },
+      rootCardId: lightning.input.effectiveCard.id, rootCardKind: "Lightning" },
+  });
+  lightning.permit.intentDigest = await canonicalIntentDigest(lightning.snapshot, lightning.permit, lightning.input);
+  const lightningResult = await compileCanonicalPlan(lightning.snapshot, lightning.permit, lightning.input);
+  observed.push(["lightning-negation-to-discard", lightningResult.kind]);
+
+  const drawTwo = await port02d1CanonicalRootPlan({ effectKind: "draw_two", physicalKind: "DrawTwo", destination: "held" });
+  const drawTwoPending = JSON.parse(drawTwo.input.pendingJson);
+  drawTwoPending.continuation.heldCards = [drawTwo.input.effectiveCard];
+  drawTwo.input.phase = "response";
+  drawTwo.input.pendingJson = JSON.stringify(drawTwoPending);
+  drawTwo.permit.intentDigest = await canonicalIntentDigest(drawTwo.snapshot, drawTwo.permit, drawTwo.input);
+  const drawTwoResult = await compileCanonicalPlan(drawTwo.snapshot, drawTwo.permit, drawTwo.input);
+  observed.push(["draw-two-held", drawTwoResult.kind]);
+
+  const harvest = await port02d1CanonicalRootPlan({
+    effectKind: "harvest", physicalKind: "BumperHarvest", physicalSuit: "♥", physicalRank: "3",
+    actorHero: "huang-yueying", zeroHarvest: false, destination: "held",
+  });
+  const chooserIds = harvest.snapshot.players.map((player) => player.id);
+  const installHarvestCultivationTrigger = async (scenario) => {
+    const rootEventId = "30000000-0000-4000-8000-000000000021";
+    const rootResolutionId = "30000000-0000-4000-8000-000000000022";
+    scenario.input.phase = "response";
+    scenario.input.deckJson = scenario.snapshot.room.deck_json;
+    scenario.input.logJson = JSON.stringify([`@card:${JSON.stringify({
+      id: rootEventId,
+      player: scenario.snapshot.players[0].name,
+      target: "All living players",
+      card: scenario.input.effectiveCard,
+      action: "play",
+      presentation: true,
+      resolutionId: rootResolutionId,
+      bumperHarvestRoot: { semantics: "PROVEN", sourceId: scenario.input.actorId,
+        cardId: scenario.input.effectiveCard.id },
+    })}`]);
+    scenario.input.pendingJson = JSON.stringify({ kind: "trigger", actorId: scenario.input.actorId,
+      event: "stratagem_used", reason: "The actor may use Cultivation.", deadline: 30_100,
+      continuation: { kind: "stratagem_used_event", sourceId: scenario.input.actorId,
+        physicalCardId: scenario.input.physicalCard.id, physicalCardWasDiscarded: false,
+        effectiveCard: scenario.input.effectiveCard, targetName: "all living players", effectTargetId: scenario.input.actorId,
+        effect: { kind: "harvest", chooserIds, rootEventId, rootResolutionId,
+          rootCardId: scenario.input.effectiveCard.id },
+        resume: "direct", resumePhase: "play" },
+    });
+    scenario.permit.intentDigest = await canonicalIntentDigest(scenario.snapshot, scenario.permit, scenario.input);
+  };
+  await installHarvestCultivationTrigger(harvest);
+  const triggerHeld = await compileCanonicalPlan(harvest.snapshot, harvest.permit, harvest.input);
+  observed.push(["harvest-trigger-held", triggerHeld.kind]);
+
+  const nonCultivationHarvest = await port02d1CanonicalRootPlan({
+    effectKind: "harvest", physicalKind: "BumperHarvest", physicalSuit: "♥", physicalRank: "3",
+    actorHero: "cao-cao", zeroHarvest: false, destination: "held",
+  });
+  await installHarvestCultivationTrigger(nonCultivationHarvest);
+  const nonCultivationTriggerHeld = await compileCanonicalPlan(nonCultivationHarvest.snapshot,
+    nonCultivationHarvest.permit, nonCultivationHarvest.input);
+  observed.push(["non-cultivation-harvest-trigger-held", nonCultivationTriggerHeld.kind]);
+
+  const mismatchedHarvest = await port02d1CanonicalRootPlan({
+    effectKind: "harvest", physicalKind: "BumperHarvest", physicalSuit: "♥", physicalRank: "3",
+    actorHero: "huang-yueying", zeroHarvest: false, destination: "held",
+  });
+  await installHarvestCultivationTrigger(mismatchedHarvest);
+  const mismatchedHarvestPending = JSON.parse(mismatchedHarvest.input.pendingJson);
+  mismatchedHarvestPending.continuation.effect.rootCardId = "30000000-0000-4000-8000-000000000098";
+  mismatchedHarvest.input.pendingJson = JSON.stringify(mismatchedHarvestPending);
+  mismatchedHarvest.permit.intentDigest = await canonicalIntentDigest(mismatchedHarvest.snapshot,
+    mismatchedHarvest.permit, mismatchedHarvest.input);
+  const mismatchedHarvestTriggerHeld = await compileCanonicalPlan(mismatchedHarvest.snapshot,
+    mismatchedHarvest.permit, mismatchedHarvest.input);
+  observed.push(["harvest-mismatched-root-trigger-held", mismatchedHarvestTriggerHeld.kind]);
+
+  const missingHarvestRootEvent = await port02d1CanonicalRootPlan({
+    effectKind: "harvest", physicalKind: "BumperHarvest", physicalSuit: "♥", physicalRank: "3",
+    actorHero: "huang-yueying", zeroHarvest: false, destination: "held",
+  });
+  await installHarvestCultivationTrigger(missingHarvestRootEvent);
+  const missingHarvestRootPending = JSON.parse(missingHarvestRootEvent.input.pendingJson);
+  missingHarvestRootPending.continuation.effect.rootEventId = "30000000-0000-4000-8000-000000000097";
+  missingHarvestRootEvent.input.pendingJson = JSON.stringify(missingHarvestRootPending);
+  missingHarvestRootEvent.permit.intentDigest = await canonicalIntentDigest(missingHarvestRootEvent.snapshot,
+    missingHarvestRootEvent.permit, missingHarvestRootEvent.input);
+  const missingHarvestRootResult = await compileCanonicalPlan(missingHarvestRootEvent.snapshot,
+    missingHarvestRootEvent.permit, missingHarvestRootEvent.input);
+  observed.push(["harvest-trigger-with-unmatched-root-event", missingHarvestRootResult.kind]);
+
+  const lightningTrigger = await port02d1CanonicalRootPlan({
+    effectKind: "lightning", physicalKind: "Lightning", actorHero: "huang-yueying", destination: "held",
+  });
+  const installCultivationTrigger = (scenario) => {
+    scenario.input.phase = "response";
+    scenario.input.pendingJson = JSON.stringify({ kind: "trigger", actorId: scenario.input.actorId,
+      event: "stratagem_used", reason: "The actor may use Cultivation.", deadline: 30_100,
+      continuation: { kind: "stratagem_used_event", sourceId: scenario.input.actorId,
+        physicalCardId: scenario.input.physicalCard.id, physicalCardWasDiscarded: false,
+        effectiveCard: scenario.input.effectiveCard, targetName: "Player 1", effectTargetId: scenario.input.targetId,
+        effect: { kind: "lightning", targetId: scenario.input.targetId, cardId: scenario.input.effectiveCard.id },
+        resume: "direct", resumePhase: "play" },
+    });
+  };
+  installCultivationTrigger(lightningTrigger);
+  lightningTrigger.permit.intentDigest = await canonicalIntentDigest(lightningTrigger.snapshot, lightningTrigger.permit, lightningTrigger.input);
+  const lightningCultivation = await compileCanonicalPlan(lightningTrigger.snapshot, lightningTrigger.permit, lightningTrigger.input);
+  observed.push(["lightning-cultivation-trigger", lightningCultivation.kind]);
+
+  const mismatchedTrigger = await port02d1CanonicalRootPlan({
+    effectKind: "lightning", physicalKind: "Lightning", actorHero: "huang-yueying", destination: "held",
+  });
+  installCultivationTrigger(mismatchedTrigger);
+  const mismatched = JSON.parse(mismatchedTrigger.input.pendingJson);
+  mismatched.continuation.physicalCardId = "30000000-0000-4000-8000-000000000098";
+  mismatchedTrigger.input.pendingJson = JSON.stringify(mismatched);
+  mismatchedTrigger.permit.intentDigest = await canonicalIntentDigest(mismatchedTrigger.snapshot, mismatchedTrigger.permit, mismatchedTrigger.input);
+  const mismatchedResult = await compileCanonicalPlan(mismatchedTrigger.snapshot, mismatchedTrigger.permit, mismatchedTrigger.input);
+  observed.push(["lightning-mismatched-trigger", mismatchedResult.kind]);
+
+  const discardedLightningTrigger = await port02d1CanonicalRootPlan({
+    effectKind: "lightning", physicalKind: "Lightning", actorHero: "huang-yueying", destination: "discard",
+  });
+  installCultivationTrigger(discardedLightningTrigger);
+  const discardedPending = JSON.parse(discardedLightningTrigger.input.pendingJson);
+  discardedPending.continuation.physicalCardWasDiscarded = true;
+  discardedLightningTrigger.input.pendingJson = JSON.stringify(discardedPending);
+  discardedLightningTrigger.permit.intentDigest = await canonicalIntentDigest(discardedLightningTrigger.snapshot,
+    discardedLightningTrigger.permit, discardedLightningTrigger.input);
+  const discardedResult = await compileCanonicalPlan(discardedLightningTrigger.snapshot,
+    discardedLightningTrigger.permit, discardedLightningTrigger.input);
+  observed.push(["lightning-trigger-duplicates-held-root-in-discard", discardedResult.kind]);
+
+  const existingLightning = await port02d1CanonicalRootPlan({
+    effectKind: "lightning", physicalKind: "Lightning", actorHero: "huang-yueying", destination: "held",
+  });
+  installCultivationTrigger(existingLightning);
+  const previousJudgement = JSON.stringify([{ id: "30000000-0000-4000-8000-000000000096",
+    kind: "Lightning", suit: "♥", rank: "Q" }]);
+  existingLightning.snapshot.players[0].judgement_json = previousJudgement;
+  existingLightning.input.judgementJson = previousJudgement;
+  existingLightning.permit.intentDigest = await canonicalIntentDigest(existingLightning.snapshot,
+    existingLightning.permit, existingLightning.input);
+  observed.push(["lightning-trigger-with-existing-judgement-root", (await compileCanonicalPlan(existingLightning.snapshot,
+    existingLightning.permit, existingLightning.input)).kind]);
+
+  const harvestWithoutChoice = await port02d1CanonicalRootPlan({
+    effectKind: "harvest", physicalKind: "BumperHarvest", physicalSuit: "♥", physicalRank: "3",
+    zeroHarvest: true, destination: "discard",
+  });
+  const availableCard = { id: "30000000-0000-4000-8000-000000000097", kind: "Dodge", suit: "♦", rank: "6" };
+  harvestWithoutChoice.snapshot.room.deck_json = JSON.stringify([availableCard]);
+  harvestWithoutChoice.input.deckJson = JSON.stringify([availableCard]);
+  harvestWithoutChoice.permit.intentDigest = await canonicalIntentDigest(harvestWithoutChoice.snapshot,
+    harvestWithoutChoice.permit, harvestWithoutChoice.input);
+  const falseNoChoice = await compileCanonicalPlan(harvestWithoutChoice.snapshot, harvestWithoutChoice.permit, harvestWithoutChoice.input);
+  observed.push(["harvest-discard-with-drawable-card", falseNoChoice.kind]);
+
+  assert.deepEqual(observed, [["lightning-negation-to-discard", "blocked"], ["draw-two-held", "blocked"],
+    ["harvest-trigger-held", "plan"], ["non-cultivation-harvest-trigger-held", "blocked"],
+    ["harvest-mismatched-root-trigger-held", "blocked"], ["harvest-trigger-with-unmatched-root-event", "blocked"],
+    ["lightning-cultivation-trigger", "plan"], ["lightning-mismatched-trigger", "blocked"],
+    ["lightning-trigger-duplicates-held-root-in-discard", "blocked"],
+    ["lightning-trigger-with-existing-judgement-root", "blocked"],
+    ["harvest-discard-with-drawable-card", "blocked"]],
+  "the compiler binds each root destination to its effect and preserves only the exact typed Cultivation exception");
+});
+
+test("FND-PORT-02D1 compiler rejects malformed per-kind Cultivation effects", async () => {
+  const scenarios = [
+    { label: "DrawTwo card identity", root: { effectKind: "draw_two", physicalKind: "DrawTwo", actorHero: "huang-yueying", destination: "discard" },
+      effect: (input) => ({ kind: "draw_two", cardId: "30000000-0000-4000-8000-000000000098" }) },
+    { label: "Borrowed Sword target", root: { effectKind: "borrowed_sword", physicalKind: "BorrowedSword", actorHero: "huang-yueying", targetHasWeapon: true, destination: "discard" },
+      effect: (input) => ({ kind: "borrowed_sword", targetId: input.actorId }) },
+    { label: "Duel nested actor and target", root: { effectKind: "duel", physicalKind: "Duel", actorHero: "huang-yueying", destination: "discard" },
+      effect: (input) => ({ kind: "duel", pending: { kind: "response", actorId: input.actorId,
+        requirement: { kind: "attack", sourceId: input.actorId, actorId: input.actorId, context: "duel" },
+        reason: "Respond to Duel", deadline: 30_100,
+        continuation: { kind: "duel", sourceId: input.actorId, targetId: input.actorId,
+          opponentId: input.actorId, resumePhase: "play", attackResponseCount: 0,
+          requiredAttackCount: 1, damageCards: [input.effectiveCard] } } }) },
+    { label: "Group nested actor and target", root: { effectKind: "group", physicalKind: "BarbarianInvasion", actorHero: "huang-yueying", destination: "held" },
+      effect: (input) => ({ kind: "group", pending: { kind: "response", actorId: input.actorId,
+        requirement: { kind: "attack", sourceId: input.actorId, actorId: input.actorId, context: "barbarian_invasion" },
+        reason: "Respond to Barbarian Invasion", deadline: 30_100,
+        continuation: { kind: "group", cardKind: "BarbarianInvasion", sourceId: input.actorId,
+          remainingIds: [], requiredKind: "Attack", resumePhase: "play",
+          heldCards: [input.effectiveCard], damageCards: [input.effectiveCard],
+          sequenceStartCardId: input.effectiveCard.id } } }) },
+  ];
+  const observed = [];
+  for (const scenario of scenarios) {
+    const { snapshot, permit, input } = await port02d1CanonicalRootPlan(scenario.root);
+    const resume = ["group", "harvest", "lightning"].includes(input.effectKind) ? "direct" : "negation";
+    input.phase = "response";
+    input.pendingJson = JSON.stringify({ kind: "trigger", actorId: input.actorId, event: "stratagem_used",
+      reason: "The actor may use Cultivation.", deadline: 30_100,
+      continuation: { kind: "stratagem_used_event", sourceId: input.actorId,
+        physicalCardId: input.physicalCard.id, physicalCardWasDiscarded: false,
+        effectiveCard: input.effectiveCard, targetName: "Player 1", effectTargetId: input.targetId,
+        effect: scenario.effect(input), resume, resumePhase: "play" } });
+    permit.intentDigest = await canonicalIntentDigest(snapshot, permit, input);
+    observed.push([scenario.label, (await compileCanonicalPlan(snapshot, permit, input)).kind]);
+  }
+  assert.deepEqual(observed, scenarios.map(({ label }) => [label, "blocked"]),
+    "the paid trigger must bind card identity, selected target, and nested Duel/Group decisions to the real root and current players");
+
+  for (const nested of [
+    { effectKind: "duel", physicalKind: "Duel", destination: "discard" },
+    { effectKind: "group", physicalKind: "BarbarianInvasion", destination: "held" },
+  ]) {
+    const { snapshot, permit, input } = await port02d1CanonicalRootPlan({ ...nested, actorHero: "huang-yueying" });
+    const actor = snapshot.players.find((player) => player.id === input.actorId);
+    const targets = snapshot.players.filter((player) => player.id !== input.actorId).sort((left, right) => left.seat - right.seat);
+    const target = targets.find((player) => player.id === input.targetId);
+    const rootEventId = "30000000-0000-4000-8000-000000000031";
+    const rootResolutionId = "30000000-0000-4000-8000-000000000032";
+    const interactionId = "30000000-0000-4000-8000-000000000033";
+    const frameId = "30000000-0000-4000-8000-000000000034";
+    const stage = nested.effectKind === "duel" ? "DUEL_EXCHANGE" : "GROUP_RESOLUTION";
+    const effectName = nested.effectKind === "duel" ? "duel" : input.effectiveCard.kind;
+    const originalTargetIds = nested.effectKind === "duel" ? [input.targetId, actor.id] : targets.map((player) => player.id);
+    const currentTargetIds = nested.effectKind === "duel" ? [input.targetId, actor.id] : [input.targetId];
+    const causal = { interactionId, frameId };
+    input.causalEnvelopeJson = JSON.stringify({ version: 1, interactionId, frames: [{ frameId, parentFrameId: null,
+      stage, origin: { originSourceId: actor.id, originEffect: effectName, originalTargetIds },
+      current: { currentSourceId: actor.id, currentEffect: effectName, currentTargetIds,
+        resolvingPlayerId: input.targetId } }], activeFrameId: frameId,
+      checkpoint: { checkpointId: "30000000-0000-4000-8000-000000000035", frameId, stage }, presentationRevision: 0 });
+    input.logJson = JSON.stringify([`@card:${JSON.stringify({ id: rootEventId, player: actor.name,
+      target: nested.effectKind === "duel" ? target.name : "All other players", card: input.effectiveCard,
+      action: "play", presentation: true, resolutionId: rootResolutionId })}`]);
+    let effect;
+    if (nested.effectKind === "duel") {
+      effect = { kind: "duel", pending: { kind: "response", actorId: input.targetId, causal,
+        requirement: { kind: "attack", sourceId: actor.id, actorId: input.targetId, count: 1, context: "duel" },
+        reason: "Respond to Duel: select Attack or take 1 damage", deadline: 30_100, readyAfterEventId: rootEventId,
+        continuation: { kind: "duel", sourceId: actor.id, targetId: input.targetId, opponentId: actor.id,
+          resumePhase: "play", causal, attackResponseCount: 0, rootEventId, requiredAttackCount: 1,
+          damageCards: [input.effectiveCard] } } };
+    } else {
+      const requiredKind = "Attack";
+      const participantProgress = { version: 1, interactionId, groupFrameId: frameId, resolutionSemantics: "GROUP",
+        participants: targets.map((player, index) => ({ playerId: player.id, status: index === 0 ? "CURRENT" : "PENDING" })) };
+      effect = { kind: "group", pending: { kind: "response", actorId: input.targetId, causal,
+        requirement: { kind: "attack", sourceId: actor.id, actorId: input.targetId, context: "barbarian_invasion" },
+        reason: "Respond to Barbarian Invasion: select Attack or take 1 damage", deadline: 30_100,
+        resolutionId: rootResolutionId, readyAfterEventId: rootEventId,
+        continuation: { kind: "group", cardKind: "BarbarianInvasion", sourceId: actor.id,
+          remainingIds: targets.slice(1).map((player) => player.id), requiredKind, resumePhase: "play",
+          heldCards: [input.effectiveCard], damageCards: [input.effectiveCard], causal,
+          sequenceStartCardId: input.effectiveCard.id, rootEventId, resolutionId: rootResolutionId, participantProgress } } };
+    }
+    input.phase = "response";
+    input.pendingJson = JSON.stringify({ kind: "trigger", actorId: input.actorId, event: "stratagem_used",
+      reason: "The actor may use Cultivation.", deadline: 30_100,
+      continuation: { kind: "stratagem_used_event", sourceId: input.actorId,
+        physicalCardId: input.physicalCard.id, physicalCardWasDiscarded: nested.effectKind !== "group",
+        effectiveCard: input.effectiveCard, targetName: nested.effectKind === "duel" ? target.name : "all other players",
+        effectTargetId: input.targetId, effect, resume: nested.effectKind === "group" ? "direct" : "negation",
+        resumePhase: "play" } });
+    permit.intentDigest = await canonicalIntentDigest(snapshot, permit, input);
+    assert.equal((await compileCanonicalPlan(snapshot, permit, input)).kind, "plan",
+      `${nested.effectKind}: the exact nested continuation generated for the current snapshot remains valid`);
+    const forged = JSON.parse(input.pendingJson);
+    if (nested.effectKind === "duel") forged.continuation.effect.pending.continuation.targetId = actor.id;
+    else forged.continuation.effect.pending.continuation.remainingIds[0] = actor.id;
+    input.pendingJson = JSON.stringify(forged);
+    permit.intentDigest = await canonicalIntentDigest(snapshot, permit, input);
+    assert.equal((await compileCanonicalPlan(snapshot, permit, input)).kind, "blocked",
+      `${nested.effectKind}: a nested target/order detached from the exact current player set is rejected`);
+  }
+});
+
+test("FND-PORT-02D1 compiler rejects a phantom held Harvest root when no cards are drawable", async () => {
+  const { snapshot, permit, input } = await port02d1CanonicalRootPlan({
+    effectKind: "harvest", physicalKind: "BumperHarvest", physicalSuit: "♥", physicalRank: "3",
+    zeroHarvest: true, destination: "held",
+  });
+  input.phase = "response";
+  input.pendingJson = JSON.stringify({ kind: "negation_window", windowId: "30000000-0000-4000-8000-000000000020",
+    openedAt: 100, deadline: 30_100, startSeat: 0,
+    seatOrderPlayerIds: snapshot.players.slice(1).map((player) => player.id),
+    continuation: { kind: "negation", sourceId: input.actorId, remainingIds: [], negated: false,
+      cardName: "BumperHarvest", effectTargetId: input.actorId, resumePhase: "play",
+      effect: { kind: "harvest_target", pending: { kind: "harvest", sourceId: input.actorId,
+        actorId: input.actorId, remainingIds: [], revealed: [], availableIds: [], choices: [],
+        resumePhase: "play", reason: "Choose a revealed card", heldCards: [input.effectiveCard] } },
+      rootCardId: input.effectiveCard.id, rootCardKind: input.effectiveCard.kind, heldCards: [input.effectiveCard] },
+  });
+  permit.intentDigest = await canonicalIntentDigest(snapshot, permit, input);
+  assert.ok(parseCanonicalOperationInput(input), "the empty Harvest continuation remains syntactically typed");
+  assert.deepEqual(await compileCanonicalPlan(snapshot, permit, input), { kind: "blocked", reason: "stale_snapshot" },
+    "without a drawable card, the paid Harvest root must be discarded rather than held for a phantom choice");
+});
+
+test("FND-PORT-02D1 DO recognizes the existing Harvest participant-progress root identity", () => {
+  const actorId = PORT01C_HOST_ID;
+  const root = { ...card("BumperHarvest", "fnd-port-02d1-do-harvest", "♥"), id: "30000000-0000-4000-8000-000000000091", rank: "3" };
+  const rootEventId = "30000000-0000-4000-8000-000000000092";
+  const rootResolutionId = "30000000-0000-4000-8000-000000000093";
+  const pending = { kind: "negation_window", continuation: { kind: "negation", sourceId: actorId,
+    effectTargetId: actorId, rootCardId: root.id, rootCardKind: root.kind, rootEventId, rootResolutionId,
+    heldCards: [root], effect: { kind: "harvest_target", pending: { kind: "harvest", sourceId: actorId,
+      actorId, remainingIds: [], revealed: [card("Attack", "fnd-port-02d1-do-revealed")], availableIds: [], choices: [],
+      resumePhase: "play", reason: "Choose a revealed card", heldCards: [root],
+      participantProgress: { version: 2, interactionId: "30000000-0000-4000-8000-000000000095",
+        rootFrameId: "30000000-0000-4000-8000-000000000096", rootEventId, rootResolutionId, rootCardId: root.id,
+        currentParticipantId: actorId, participants: [{ playerId: actorId, status: "CURRENT" }] },
+    } } } };
+  const snapshot = port01cSnapshot({ room: { status: "playing", turn_seat: 0, turn_epoch: 1,
+    phase: "response", pending_json: JSON.stringify(pending) } });
+  assert.equal(hasCanonicalW05Snapshot(snapshot), true,
+    "the DO accepts the actual Harvest shape, where root identity is carried by participantProgress rather than a top-level Harvest field");
+  const mismatchedProgress = structuredClone(snapshot);
+  const decoded = JSON.parse(mismatchedProgress.room.pending_json);
+  decoded.continuation.effect.pending.participantProgress.rootCardId = "30000000-0000-4000-8000-000000000094";
+  mismatchedProgress.room.pending_json = JSON.stringify(decoded);
+  assert.equal(hasCanonicalW05Snapshot(mismatchedProgress), false,
+    "the DO rejects a Harvest continuation whose existing progress root differs from the paid held card");
+});
+
+test("FND-PORT-02D1 compiles only the exact retired Negation tuples before opening a fresh window", async () => {
+  const oldWindowId = "30000000-0000-4000-8000-000000000019";
+  const retiredNegationRows = [{ table_kind: "negation", room_id: PORT01C_ROOM_ID,
+    window_id: oldWindowId, player_id: PORT01C_HOST_ID, submission_json: '{"kind":"pass"}', created_at: 123 }];
+  const baseline = await port02d1StratagemRootPlan({ targetSeat: 1 });
+  assert.equal((await compileCanonicalPlan(baseline.snapshot, baseline.permit, baseline.input)).kind, "plan",
+    "the compiler fixture represents an otherwise legal protected root before adding retired N rows");
+  assert.ok(parseCanonicalOperationInput(baseline.input), "the Worker accepts the fixed root with an empty retired-row list");
+  const { snapshot, permit, input } = await port02d1StratagemRootPlan({ targetSeat: 1, retiredNegationRows });
+  assert.ok(parseCanonicalOperationInput(input), "the Worker accepts the fixed typed exact retired-row payload");
+  assert.equal(parseCanonicalOperationInput({ ...input, retiredNegationRows: [{ ...retiredNegationRows[0], extra: true }] }), null,
+    "the Worker rejects retired-row tuples with extra caller-controlled fields");
+  assert.equal(parseCanonicalOperationInput({ ...input,
+    retiredNegationRows: Array.from({ length: 7 }, (_, index) => ({ ...retiredNegationRows[0],
+      player_id: `30000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}` })) }), null,
+  "the Worker rejects more than one legal room roster of retired private rows");
+  const result = await compileCanonicalPlan(snapshot, permit, input);
+  assert.equal(result.kind, "plan", `a coherent exact stale N row can be retired as the new root opens (${result.kind}${result.kind === "blocked" ? `:${result.reason}` : ""})`);
+  const statements = canonicalOperationStatements(result.plan.snapshot, result.plan.permit, result.plan.input, result.plan.presetJson);
+  const deletes = statements.filter((statement) => statement.sql.includes("DELETE FROM negation_window_submissions"));
+  assert.equal(deletes.length, 1, "one exact stale tuple produces one N delete");
+  assert.deepEqual(deletes[0].values.slice(0, 5),
+    [PORT01C_ROOM_ID, oldWindowId, PORT01C_HOST_ID, '{"kind":"pass"}', 123],
+    "the delete binds the exact room, retired window, participant, private submission bytes, and timestamp");
+  assert.equal(input.pendingJson.includes(oldWindowId), false, "the replacement Negation window has a fresh identity");
+  assert.match(deletes[0].sql, /submission_json IS \?4 AND created_at IS \?5/,
+    "the delete compares every persisted private tuple field, including exact bytes and time");
+  assert.match(deletes[0].sql, /canonical_game_scope/,
+    "the trigger-authorized delete is fenced by the winning canonical room scope");
+  const roomWrite = statements.findIndex((statement) => statement.sql.startsWith("UPDATE rooms SET phase"));
+  const exactDelete = statements.indexOf(deletes[0]);
+  const playerWrite = statements.findIndex((statement) => statement.sql.startsWith("UPDATE players SET hand_json"));
+  assert.ok(roomWrite >= 0 && roomWrite < exactDelete && exactDelete < playerWrite,
+    "the exact row is deleted only after the room CAS and before the paired player patch");
+
+  const reusedWindow = await port02d1StratagemRootPlan({ targetSeat: 1, retiredNegationRows, pendingWindowId: oldWindowId });
+  assert.deepEqual(await compileCanonicalPlan(reusedWindow.snapshot, reusedWindow.permit, reusedWindow.input),
+    { kind: "blocked", reason: "stale_snapshot" }, "a retired Negation window ID cannot be reused");
+  const changedTuple = await port02d1StratagemRootPlan({ targetSeat: 1,
+    retiredNegationRows, suppliedRetiredNegationRows: [{ ...retiredNegationRows[0], created_at: 124 }],
+  });
+  assert.deepEqual(await compileCanonicalPlan(changedTuple.snapshot, changedTuple.permit, changedTuple.input),
+    { kind: "blocked", reason: "stale_snapshot" }, "a tuple not matching the coherent retired-row snapshot is rejected");
+});
 
 test("FND-PORT-02B compiler accepts zero, partial, skipped, and reshuffled draw outcomes", async () => {
   const handWriteCount = (result) => canonicalOperationStatements(result.plan.snapshot, result.plan.permit,

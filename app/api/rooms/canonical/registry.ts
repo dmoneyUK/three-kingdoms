@@ -1,6 +1,7 @@
 import { parsePrivateWindowSubmission } from "../../../../game/shared-response-window";
 import { responseDecisionFor, resolveResponseDecision } from "../../../../game/response-decision";
 import { cardDefinition, isAttackCard } from "../../../../game/cards";
+import { getTriggeredEffects } from "../../../../game/capabilities/triggers";
 import type { Card, EquipmentZone } from "../../../../game/model";
 import { evaluatePlayTarget, type PlayTargetEligibilityPlayer } from "../../../../game/capabilities/play-target-eligibility";
 import { getAttackCardProvider } from "../../../../game/responses";
@@ -9,6 +10,7 @@ import { canUseUnlimitedAttacks } from "../../../../game/capabilities/attack-use
 import { attackWasUsed, recordAttackForTurn, type TurnHistoryState } from "../../../../game/turn-history";
 import type { NegationContinuation, Pending, ResponsePending, SharedResponseWindowPending } from "../../../../game/pending";
 import { playersInTurnOrder } from "../../../../game/rules";
+import { parseCausalEnvelope } from "../../../../game/presentation-causality";
 import type { ResponseContext } from "../../../../game/responses";
 import { sharedResponseForPlayer } from "../../../../game/shared-response-strategies";
 import { MAX_AVAILABLE_CLASSIC_PLAYERS, MAX_BOT_SEATS_PER_ROOM, MAX_TEST_BOT_SEATS_PER_ROOM } from "../../../../game/room-availability";
@@ -24,8 +26,11 @@ import {
   type CanonicalOperationKind,
   type CanonicalPermit,
   type CanonicalPrivateSubmission,
+  type CanonicalSubmissionRow,
   type CanonicalInitialDealPlayer,
   type CanonicalW05PlayInput,
+  type CanonicalW05StratagemContinueInput,
+  type CanonicalW05StratagemRootInput,
   type CanonicalW04TransitionInput,
   type CanonicalSnapshot,
 } from "./contracts";
@@ -46,6 +51,8 @@ const OPERATION_KIND: Record<CanonicalOperationInput["kind"], CanonicalOperation
   w03_initial_deal: "f1.w03.initial_deal",
   w04_transition: "f1.w04.transition",
   w05_play: "f1.w05.play",
+  w05_stratagem_root: "f1.w05.play",
+  w05_stratagem_continue: "f1.w05.play",
 };
 
 const compiledPlans = new WeakSet<object>();
@@ -529,6 +536,646 @@ function w05PlayAllowed(snapshot: CanonicalSnapshot,
     && typeof input.phase === "string" && input.phase.length > 0;
 }
 
+function w05StratagemRootAllowed(snapshot: CanonicalSnapshot, input: CanonicalW05StratagemRootInput): boolean {
+  const { room, players, work, scheduler } = snapshot;
+  const actor = players.find((player) => player.id === input.actorId);
+  const retiredNegationRows = snapshot.retiredNegationSubmissions ?? [];
+  const inputRetiredRows = input.retiredNegationRows;
+  if (!Array.isArray(inputRetiredRows) || retiredNegationRows.length > 6
+    || inputRetiredRows.length !== retiredNegationRows.length) return false;
+  const rowKey = (row: CanonicalSubmissionRow) => canonicalJson({
+    table_kind: row.table_kind, room_id: row.room_id, window_id: row.window_id,
+    player_id: row.player_id, submission_json: row.submission_json, created_at: row.created_at,
+  });
+  const observedRowKeys = retiredNegationRows.map(rowKey).sort();
+  const suppliedRowKeys = inputRetiredRows.map(rowKey).sort();
+  if (canonicalJson(suppliedRowKeys) !== canonicalJson(observedRowKeys)) return false;
+  const retiredWindowIds = new Set<string>();
+  const retiredPlayerIds = new Set<string>();
+  for (const row of inputRetiredRows) {
+    if (row.table_kind !== "negation" || row.room_id !== room.id || !row.window_id || !row.player_id
+      || typeof row.submission_json !== "string" || !Number.isSafeInteger(row.created_at) || row.created_at < 0
+      || !players.some((player) => player.room_id === room.id && player.id === row.player_id)
+      || retiredPlayerIds.has(row.player_id)) return false;
+    retiredWindowIds.add(row.window_id);
+    retiredPlayerIds.add(row.player_id);
+  }
+  if (retiredWindowIds.size > 1) return false;
+  if (inputRetiredRows.length > 0) {
+    const newPending = parsePending(input.pendingJson);
+    const newWindowId = newPending?.kind === "negation_window" && typeof newPending.windowId === "string"
+      ? newPending.windowId : null;
+    if (newWindowId && retiredWindowIds.has(newWindowId)) return false;
+  }
+  if (!actor || room.status !== "playing" || room.write_protocol !== 1
+    || room.phase !== input.expectedPhase || !room.phase?.startsWith("play") || room.pending_json !== null
+    || room.turn_seat !== input.expectedTurnSeat || actor.seat !== room.turn_seat || actor.alive !== 1
+    || room.turn_epoch !== input.expectedTurnEpoch || actor.token_hash !== input.tokenHash
+    || !/^[0-9a-f]{64}$/.test(input.tokenHash) || snapshot.submissions.length !== 0 || snapshot.scratchCount !== 0
+    || input.expectedPendingJson !== null || !Number.isSafeInteger(input.observedAtMs) || input.observedAtMs < 0
+    || input.expectedTurnEpoch < 0 || input.actionRevision.length < 1 || input.actionRevision.length > 512
+    || !input.targetId || !["discard", "held", "judgement"].includes(input.destination)) return false;
+  const hand = cardsFromJson(actor.hand_json);
+  const deck = cardsFromJson(room.deck_json);
+  const discard = cardsFromJson(room.discard_json);
+  const judgement = cardsFromJson(actor.judgement_json);
+  const nextHand = cardsFromJson(input.handJson);
+  const nextDeck = cardsFromJson(input.deckJson);
+  const nextDiscard = cardsFromJson(input.discardJson);
+  const nextJudgement = cardsFromJson(input.judgementJson);
+  const matches = hand?.filter((card) => card.id === input.physicalCard.id) ?? [];
+  if (!hand || !deck || !discard || !judgement || !nextHand || !nextDeck || !nextDiscard || !nextJudgement
+    || matches.length !== 1 || canonicalJson(matches[0]) !== canonicalJson(input.physicalCard)
+    || input.effectiveCard.id !== input.physicalCard.id || input.effectiveCard.suit !== input.physicalCard.suit
+    || input.effectiveCard.rank !== input.physicalCard.rank
+    || !sameOrderedCards(nextHand, hand.filter((card) => card.id !== input.physicalCard.id))) return false;
+  const cardByEffect: Record<CanonicalW05StratagemRootInput["effectKind"], readonly string[]> = {
+    draw_two: ["DrawTwo"], oath: ["Oath"], harvest: ["BumperHarvest"], borrowed_sword: ["BorrowedSword"],
+    dismantle: ["Dismantle"], steal: ["Steal"], duel: ["Duel"], group: ["BarbarianInvasion", "RainingArrows"],
+    overindulgence: ["Overindulgence"], lightning: ["Lightning"], rations_depleted: ["RationsDepleted"],
+  };
+  const converted = input.effectKind === "overindulgence" && actor.hero === "daqiao"
+    && input.effectiveCard.kind === "Overindulgence";
+  if (!Object.hasOwn(cardByEffect, input.effectKind) || !cardByEffect[input.effectKind].includes(input.effectiveCard.kind)
+    || input.physicalCard.kind !== input.effectiveCard.kind && !converted
+    || converted && input.physicalCard.suit !== "♦") return false;
+  if (input.effectKind === "lightning" && judgement.some((card) => card.kind === "Lightning")) return false;
+  if (input.effectKind === "group") {
+    const targets = playersInTurnOrder(players.map((player) => ({ id: player.id, seat: player.seat,
+      hero: player.hero, alive: player.alive === 1 })), actor.seat).filter((player) => player.id !== actor.id);
+    if (!targets.length || input.targetId !== targets[0]!.id) return false;
+  } else if (["draw_two", "oath", "harvest", "lightning"].includes(input.effectKind)) {
+    if (input.targetId !== actor.id) return false;
+  } else {
+    const targetPlayers = playTargetPlayersFor(snapshot);
+    if (!targetPlayers || !evaluatePlayTarget(targetPlayers, actor.id, input.targetId,
+      { mode: "card", cardId: input.physicalCard.id, effectiveKind: input.effectiveCard.kind }).eligible) return false;
+  }
+  let runtimeValid = false;
+  if (input.runtimeFence) {
+    const fence = input.runtimeFence;
+    const currentWork = work.find((row) => row.decision_id === fence.decisionId);
+    runtimeValid = actor.controller_type === "bot" && actor.is_test_player === 0
+      && fence.actionRevision === input.actionRevision && fence.now === input.observedAtMs
+      && Boolean(currentWork && currentWork.room_id === room.id && currentWork.bot_id === actor.id
+        && currentWork.action_revision === input.actionRevision && currentWork.status === "claimed"
+        && currentWork.budget_reserved === 1 && currentWork.lease_token === fence.workLeaseToken
+        && currentWork.lease_until !== null && currentWork.lease_until > fence.now)
+      && Boolean(scheduler && scheduler.room_id === room.id && scheduler.lease_token === fence.roomLeaseToken
+        && scheduler.lease_until > fence.now);
+  } else {
+    runtimeValid = (actor.controller_type === "human" && actor.is_test_player === 0
+      || actor.controller_type === "test" && actor.is_test_player === 1)
+      && work.every((row) => row.status !== "claimed")
+      && (!scheduler || scheduler.lease_until <= input.observedAtMs);
+  }
+  if (!runtimeValid) return false;
+
+  let oldLog: unknown; let nextLog: unknown;
+  try { oldLog = room.log_json === null ? [] : JSON.parse(room.log_json); nextLog = JSON.parse(input.logJson); }
+  catch { return false; }
+  if (!Array.isArray(oldLog) || !Array.isArray(nextLog) || nextLog.length <= oldLog.length
+    || !oldLog.every((entry, index) => nextLog[index] === entry) || !input.logJson.includes(input.physicalCard.id)) return false;
+
+  const pending = parsePending(input.pendingJson);
+  const trigger = pending?.kind === "trigger" && pending.event === "stratagem_used"
+    ? pending.continuation as Record<string, unknown> | undefined : undefined;
+  const triggerEffect = trigger?.effect && typeof trigger.effect === "object"
+    ? trigger.effect as Record<string, unknown> : undefined;
+  const cultivationAvailable = pending?.kind === "trigger" && pending.event === "stratagem_used"
+    && getTriggeredEffects({
+      event: "stratagem_used", sourceId: actor.id, sourceEquipment: [],
+      sourceHand: cardsFromJson(actor.hand_json) ?? [], playerId: actor.id, hero: actor.hero,
+      effectiveCard: input.effectiveCard,
+    }).some((option) => option.effectId === "huang_yueying_cultivation");
+  const expectedHarvestChooserIds = input.effectKind === "harvest"
+    ? playersInTurnOrder(players.map((player) => ({ id: player.id, seat: player.seat,
+      hero: player.hero, alive: player.alive === 1 })), actor.seat).filter((player) => player.alive).map((player) => player.id)
+    : [];
+  const harvestTriggerEffectMatches = (() => {
+    if (input.effectKind !== "harvest" || triggerEffect?.kind !== "harvest"
+      || !Array.isArray(triggerEffect.chooserIds)
+      || canonicalJson(triggerEffect.chooserIds) !== canonicalJson(expectedHarvestChooserIds)
+      || typeof triggerEffect.rootEventId !== "string" || !triggerEffect.rootEventId
+      || typeof triggerEffect.rootResolutionId !== "string" || !triggerEffect.rootResolutionId
+      || triggerEffect.rootCardId !== input.effectiveCard.id
+      || canonicalJson(triggerEffect) !== canonicalJson({ kind: "harvest", chooserIds: expectedHarvestChooserIds,
+        rootEventId: triggerEffect.rootEventId, rootResolutionId: triggerEffect.rootResolutionId,
+        rootCardId: input.effectiveCard.id })) return false;
+    const roots = nextLog.flatMap((entry) => {
+      if (typeof entry !== "string" || !entry.startsWith("@card:")) return [];
+      try {
+        const value: unknown = JSON.parse(entry.slice("@card:".length));
+        return value && typeof value === "object" && !Array.isArray(value)
+          ? [value as Record<string, unknown>] : [];
+      } catch { return []; }
+    }).filter((event) => event.id === triggerEffect.rootEventId);
+    if (roots.length !== 1) return false;
+    const [root] = roots;
+    const rootProof = root.bumperHarvestRoot && typeof root.bumperHarvestRoot === "object" && !Array.isArray(root.bumperHarvestRoot)
+      ? root.bumperHarvestRoot as Record<string, unknown> : null;
+    return root.player === actor.name && root.target === "All living players" && root.action === "play"
+      && root.presentation === true && root.resolutionId === triggerEffect.rootResolutionId
+      && canonicalJson(root.card) === canonicalJson(input.effectiveCard)
+      && canonicalJson(rootProof) === canonicalJson({ semantics: "PROVEN", sourceId: actor.id,
+        cardId: input.effectiveCard.id });
+  })();
+  const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value)
+    && typeof value === "object" && !Array.isArray(value);
+  const hasOnlyKeys = (value: unknown, keys: readonly string[]) => isRecord(value)
+    && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+  const hasOnlyAllowedKeys = (value: unknown, keys: readonly string[]) => isRecord(value)
+    && Object.keys(value).every((key) => keys.includes(key));
+  const rootCardEvents = nextLog.flatMap((entry) => {
+    if (typeof entry !== "string" || !entry.startsWith("@card:")) return [];
+    try {
+      const value: unknown = JSON.parse(entry.slice("@card:".length));
+      return isRecord(value) ? [value] : [];
+    } catch { return []; }
+  }).filter((event) => event.player === actor.name && event.action === "play" && event.presentation === true
+    && isRecord(event.card) && event.card.id === input.effectiveCard.id
+    && typeof event.id === "string" && event.id.length > 0
+    && typeof event.resolutionId === "string" && event.resolutionId.length > 0);
+  const causalRootMatches = (pendingCausal: unknown, continuationCausal: unknown, stage: "DUEL_EXCHANGE" | "GROUP_RESOLUTION",
+    effectName: string, originalTargetIds: string[], currentTargetIds: string[], resolvingPlayerId: string) => {
+    if (!isRecord(pendingCausal) || !isRecord(continuationCausal)
+      || canonicalJson(pendingCausal) !== canonicalJson(continuationCausal)
+      || typeof pendingCausal.interactionId !== "string" || !pendingCausal.interactionId
+      || typeof pendingCausal.frameId !== "string" || !pendingCausal.frameId) return false;
+    let envelope: unknown;
+    try { envelope = input.causalEnvelopeJson ? JSON.parse(input.causalEnvelopeJson) : null; }
+    catch { return false; }
+    if (!isRecord(envelope) || envelope.version !== 1 || envelope.interactionId !== pendingCausal.interactionId
+      || envelope.activeFrameId !== pendingCausal.frameId || !Array.isArray(envelope.frames) || envelope.frames.length !== 1
+      || !isRecord(envelope.checkpoint) || envelope.checkpoint.frameId !== pendingCausal.frameId
+      || envelope.checkpoint.stage !== stage || !Number.isSafeInteger(envelope.presentationRevision)) return false;
+    const frame = envelope.frames[0];
+    return isRecord(frame) && frame.frameId === pendingCausal.frameId && frame.parentFrameId === null
+      && frame.stage === stage && isRecord(frame.origin) && frame.origin.originSourceId === actor.id
+      && frame.origin.originEffect === effectName && canonicalJson(frame.origin.originalTargetIds) === canonicalJson(originalTargetIds)
+      && isRecord(frame.current) && frame.current.currentSourceId === actor.id && frame.current.currentEffect === effectName
+      && canonicalJson(frame.current.currentTargetIds) === canonicalJson(currentTargetIds)
+      && frame.current.resolvingPlayerId === resolvingPlayerId;
+  };
+  const rootEventFor = (targetName: string) => {
+    const matches = rootCardEvents.filter((event) => event.target === targetName
+      && canonicalJson(event.card) === canonicalJson(input.effectiveCard));
+    return matches.length === 1 ? matches[0]! : null;
+  };
+  const targetPlayer = players.find((player) => player.id === input.targetId && player.alive === 1);
+  const duelTriggerEffectMatches = (() => {
+    if (!hasOnlyKeys(triggerEffect, ["kind", "pending"]) || triggerEffect.kind !== "duel") return false;
+    const pendingDuel = triggerEffect.pending;
+    if (!isRecord(pendingDuel) || !hasOnlyKeys(pendingDuel,
+      ["kind", "actorId", "causal", "requirement", "reason", "deadline", "continuation", "readyAfterEventId"])) return false;
+    const duel = pendingDuel.continuation;
+    const root = targetPlayer ? rootEventFor(targetPlayer.name) : null;
+    if (!root || !hasOnlyAllowedKeys(duel, ["kind", "sourceId", "targetId", "opponentId", "resumePhase", "causal",
+      "attackResponseCount", "rootEventId", "requiredAttackCount", "damageCards", "wushuangPlayerId"])) return false;
+    const wushuangPlayerId = actor.hero === "lü-bu" ? actor.id : targetPlayer.hero === "lü-bu" ? targetPlayer.id : undefined;
+    const requiredAttackCount = wushuangPlayerId && input.targetId !== wushuangPlayerId ? 2 : 1;
+    const expectedContinuation = { kind: "duel", sourceId: actor.id, targetId: input.targetId, opponentId: actor.id,
+      resumePhase: room.phase, causal: duel.causal, attackResponseCount: 0, rootEventId: root.id, requiredAttackCount,
+      damageCards: [input.effectiveCard], ...(wushuangPlayerId ? { wushuangPlayerId } : {}) };
+    return pendingDuel.kind === "response" && pendingDuel.actorId === input.targetId
+      && canonicalJson(pendingDuel.requirement) === canonicalJson({ kind: "attack", sourceId: actor.id,
+        actorId: input.targetId, count: requiredAttackCount, context: "duel" })
+      && pendingDuel.reason === "Respond to Duel: select Attack or take 1 damage"
+      && Number.isSafeInteger(pendingDuel.deadline)
+      && (pendingDuel.deadline === 0 || (pendingDuel.deadline as number) > input.observedAtMs)
+      && pendingDuel.readyAfterEventId === root.id
+      && canonicalJson(duel) === canonicalJson(expectedContinuation)
+      && causalRootMatches(pendingDuel.causal, duel.causal, "DUEL_EXCHANGE", "duel",
+        [input.targetId, actor.id], [input.targetId, actor.id], input.targetId);
+  })();
+  const groupTriggerEffectMatches = (() => {
+    if (!hasOnlyKeys(triggerEffect, ["kind", "pending"]) || triggerEffect.kind !== "group") return false;
+    const pendingGroup = triggerEffect.pending;
+    if (!isRecord(pendingGroup) || !hasOnlyKeys(pendingGroup,
+      ["kind", "actorId", "causal", "requirement", "reason", "deadline", "resolutionId", "continuation", "readyAfterEventId"])) return false;
+    const continuation = pendingGroup.continuation;
+    if (!isRecord(continuation) || !hasOnlyKeys(continuation,
+      ["kind", "cardKind", "sourceId", "remainingIds", "requiredKind", "resumePhase", "heldCards", "damageCards",
+        "causal", "sequenceStartCardId", "rootEventId", "resolutionId", "participantProgress"])) return false;
+    const expectedTargets = playersInTurnOrder(players.map((player) => ({ id: player.id, seat: player.seat,
+      hero: player.hero, alive: player.alive === 1 })), actor.seat).filter((player) => player.id !== actor.id).map((player) => player.id);
+    const target = expectedTargets[0];
+    const root = rootEventFor("All other players");
+    const requiredKind = input.effectiveCard.kind === "BarbarianInvasion" ? "Attack"
+      : input.effectiveCard.kind === "RainingArrows" ? "Dodge" : null;
+    const progress = continuation.participantProgress;
+    const expectedProgress = isRecord(progress) ? {
+      version: 1, interactionId: progress.interactionId, groupFrameId: progress.groupFrameId,
+      resolutionSemantics: "GROUP",
+      participants: expectedTargets.map((playerId, index) => ({ playerId, status: index === 0 ? "CURRENT" : "PENDING" })),
+    } : null;
+    const expectedCausal = continuation.causal;
+    return Boolean(root && requiredKind && target && input.targetId === target && pendingGroup.kind === "response"
+      && pendingGroup.actorId === target
+      && canonicalJson(pendingGroup.requirement) === canonicalJson({ kind: requiredKind === "Attack" ? "attack" : "dodge",
+        sourceId: actor.id, actorId: target, ...(requiredKind === "Attack" ? { context: "barbarian_invasion" } : {}) })
+      && pendingGroup.reason === `Respond to ${input.effectiveCard.kind === "BarbarianInvasion" ? "Barbarian Invasion" : "Raining Arrows"}: select ${requiredKind} or take 1 damage`
+      && Number.isSafeInteger(pendingGroup.deadline)
+      && (pendingGroup.deadline === 0 || (pendingGroup.deadline as number) > input.observedAtMs)
+      && pendingGroup.resolutionId === root.resolutionId && pendingGroup.readyAfterEventId === root.id
+      && continuation.kind === "group" && continuation.cardKind === input.effectiveCard.kind
+      && continuation.sourceId === actor.id && canonicalJson(continuation.remainingIds) === canonicalJson(expectedTargets.slice(1))
+      && continuation.requiredKind === requiredKind && continuation.resumePhase === room.phase
+      && canonicalJson(continuation.heldCards) === canonicalJson([input.effectiveCard])
+      && canonicalJson(continuation.damageCards) === canonicalJson([input.effectiveCard])
+      && continuation.sequenceStartCardId === input.effectiveCard.id && continuation.rootEventId === root.id
+      && continuation.resolutionId === root.resolutionId && isRecord(expectedProgress)
+      && expectedProgress.interactionId === expectedCausal?.interactionId && expectedProgress.groupFrameId === expectedCausal?.frameId
+      && canonicalJson(progress) === canonicalJson(expectedProgress)
+      && causalRootMatches(pendingGroup.causal, continuation.causal, "GROUP_RESOLUTION", input.effectiveCard.kind,
+        expectedTargets, [target], target));
+  })();
+  const exactEffect = (expected: Record<string, unknown>) => Boolean(triggerEffect
+    && canonicalJson(triggerEffect) === canonicalJson(expected));
+  const triggerEffectMatches = (() => {
+    switch (input.effectKind) {
+      case "harvest": return harvestTriggerEffectMatches;
+      case "lightning": return exactEffect({ kind: "lightning", targetId: input.targetId, cardId: input.effectiveCard.id });
+      case "draw_two": return exactEffect({ kind: "draw_two", cardId: input.effectiveCard.id });
+      case "oath": return exactEffect({ kind: "oath" });
+      case "borrowed_sword":
+      case "dismantle":
+      case "steal": return exactEffect({ kind: input.effectKind, targetId: input.targetId });
+      case "overindulgence":
+      case "rations_depleted": return exactEffect({ kind: input.effectKind, targetId: input.targetId, cardId: input.effectiveCard.id });
+      case "duel": return duelTriggerEffectMatches;
+      case "group": return groupTriggerEffectMatches;
+      default: return false;
+    }
+  })();
+  const negation = pending?.kind === "negation_window"
+    ? pending.continuation as Record<string, unknown> | undefined : undefined;
+  const negationEffect = negation?.effect as Record<string, unknown> | undefined;
+  const negationRootKind = negationEffect?.kind === "harvest_target" ? "harvest" : negationEffect?.kind;
+  const groupPending = negationEffect?.kind === "group" && negationEffect.pending && typeof negationEffect.pending === "object"
+    ? negationEffect.pending as Record<string, unknown> : null;
+  const groupContinuation = groupPending?.continuation && typeof groupPending.continuation === "object"
+    ? groupPending.continuation as Record<string, unknown> : null;
+  const groupHeldCards = Array.isArray(groupContinuation?.heldCards) ? groupContinuation.heldCards as Card[] : [];
+  const expectedGroupTargets = playersInTurnOrder(players.map((player) => ({ id: player.id, seat: player.seat,
+    hero: player.hero, alive: player.alive === 1 })), actor.seat).filter((player) => player.id !== actor.id).map((player) => player.id);
+  const participantProgress = groupContinuation?.participantProgress && typeof groupContinuation.participantProgress === "object"
+    && !Array.isArray(groupContinuation.participantProgress)
+    ? groupContinuation.participantProgress as Record<string, unknown> : null;
+  const groupParticipants = Array.isArray(participantProgress?.participants) ? participantProgress.participants : null;
+  const groupParticipantIds = Array.isArray(groupParticipants)
+    ? groupParticipants.map((participant) => participant && typeof participant === "object"
+      ? (participant as Record<string, unknown>).playerId : null) : null;
+  const groupParticipantStatuses = Array.isArray(groupParticipants)
+    ? groupParticipants.map((participant) => participant && typeof participant === "object"
+      ? (participant as Record<string, unknown>).status : null) : null;
+  const groupRemainingIds = Array.isArray(groupContinuation?.remainingIds) ? groupContinuation.remainingIds : null;
+  const groupRootMatches = Boolean(groupPending?.kind === "response" && groupPending.actorId === input.targetId
+    && groupContinuation?.kind === "group" && groupContinuation.sourceId === actor.id
+    && groupContinuation.cardKind === input.effectiveCard.kind
+    && (input.effectiveCard.kind === "BarbarianInvasion" ? groupContinuation.requiredKind === "Attack"
+      : groupContinuation.requiredKind === "Dodge")
+    && canonicalJson(groupParticipantIds) === canonicalJson(expectedGroupTargets)
+    && canonicalJson(groupParticipantStatuses) === canonicalJson(expectedGroupTargets.map((_, index) => index === 0 ? "CURRENT" : "PENDING"))
+    && canonicalJson(groupRemainingIds) === canonicalJson(expectedGroupTargets.slice(1))
+    && groupContinuation.sequenceStartCardId === input.effectiveCard.id
+    && typeof groupContinuation.rootEventId === "string" && groupContinuation.rootEventId.length > 0
+    && groupHeldCards.filter((card) => canonicalJson(card) === canonicalJson(input.effectiveCard)).length === 1);
+  const triggerMatches = Boolean(cultivationAvailable && pending?.actorId === actor.id
+    && trigger?.kind === "stratagem_used_event" && trigger.sourceId === actor.id
+    && trigger.physicalCardId === input.physicalCard.id && trigger.effectTargetId === input.targetId
+    && canonicalJson(trigger.effectiveCard) === canonicalJson(input.effectiveCard)
+    && trigger.resume === canonicalCultivationResume(input.effectKind)
+    && trigger.physicalCardWasDiscarded === !canonicalCultivationHoldsRoot(input.effectKind)
+    && trigger.resumePhase === room.phase && triggerEffectMatches);
+  const lightningCultivationTrigger = input.effectKind === "lightning" && triggerMatches
+    && cardDefinition(input.effectiveCard.kind).category === "stratagem"
+    && trigger?.physicalCardWasDiscarded === false && trigger.resume === "direct" && trigger.resumePhase === room.phase
+    && triggerEffect?.targetId === input.targetId && triggerEffect.cardId === input.effectiveCard.id;
+  const negationRootMatches = Boolean((negation?.rootCardId === input.effectiveCard.id
+    && negation.rootCardKind === input.effectiveCard.kind) || (input.effectKind === "group" && groupRootMatches));
+  const negationMatches = Boolean(negation?.kind === "negation" && negation.sourceId === actor.id
+    && negation.effectTargetId === input.targetId && negationRootKind === input.effectKind && negationRootMatches);
+  const noContinuationAllowed = input.pendingJson === null && (input.effectKind === "lightning" && input.destination === "judgement"
+    || input.effectKind === "harvest" && input.destination === "discard");
+  if (input.pendingJson === null ? !noContinuationAllowed : !triggerMatches && !negationMatches) return false;
+  const harvestEffect = negationEffect?.kind === "harvest_target"
+    ? negationEffect.pending as Record<string, unknown> | undefined : undefined;
+  const harvestRevealed = Array.isArray(harvestEffect?.revealed) ? harvestEffect.revealed : [];
+  const harvestHeldByTrigger = input.effectKind === "harvest" && triggerMatches;
+  const harvestHeldByChoice = input.effectKind === "harvest" && negationMatches && harvestRevealed.length > 0;
+  const harvestHasNoChoice = input.effectKind === "harvest" && input.pendingJson === null && deck.length === 0 && discard.length === 0;
+  const destinationMatchesEffect = input.effectKind === "lightning"
+    ? (input.destination === "judgement" && input.pendingJson === null) || (input.destination === "held" && lightningCultivationTrigger)
+    : input.effectKind === "harvest"
+      ? (input.destination === "held" && (harvestHeldByTrigger || harvestHeldByChoice))
+        || (input.destination === "discard" && harvestHasNoChoice)
+      : ["dismantle", "steal", "group"].includes(input.effectKind)
+        ? input.destination === "held"
+        : input.destination === "discard";
+  if (!destinationMatchesEffect) return false;
+  if (input.effectKind === "lightning" && input.destination === "judgement") {
+    return input.pendingJson === null && input.phase === room.phase
+      && sameOrderedCards(nextDeck, deck) && sameOrderedCards(nextDiscard, discard)
+      && sameOrderedCards(nextJudgement, [...judgement, input.effectiveCard]);
+  }
+  if (!sameOrderedCards(nextJudgement, judgement)) return false;
+  if (input.effectKind === "harvest") {
+    if (harvestRevealed.length > 0) {
+      const revealedCards = cardsFromJson(JSON.stringify(harvestRevealed));
+      if (!revealedCards || !sameCardMultiset([...deck, ...discard], [...nextDeck, ...nextDiscard, ...revealedCards])) return false;
+    } else if ((input.destination === "held" && !harvestHeldByTrigger) || !sameOrderedCards(nextDeck, deck)) return false;
+  } else if (!sameOrderedCards(nextDeck, deck)) return false;
+
+  const held = (() => {
+    if (!pending || !input.pendingJson) return false;
+    const seen = new Set<object>();
+    const visit = (value: unknown): boolean => {
+      if (!value || typeof value !== "object") return false;
+      if (seen.has(value as object)) return false;
+      seen.add(value as object);
+      if (Array.isArray(value)) return value.some(visit);
+      const record = value as Record<string, unknown>;
+      if (Array.isArray(record.heldCards) && record.heldCards.some((card) => canonicalJson(card) === canonicalJson(input.effectiveCard))) return true;
+      if (record.kind === "stratagem_used_event" && record.physicalCardId === input.physicalCard.id
+        && record.physicalCardWasDiscarded === false
+        && canonicalJson(record.effectiveCard) === canonicalJson(input.effectiveCard)
+        && canonicalCultivationHoldsRoot(input.effectKind)) return true;
+      return Object.values(record).some(visit);
+    };
+    return visit(pending);
+  })();
+  const rootInDiscard = nextDiscard.filter((card) => card.id === input.effectiveCard.id
+    && canonicalJson(card) === canonicalJson(input.effectiveCard)).length;
+  const rootInJudgement = nextJudgement.filter((card) => card.id === input.effectiveCard.id
+    && canonicalJson(card) === canonicalJson(input.effectiveCard)).length;
+  if (input.destination === "held") {
+    if (!held || rootInDiscard !== 0 || rootInJudgement !== 0 || !sameOrderedCards(nextDiscard, discard)) return false;
+  } else if (input.destination === "discard") {
+    if (held || rootInJudgement !== 0 || rootInDiscard !== 1
+      || !sameOrderedCards(nextDiscard, [...discard, input.effectiveCard])) return false;
+  } else return false;
+  if (negationMatches && input.phase !== "response" || triggerMatches && input.phase !== "response") return false;
+  return typeof input.phase === "string" && input.phase.length > 0;
+}
+
+const cultivationNegationCardKinds = {
+  draw_two: "DrawTwo", oath: "Oath", borrowed_sword: "BorrowedSword", dismantle: "Dismantle",
+  steal: "Steal", duel: "Duel", overindulgence: "Overindulgence", rations_depleted: "RationsDepleted",
+} as const;
+
+function isCanonicalCultivationNegation(kind: unknown): kind is keyof typeof cultivationNegationCardKinds {
+  return typeof kind === "string" && Object.hasOwn(cultivationNegationCardKinds, kind);
+}
+
+export function canonicalCultivationResume(kind: unknown): "direct" | "negation" | null {
+  if (kind === "group" || kind === "lightning" || kind === "harvest") return "direct";
+  return isCanonicalCultivationNegation(kind) ? "negation" : null;
+}
+
+export function canonicalCultivationHoldsRoot(kind: unknown): boolean {
+  return kind === "dismantle" || kind === "steal" || canonicalCultivationResume(kind) === "direct";
+}
+
+function stratagemRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+function cultivationLogExtends(oldLog: unknown[], newLog: unknown[], harvestRoot?: {
+  eventId: unknown; resolutionId: unknown; sourceId: string; card: Card; interactionId: unknown; rootFrameId: unknown;
+}): boolean {
+  if (newLog.length <= oldLog.length || newLog.some((entry) => typeof entry !== "string")) return false;
+  let enrichedRoots = 0;
+  const unchanged = oldLog.every((entry, index) => {
+    if (entry === newLog[index]) return true;
+    if (!harvestRoot || typeof entry !== "string" || !entry.startsWith("@card:")) return false;
+    const candidate = newLog[index];
+    if (typeof candidate !== "string" || !candidate.startsWith("@card:")) return false;
+    const root = parsePending(entry.slice(6));
+    const nextRoot = parsePending(candidate.slice(6));
+    const proof = { semantics: "PROVEN", sourceId: harvestRoot.sourceId, cardId: harvestRoot.card.id };
+    if (!root || !nextRoot || root.id !== harvestRoot.eventId || root.resolutionId !== harvestRoot.resolutionId
+      || root.action !== "play" || root.presentation !== true
+      || canonicalJson(root.card ?? null) !== canonicalJson(harvestRoot.card)
+      || canonicalJson(root.bumperHarvestRoot ?? null) !== canonicalJson(proof)) return false;
+    enrichedRoots += 1;
+    return canonicalJson(nextRoot) === canonicalJson({ ...root, bumperHarvestRoot: {
+      ...proof, interactionId: harvestRoot.interactionId, rootFrameId: harvestRoot.rootFrameId,
+    } });
+  });
+  return unchanged && enrichedRoots === (harvestRoot ? 1 : 0);
+}
+
+function w05StratagemContinueAllowed(snapshot: CanonicalSnapshot, input: CanonicalW05StratagemContinueInput): boolean {
+  const { room, players, work, scheduler } = snapshot;
+  const actor = players.find((player) => player.id === input.actorId);
+  const oldPending = parsePending(room.pending_json);
+  const oldContinuation = stratagemRecord(oldPending?.continuation);
+  const effect = stratagemRecord(oldContinuation?.effect);
+  const effectiveCard = stratagemRecord(oldContinuation?.effectiveCard) as Card | null;
+  const nextPending = parsePending(input.pendingJson);
+  const nextContinuation = stratagemRecord(nextPending?.continuation);
+  const oldHand = cardsFromJson(actor?.hand_json ?? null);
+  const oldDeck = cardsFromJson(room.deck_json);
+  const oldDiscard = cardsFromJson(room.discard_json);
+  const oldJudgement = cardsFromJson(actor?.judgement_json ?? null);
+  const nextHand = cardsFromJson(input.handJson);
+  const nextDeck = cardsFromJson(input.deckJson);
+  const nextDiscard = cardsFromJson(input.discardJson);
+  const nextJudgement = cardsFromJson(input.judgementJson);
+  let oldLog: unknown;
+  let newLog: unknown;
+  try { oldLog = room.log_json === null ? [] : JSON.parse(room.log_json); newLog = JSON.parse(input.logJson); }
+  catch { return false; }
+  const kind = effect?.kind;
+  const resume = canonicalCultivationResume(kind);
+  const held = canonicalCultivationHoldsRoot(kind);
+  const resumePhase = oldContinuation?.resumePhase;
+  if (!actor || room.status !== "playing" || room.write_protocol !== 1 || room.phase !== "response"
+    || room.turn_seat !== input.expectedTurnSeat || actor.seat !== room.turn_seat || actor.alive !== 1
+    || room.turn_epoch !== input.expectedTurnEpoch || actor.token_hash !== input.tokenHash
+    || !/^[0-9a-f]{64}$/.test(input.tokenHash) || !Number.isSafeInteger(input.observedAtMs) || input.observedAtMs < 0
+    || input.expectedPhase !== "response" || input.expectedPendingJson !== room.pending_json || !room.pending_json
+    || room.pending_json.length > 100_000 || !input.actionRevision || input.actionRevision.length > 512
+    || !["apply", "decline"].includes(input.choice) || snapshot.submissions.length !== 0 || snapshot.scratchCount !== 0
+    || (snapshot.retiredNegationSubmissions ?? []).length !== 0
+    || !oldHand || !oldDeck || !oldDiscard || !oldJudgement || !nextHand || !nextDeck || !nextDiscard || !nextJudgement
+    || !Array.isArray(oldLog) || !Array.isArray(newLog) || input.skillStateJson !== room.skill_state_json
+    || !effect || !effectiveCard || typeof effectiveCard.id !== "string" || !effectiveCard.id
+    || !oldContinuation || oldPending?.kind !== "trigger" || oldPending.event !== "stratagem_used"
+    || oldPending.actorId !== actor.id || oldContinuation.kind !== "stratagem_used_event"
+    || oldContinuation.sourceId !== actor.id || !resume || oldContinuation.resume !== resume
+    || typeof resumePhase !== "string" || !resumePhase.startsWith("play")
+    || oldContinuation.physicalCardWasDiscarded !== !held || oldContinuation.physicalCardId !== effectiveCard.id
+    || cardDefinition(effectiveCard.kind)?.category !== "stratagem"
+    || !actor.hero || !getTriggeredEffects({ event: "stratagem_used", sourceId: actor.id, sourceEquipment: [],
+      sourceHand: oldHand, playerId: actor.id, hero: actor.hero, effectiveCard })
+      .some((option) => option.effectId === "huang_yueying_cultivation")) return false;
+
+  let runtimeValid = false;
+  if (input.runtimeFence) {
+    const fence = input.runtimeFence;
+    const currentWork = work.find((row) => row.decision_id === fence.decisionId);
+    runtimeValid = actor.controller_type === "bot" && actor.is_test_player === 0
+      && fence.actionRevision === input.actionRevision && fence.now === input.observedAtMs
+      && Boolean(currentWork && currentWork.room_id === room.id && currentWork.bot_id === actor.id
+        && currentWork.action_revision === input.actionRevision && currentWork.status === "claimed"
+        && currentWork.budget_reserved === 1 && currentWork.lease_token === fence.workLeaseToken
+        && currentWork.lease_until !== null && currentWork.lease_until > fence.now)
+      && Boolean(scheduler && scheduler.room_id === room.id && scheduler.lease_token === fence.roomLeaseToken
+        && scheduler.lease_until > fence.now);
+  } else {
+    runtimeValid = (actor.controller_type === "human" && actor.is_test_player === 0
+      || actor.controller_type === "test" && actor.is_test_player === 1)
+      && work.every((row) => row.status !== "claimed")
+      && (!scheduler || scheduler.lease_until <= input.observedAtMs);
+  }
+  if (!runtimeValid) return false;
+
+
+  const rootId = effectiveCard.id;
+  if (oldDeck.some((card) => card.id === rootId) || players.some((player) => {
+    try {
+      const hand = cardsFromJson(player.hand_json);
+      const judgement = cardsFromJson(player.judgement_json);
+      const equipment = stratagemRecord(player.equipment_json === null ? {} : JSON.parse(player.equipment_json));
+      return !hand || !judgement || !equipment || [...hand, ...judgement].some((card) => card.id === rootId)
+        || Object.values(equipment).some((card) => stratagemRecord(card)?.id === rootId);
+    } catch { return true; }
+  }) || !sameOrderedCards(oldDiscard.filter((card) => card.id === rootId), held ? [] : [effectiveCard])) return false;
+
+  const orderedPlayers = playersInTurnOrder(players.map((player) => ({ id: player.id, seat: player.seat,
+    hero: player.hero, alive: player.alive === 1 })), actor.seat);
+  const target = orderedPlayers.find((player) => player.id === oldContinuation.effectTargetId);
+  if (!target) return false;
+
+  // The delayed root remains available to its deferred placement after an empty-deck draw.
+  const retainedDiscard = kind === "overindulgence" || kind === "rations_depleted" ? [effectiveCard] : [];
+  const drawDiscard = retainedDiscard.length ? oldDiscard.filter((card) => card.id !== rootId) : oldDiscard;
+  const supplySize = oldDeck.length + drawDiscard.length;
+  const optionalDrawCount = input.choice === "apply" && supplySize > 0 ? 1 : 0;
+  if (nextHand.length !== oldHand.length + optionalDrawCount
+    || !sameOrderedCards(nextHand.slice(0, oldHand.length), oldHand)) return false;
+  const withdrawn = nextHand.slice(oldHand.length);
+  let playedToJudgement = false;
+  let discardAddition: Card[] = [];
+  let harvestRoot: Parameters<typeof cultivationLogExtends>[2];
+  let startSeat = actor.seat;
+  let nextTargetId = target.id;
+  let needsWindow = true;
+  const nextEnvelope = parseCausalEnvelope(input.causalEnvelopeJson);
+
+  if (kind === "lightning") {
+    if (effectiveCard.kind !== "Lightning" || target.id !== actor.id || effect.targetId !== actor.id
+      || effect.cardId !== rootId || oldJudgement.some((card) => card.kind === "Lightning")
+      || nextEnvelope?.checkpoint.stage !== "JUDGEMENT" || nextEnvelope.frames.length !== 1
+      || nextEnvelope.frames[0]?.origin.originSourceId !== actor.id
+      || nextEnvelope.frames[0]?.current.currentSourceId !== actor.id
+      || nextEnvelope.frames[0]?.current.resolvingPlayerId !== actor.id
+      || canonicalJson(nextEnvelope.frames[0]?.current.currentTargetIds ?? null) !== canonicalJson([actor.id])) return false;
+    needsWindow = false;
+    playedToJudgement = true;
+  } else if (kind === "harvest") {
+    const choosers = orderedPlayers.map((player) => player.id);
+    if (effectiveCard.kind !== "BumperHarvest" || target.id !== actor.id || effect.rootCardId !== rootId
+      || typeof effect.rootEventId !== "string" || !effect.rootEventId || typeof effect.rootResolutionId !== "string"
+      || !effect.rootResolutionId || canonicalJson(effect.chooserIds ?? null) !== canonicalJson(choosers)) return false;
+    const revealCount = Math.min(choosers.length, supplySize - optionalDrawCount);
+    needsWindow = revealCount > 0;
+    if (!needsWindow) {
+      if (input.causalEnvelopeJson !== room.causal_envelope_json) return false;
+      discardAddition = [effectiveCard];
+    }
+    else {
+      const nextEffect = stratagemRecord(nextContinuation?.effect);
+      const harvest = stratagemRecord(nextEffect?.pending);
+      const progress = stratagemRecord(harvest?.participantProgress);
+      const causal = stratagemRecord(harvest?.causal);
+      const negationCausal = stratagemRecord(nextContinuation?.causal);
+      if (!harvest || !progress || !causal || !negationCausal || nextEffect?.kind !== "harvest_target"
+        || !Array.isArray(harvest.revealed)) return false;
+      const revealed = cardsFromJson(JSON.stringify(harvest.revealed));
+      const participants = choosers.slice(0, revealCount);
+      if (!revealed || revealed.length !== revealCount || harvest.kind !== "harvest" || harvest.sourceId !== actor.id
+        || harvest.actorId !== participants[0] || harvest.resumePhase !== resumePhase
+        || canonicalJson(harvest.remainingIds ?? null) !== canonicalJson(participants.slice(1))
+        || canonicalJson(harvest.availableIds ?? null) !== canonicalJson(revealed.map((card) => card.id))
+        || canonicalJson(harvest.choices ?? null) !== "[]"
+        || canonicalJson(harvest.heldCards ?? null) !== canonicalJson([effectiveCard])
+        || progress.version !== 2 || progress.rootEventId !== effect.rootEventId
+        || progress.rootResolutionId !== effect.rootResolutionId || progress.rootCardId !== rootId
+        || progress.currentParticipantId !== participants[0]
+        || typeof causal.interactionId !== "string" || !causal.interactionId || typeof causal.frameId !== "string" || !causal.frameId
+        || progress.interactionId !== causal.interactionId || progress.rootFrameId !== causal.frameId
+        || negationCausal.interactionId !== causal.interactionId || negationCausal.parentFrameId !== causal.frameId
+        || !nextEnvelope?.frames.some((frame) => frame.frameId === negationCausal.frameId && frame.parentFrameId === causal.frameId)
+        || canonicalJson(progress.participants ?? null) !== canonicalJson(participants.map((playerId, index) => ({
+          playerId, status: index === 0 ? "CURRENT" : "PENDING",
+        })))
+        || nextContinuation?.rootCardId !== rootId || nextContinuation.rootCardKind !== effectiveCard.kind
+        || nextContinuation.rootEventId !== effect.rootEventId || nextContinuation.rootResolutionId !== effect.rootResolutionId) return false;
+      nextTargetId = participants[0]!;
+      startSeat = orderedPlayers[0]!.seat;
+      withdrawn.push(...revealed);
+      harvestRoot = { eventId: effect.rootEventId, resolutionId: effect.rootResolutionId, sourceId: actor.id,
+        card: effectiveCard, interactionId: causal.interactionId, rootFrameId: causal.frameId };
+    }
+  } else {
+    if (canonicalJson(nextContinuation?.effect ?? null) !== canonicalJson(effect)) return false;
+    const savedResponse = stratagemRecord(effect.pending);
+    const savedContinuation = stratagemRecord(savedResponse?.continuation);
+    if (kind === "group") {
+      if (!["BarbarianInvasion", "RainingArrows"].includes(effectiveCard.kind) || savedResponse?.kind !== "response"
+        || savedResponse.actorId !== target.id || target.id !== orderedPlayers[1]?.id
+        || savedContinuation?.kind !== "group" || savedContinuation.sourceId !== actor.id
+        || savedContinuation.cardKind !== effectiveCard.kind || savedContinuation.resumePhase !== resumePhase
+        || canonicalJson(savedContinuation.heldCards ?? null) !== canonicalJson([effectiveCard])
+        || !savedContinuation.causal || canonicalJson(savedContinuation.causal) !== canonicalJson(nextContinuation?.causal ?? null)) return false;
+    } else {
+      if (!isCanonicalCultivationNegation(kind) || effectiveCard.kind !== cultivationNegationCardKinds[kind]
+        || nextContinuation?.rootCardId !== rootId || nextContinuation.rootCardKind !== effectiveCard.kind) return false;
+      if (kind === "draw_two" || kind === "oath") {
+        if (target.id !== actor.id || kind === "draw_two" && effect.cardId !== rootId) return false;
+      } else if (kind === "duel") {
+        if (savedResponse?.kind !== "response" || savedResponse.actorId !== target.id
+          || savedContinuation?.kind !== "duel" || savedContinuation.sourceId !== actor.id || savedContinuation.targetId !== target.id
+          || !savedContinuation.causal || canonicalJson(savedContinuation.causal) !== canonicalJson(nextContinuation.causal ?? null)) return false;
+      } else if (effect.targetId !== target.id || retainedDiscard.length && effect.cardId !== rootId) return false;
+    }
+  }
+
+  if (!cultivationLogExtends(oldLog, newLog, harvestRoot)
+    || !sameOrderedCards(nextJudgement, playedToJudgement ? [...oldJudgement, effectiveCard] : oldJudgement)) return false;
+  // Draws drain the exact top of a nonempty deck before an optional reshuffle.
+  // A reshuffled remainder may permute only the original draw-eligible discard.
+  if (withdrawn.length <= oldDeck.length) {
+    if (!sameOrderedCards([...withdrawn, ...nextDeck], oldDeck)
+      || !sameOrderedCards(nextDiscard, [...oldDiscard, ...discardAddition])) return false;
+  } else if (!sameOrderedCards(withdrawn.slice(0, oldDeck.length), oldDeck)
+    || !sameCardMultiset([...withdrawn.slice(oldDeck.length), ...nextDeck], drawDiscard)
+    || !sameOrderedCards(nextDiscard, [...retainedDiscard, ...discardAddition])) return false;
+
+  if (!needsWindow) return input.phase === resumePhase && input.pendingJson === null;
+  const causal = stratagemRecord(nextContinuation?.causal);
+  const frame = nextEnvelope?.frames.find((candidate) => candidate.frameId === nextEnvelope.activeFrameId);
+  return input.phase === "response" && nextPending?.kind === "negation_window" && nextContinuation?.kind === "negation"
+    && typeof nextPending.windowId === "string" && nextPending.windowId.length > 0
+    && Number.isSafeInteger(nextPending.openedAt) && Number.isSafeInteger(nextPending.deadline)
+    && (nextPending.openedAt as number) <= input.observedAtMs && (nextPending.deadline as number) > input.observedAtMs
+    && nextPending.startSeat === startSeat && nextPending.settlement === undefined
+    && nextContinuation.sourceId === actor.id && nextContinuation.effectTargetId === nextTargetId
+    && nextContinuation.resumePhase === resumePhase && nextContinuation.negated === false
+    && nextContinuation.chainDepth === 0 && canonicalJson(nextContinuation.remainingIds ?? null) === "[]"
+    && (held ? canonicalJson(nextContinuation.heldCards ?? null) === canonicalJson([effectiveCard])
+      : nextContinuation.heldCards === undefined)
+    && causal !== null && nextEnvelope?.interactionId === causal.interactionId
+    && nextEnvelope?.activeFrameId === causal.frameId && nextEnvelope?.checkpoint.frameId === causal.frameId
+    && nextEnvelope?.checkpoint.stage === "NEGATION" && frame?.current.currentSourceId === actor.id
+    && canonicalJson(frame.current.currentTargetIds) === canonicalJson([nextTargetId])
+    && canonicalJson(nextPending.causal ?? null) === canonicalJson(nextContinuation.causal ?? null)
+    && canonicalJson(nextPending.seatOrderPlayerIds ?? null) === canonicalJson(orderedPlayers.map((player) => player.id));
+}
+
 function responseForCanonicalSubmission(pending: Record<string, unknown>, actor: CanonicalSnapshot["players"][number]): Pending | null {
   if (pending.kind === "shared_response_window") {
     return sharedResponseForPlayer(pending as unknown as SharedResponseWindowPending,
@@ -930,6 +1577,12 @@ async function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPe
   if (input.kind === "w05_play") {
     return w05PlayAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
   }
+  if (input.kind === "w05_stratagem_root") {
+    return w05StratagemRootAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
+  }
+  if (input.kind === "w05_stratagem_continue") {
+    return w05StratagemContinueAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
+  }
   if (input.kind === "w01_join") {
     const limit = Math.min(room.max_players, MAX_AVAILABLE_CLASSIC_PLAYERS);
     const occupied = new Set(players.filter((player) => player.seat >= 0).map((player) => player.seat));
@@ -1173,6 +1826,29 @@ function normalizedInput(input: CanonicalOperationInput): unknown {
     handJson: input.handJson, equipmentJson: input.equipmentJson, hp: input.hp,
     runtimeFence: input.runtimeFence ? { ...input.runtimeFence } : null,
   };
+  if (input.kind === "w05_stratagem_root") return {
+    effectKind: input.effectKind, destination: input.destination,
+    actorId: input.actorId, tokenHash: input.tokenHash, actionRevision: input.actionRevision,
+    expectedTurnSeat: input.expectedTurnSeat, expectedTurnEpoch: input.expectedTurnEpoch,
+    expectedPhase: input.expectedPhase, expectedPendingJson: input.expectedPendingJson,
+    physicalCard: { ...input.physicalCard }, effectiveCard: { ...input.effectiveCard }, targetId: input.targetId,
+    observedAtMs: input.observedAtMs, phase: input.phase, pendingJson: input.pendingJson,
+    deckJson: input.deckJson, discardJson: input.discardJson, logJson: input.logJson,
+    skillStateJson: input.skillStateJson, causalEnvelopeJson: input.causalEnvelopeJson,
+    handJson: input.handJson, judgementJson: input.judgementJson,
+    retiredNegationRows: input.retiredNegationRows.map((row) => ({ ...row })),
+    runtimeFence: input.runtimeFence ? { ...input.runtimeFence } : null,
+  };
+  if (input.kind === "w05_stratagem_continue") return {
+    actorId: input.actorId, tokenHash: input.tokenHash, actionRevision: input.actionRevision,
+    expectedTurnSeat: input.expectedTurnSeat, expectedTurnEpoch: input.expectedTurnEpoch,
+    expectedPhase: input.expectedPhase, expectedPendingJson: input.expectedPendingJson,
+    observedAtMs: input.observedAtMs, choice: input.choice, phase: input.phase, pendingJson: input.pendingJson,
+    deckJson: input.deckJson, discardJson: input.discardJson, logJson: input.logJson,
+    skillStateJson: input.skillStateJson, causalEnvelopeJson: input.causalEnvelopeJson,
+    handJson: input.handJson, judgementJson: input.judgementJson,
+    runtimeFence: input.runtimeFence ? { ...input.runtimeFence } : null,
+  };
   if (input.kind === "w01_join") return {
     playerId: input.playerId, playerName: input.playerName, tokenHash: input.tokenHash, seat: input.seat, connectedAt: input.connectedAt,
   };
@@ -1274,6 +1950,11 @@ export async function compileCanonicalPlan(snapshot: CanonicalSnapshot, permit: 
         drawModifier: input.drawModifier ? { ...input.drawModifier } : null,
         runtimeFence: input.runtimeFence ? { ...input.runtimeFence } : null }
     : input.kind === "w05_play"
+      ? { ...input, runtimeFence: input.runtimeFence ? { ...input.runtimeFence } : null }
+    : input.kind === "w05_stratagem_root"
+      ? { ...input, physicalCard: { ...input.physicalCard }, effectiveCard: { ...input.effectiveCard },
+        runtimeFence: input.runtimeFence ? { ...input.runtimeFence } : null }
+    : input.kind === "w05_stratagem_continue"
       ? { ...input, runtimeFence: input.runtimeFence ? { ...input.runtimeFence } : null }
     : input.kind === "w07_shared_submission" || input.kind === "w07_negation_submission"
     ? { ...input, choice: privateChoice(input.choice)! }
