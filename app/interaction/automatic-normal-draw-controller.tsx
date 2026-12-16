@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { canUseAction, type GameplayAction } from "../../game/protocol.js";
 import {
   beginAutomaticDrawAttempt,
@@ -10,6 +10,7 @@ import {
   reconcileAutomaticDrawAttempt,
 } from "../../game/normal-draw-decision.js";
 import type { Room } from "../room-session/room-contracts";
+import type { RoomActionClock } from "../room-session/room-session-store";
 import { recordAttackDodgeUxTrace } from "../attack-dodge-ux-trace";
 
 export const AUTOMATIC_DRAW_INITIAL_DELAY_MS = 100;
@@ -24,6 +25,8 @@ type AutomaticDrawAttempt = {
 
 type AutomaticNormalDrawProps = {
   room: Room;
+  actionClock?: RoomActionClock<Room>;
+  clockGeneration?: number | null;
   busy: boolean;
   onAction: (action: GameplayAction, extra?: Record<string, unknown>) => Promise<boolean>;
   onRefreshRoom: () => Promise<Room | false>;
@@ -47,6 +50,8 @@ function normalDrawDecisionForRoom(room: Room) {
 
 function useAutomaticNormalDraw({
   room,
+  actionClock,
+  clockGeneration,
   busy,
   onAction,
   onRefreshRoom,
@@ -63,8 +68,9 @@ function useAutomaticNormalDraw({
   const diagnosticsRef = useRef(presentationDiagnostics);
   const decisionObservedRef = useRef<{ identity: string; at: number } | null>(null);
   const identity = normalDrawDecisionForRoom(room);
+  const legacyServerNow = actionClock ? undefined : room.serverNow;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     latestRoomRef.current = room;
     latestBusyRef.current = busy;
     onActionRef.current = onAction;
@@ -75,6 +81,21 @@ function useAutomaticNormalDraw({
       decisionObservedRef.current = { identity, at: performance.now() };
     }
   }, [room, busy, onAction, onRefreshRoom, presentationDiagnostics, identity]);
+  useLayoutEffect(() => {
+    attemptRef.current = null;
+    return () => {
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+      timerRef.current = null;
+    };
+  }, [actionClock]);
+  useEffect(() => actionClock?.subscribe(() => {
+    const attempt = attemptRef.current;
+    const reading = actionClock.read();
+    if (attempt?.phase === "awaiting" && reading && reading.serverEpochMs > attempt.lastAttemptServerNow) {
+      setAttemptVersion((version) => version + 1);
+    }
+  }), [actionClock]);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -97,10 +118,17 @@ function useAutomaticNormalDraw({
       attemptRef.current = createAutomaticDrawAttempt(identity) as AutomaticDrawAttempt;
     }
     const attempt = attemptRef.current;
+    const reading = actionClock?.read();
+    if (actionClock && !reading) {
+      if (!busy && attempt.phase !== "sending" && attempt.phase !== "done" && attempt.phase !== "exhausted") {
+        actionClock.recover();
+      }
+      return;
+    }
     const plan = prepareAutomaticDrawAttempt(attempt, {
       identity,
       busy,
-      serverNow: room.serverNow ?? 0,
+      serverNow: reading?.serverEpochMs ?? legacyServerNow ?? 0,
       initialDelayMs: AUTOMATIC_DRAW_INITIAL_DELAY_MS,
       retryDelayMs: 250,
     });
@@ -108,10 +136,16 @@ function useAutomaticNormalDraw({
     let fired = false;
     const timer = setTimeout(() => {
       fired = true;
-      if (timerRef.current === timer) timerRef.current = null;
-      if (attemptRef.current !== attempt || !mountedRef.current) return;
-      const latestRoom = latestRoomRef.current;
-      const latestServerNow = latestRoom.serverNow ?? Date.now();
+      if (timerRef.current !== timer || attemptRef.current !== attempt || !mountedRef.current) return;
+      timerRef.current = null;
+      const latestRoom = actionClock ? actionClock.getRoom() : latestRoomRef.current;
+      const latestReading = actionClock?.read();
+      if (!latestRoom || actionClock && (!latestReading || latestReading.generation !== clockGeneration)) {
+        attempt.phase = attempt.requests === 0 ? "idle" : "awaiting";
+        if (actionClock && !latestReading) actionClock.recover();
+        return;
+      }
+      const latestServerNow = latestReading?.serverEpochMs ?? latestRoom.serverNow ?? Date.now();
       if (!beginAutomaticDrawAttempt(attempt, {
         identity: normalDrawDecisionForRoom(latestRoom),
         busy: latestBusyRef.current,
@@ -138,12 +172,20 @@ function useAutomaticNormalDraw({
       void (async () => {
         const accepted = await onActionRef.current("draw");
         const requestCompletedAt = performance.now();
+        if (actionClock && (!mountedRef.current || !actionClock.getRoom())) return;
         const refreshed = await onRefreshRoomRef.current();
+        if (actionClock && (!mountedRef.current || !actionClock.getRoom() || attemptRef.current !== attempt)) return;
+        const refreshedClock = actionClock?.read();
         const refreshedIdentity = refreshed ? normalDrawDecisionForRoom(refreshed) : null;
+        const freshSnapshot = actionClock
+          ? Boolean(refreshed && refreshed === actionClock.getRoom() && refreshedClock
+            && refreshedClock.generation !== latestReading?.generation
+            && refreshedClock.serverEpochMs > latestServerNow)
+          : Boolean(refreshed);
         reconcileAutomaticDrawAttempt(attempt, {
           identity: refreshedIdentity,
-          freshSnapshot: Boolean(refreshed),
-          serverNow: refreshed?.serverNow ?? Date.now(),
+          freshSnapshot,
+          serverNow: refreshedClock?.serverEpochMs ?? (actionClock ? 0 : (refreshed || null)?.serverNow ?? Date.now()),
         });
         if (refreshed) latestRoomRef.current = refreshed;
         recordAttackDodgeUxTrace("normal-draw-attempt", {
@@ -167,7 +209,7 @@ function useAutomaticNormalDraw({
           : attempt.revalidatedServerNow >= attempt.lastAttemptServerNow ? "retry-ready" : "awaiting";
       }
     };
-  }, [identity, busy, room.serverNow, attemptVersion]);
+  }, [identity, busy, legacyServerNow, attemptVersion, actionClock, clockGeneration]);
 }
 
 export function AutomaticNormalDrawController(props: AutomaticNormalDrawProps) {

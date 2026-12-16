@@ -272,6 +272,30 @@ test("expired response windows fail closed without posting", async () => {
   controller.close();
 });
 
+test("E03 a protected draft keeps an authorized choice without a clock and uses only the lower deadline", async () => {
+  const provider = responseOption("free-response");
+  let lower = null;
+  let current = true;
+  const controller = renderResponseDraft({
+    currentAction: responseAction([provider], { deadline: 100 }),
+    deadline: 100,
+    readDeadlineTime: () => lower,
+    isCurrentRoomDecision: () => current,
+  });
+  try {
+    act(() => assert.equal(controller.current.selectExplicitProvider(provider.providerId), true));
+    assert.equal(await act(() => controller.current.submitResponseProvider(provider)), true);
+    lower = 99;
+    act(() => assert.equal(controller.current.selectExplicitProvider(provider.providerId), true));
+    lower = 100;
+    assert.equal(await controller.current.submitResponseProvider(provider), false);
+    lower = null;
+    current = false;
+    assert.equal(await controller.current.submitResponseProvider(provider), false);
+    assert.equal(controller.actions.length, 1);
+  } finally { controller.close(); }
+});
+
 test("response costs become incomplete when the current provider eligibility changes", async () => {
   const original = responseOption("provider-a", { selection: { type: "cards", min: 1, max: 1, eligibleCardIds: ["dodge-a"] } });
   const controller = renderResponseDraft({
