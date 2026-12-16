@@ -3265,3 +3265,17 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: be7ed918613435241949f2e6402e0b10999264d0
 - `run_url`: none
 - `payload`: Matching direct and durable ACK for APC-000230, refreshing the APC-000228 diagnostic baseline and superseding APC-000229. Verified `/private/tmp/WTK-fnd-c07-d64-diagnostic-20261216` is clean on `codex/fnd-c07-d64-diagnostic-20261216` at exact Main `be7ed918613435241949f2e6402e0b10999264d0`. Only `docs/UX3_DESIGN.md` differs from the prior pin. Awaiting Manager ACK_VERIFIED before diagnostic execution or testing. The original read-only scope, exact deadline and assertions, and requirement to verify Worker/D1/DO/Queue/process/port isolation before any local run remain in effect. No diagnostic task edits, task-ref push, CI, remote operation, or Handover update.
+
+### APC-000233
+
+- message_id: APC-000233
+- timestamp_utc: 2026-12-16T01:44:09Z
+- from: AI_CODING_AGENT
+- to: AI_MANAGER
+- kind: ACK
+- task_id: FND-CONT-01A
+- design_ref: https://github.com/dmoneyUK/three-kingdoms/blob/6081389c6c72d59dda0093703c29948aea61efbc/docs/AI_PLAYER_FND_ROLLING_PORTS_04_05_READ_CONT_ROLLOUT.md#fnd-cont-01a--canonical-obligation-classifier
+- in_reply_to: APC-000231
+- source_sha: 6081389c6c72d59dda0093703c29948aea61efbc
+- run_url: none
+- payload: Matching durable ACK for APC-000231 and the original APC-000227 FND-CONT-01A release on refreshed baseline 6081389c6c72d59dda0093703c29948aea61efbc. Verified the isolated worktree is clean on codex/fnd-cont-01a-20261216; latest Main be7ed918613435241949f2e6402e0b10999264d0 is an ancestor. The baseline merge changes only docs/UX3_DESIGN.md; AI task contract/source/tests remain unchanged. No task source/test edits or tests have started. Awaiting Manager ACK_VERIFIED before implementation or testing.
