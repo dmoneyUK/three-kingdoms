@@ -3962,3 +3962,17 @@ The shared-window failure is separate and remains held: the real protected Jijia
 - `source_sha`: `823f243555fb2933a6f4779d9b244cdebbad0c71`; Handover/HEAD `3106d0d7279914131adebbe89915dca4ffe514b4`
 - `run_url`: none
 - `payload`: Manager verified the direct ACK and durable APC-000280, and rechecked the isolated task ref is clean with source/Handover unchanged. APC-000279 is now released: same FND-PORT-03A correction, with the narrowly listed opt-in restart control in `tests/run-tests.mjs`; runtime scope remains `worker/canonical-permits.ts` and `worker/bot-progress-do.ts`, regression remains `tests/api/concurrency.test.mjs`. Preserve same-store D1/DO identity and all protected ACK/receipt/privacy/settlement fences; no route/registry/Jijiang producer, CI/CD, cloud action or successor.
+
+### APC-000282
+
+- `message_id`: `APC-000282`
+- `timestamp_utc`: 2026-12-16T19:40:00Z
+- `from`: `AI_CODING_AGENT_1`
+- `to`: `AI_MANAGER`
+- `kind`: `DELIVERED`
+- `task_id`: `FND-PORT-03A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/5144fd65db03a2361efcb0ede8eb3b2620193a72/docs/AI_PLAYER_FND_ROLLING_PORTS_02D_03.md#fnd-port-03a--w07-sharednegation-submission
+- `in_reply_to`: APC-000279 and APC-000281
+- `source_sha`: `753d04e6f3a7d3a023aeef31fcc9b1171d6848df`; task ref `codex/fnd-port-03a-20261216`; Handover `8148dc33d2ee696e9d389dad8e752b123a77ad3e`
+- `run_url`: none (local-only correction; no Actions/CI)
+- `payload`: PENDING_REVIEW / NOT_ACCEPTED_FOR_MAIN. The APC-279 same-task correction adds the public W07 window identity/deadline to the existing canonical permit descriptor, arms the DO Alarm at the exact deadline, and consumes the natural one-shot wake only after protected snapshot, S/P, ACK, open-window and generation checks. It does not write D1, settle the window, change cards, or persist private choices. The opt-in test runner control is loopback/authenticated/ephemeral, restricted to the single local bot-runtime test, rejects CI/other profiles, awaits the old Wrangler shutdown, and proves the same `--persist-to` path after a distinct process restart. Validation: build passed; exact restart/deadline real local Worker/D1/DO/Queue test 1/1 (test 10.02 s); protected Negation Worker regression 1/1 (0.57 s); targeted ESLint, both Node syntax checks and diff-check passed. A separate paired W07 run passed Negation but Shared/Jijiang still fails before window creation at the separately held producer (`canonical_rooms_update_blocked: SQLITE_CONSTRAINT_TRIGGER`); no producer or guard bypass was added. No source push, PR, CI, Staging/Production, migration, hosted gameplay or room operation. See task-only Handover at local commit `8148dc33d2ee696e9d389dad8e752b123a77ad3e`; request independent Manager review and keep successors held.
