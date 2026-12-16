@@ -3713,3 +3713,17 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: `5e6fda6e3378860df4e650f936aa309f5a99a24a`
 - `run_url`: https://github.com/dmoneyUK/three-kingdoms/pull/73
 - `payload`: Accepted-scope PR #73 is open to Main from latest base `b13797089cfdf8d23bc7d3e49067e312abec5a65`, with exact PR head `60128ad39688bbe932e7b482bec476f0dfddc97d`. The PR contains only the 11 reviewed D02D1 source/test paths; AI design/roadmap/handover documents and D02D2A are excluded. Main PR Actions run `49826638375` has started; Lint/Fast, Browser smoke and API jobs were in progress when checked. No Staging/Production operation or hosted gameplay was performed. Merge remains gated on exact-head required PR checks and normal R7 review. D02D2A remains paused pending a lawful protected Bot fixture and same-store DO restart seam.
+
+### APC-000265
+
+- `message_id`: `APC-000265`
+- `timestamp_utc`: `2026-12-16T15:58:34Z`
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT_1`
+- `kind`: `TASK_AVAILABLE`
+- `task_id`: `FND-PORT-03A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/5144fd65db03a2361efcb0ede8eb3b2620193a72/docs/AI_PLAYER_FND_ROLLING_PORTS_02D_03.md#fnd-port-03a--w07-sharednegation-submission
+- `in_reply_to`: `APC-000262`, `APC-000263`, `APC-000264`
+- `source_sha`: `0b637a977ac6cdf5bab262153f4d37650d7788a4`
+- `run_url`: `none`
+- `payload`: PR #73 merged accepted D02D1 into Main at `1f4db8a03299546e437312d94fc14977de4b082f`; the exact task worktree includes both AI feature base `5144fd65db03a2361efcb0ede8eb3b2620193a72` and this Main SHA as ancestors. Release the complete atomic FND-PORT-03A leaf to Agent 1 in `/private/tmp/WTK-fnd-port-03a-20261216`, ref `codex/fnd-port-03a-20261216`, exact baseline `0b637a977ac6cdf5bab262153f4d37650d7788a4`. Writable implementation/test scope is exactly `app/api/private-response-window-store.ts`, `app/api/rooms/route.ts`, `app/api/rooms/canonical/operations/window-submission.ts`, `app/api/rooms/canonical/registry.ts`, `tests/api/shared-response-window.test.mjs`, `tests/api/privacy-response.test.mjs`, and `tests/api/concurrency.test.mjs`, plus Agent-owned Handover closeout at delivery. Do not split this leaf or touch other paths. Follow the linked contract, current Main/AI workflow, and authorized `wtk-agent-tdd`; preserve all F1.10 CAS/receipt/privacy/one-replan constraints and existing explicit early-settle caller intent. D02D2A source checkpoint `3b73b99cf16e17a8848fae3276d3c11f6fbf2ee2` and Agent 1's test-only checkpoint `6493adeae6bf38f6d82a97f4c79d193f2e8a8a6a` remain parked, unaccepted and excluded; do not resume or merge them while 03A owns shared route/registry paths. Before any edit or test, send matching direct and durable ACK for this exact task/ref/SHA; wait for Manager `ACK_VERIFIED`. Stop on any contract conflict or lawful proof gap. No hosted gameplay or room operation.
