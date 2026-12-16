@@ -1,6 +1,6 @@
 # WTK AI Player Architect — current session handover
 
-2026-12-16 17:12 UTC · migration recovery checkpoint, not a release, acceptance, or new technical decision. [Prior complete handover](https://github.com/dmoneyUK/three-kingdoms/blob/5144fd65db03a2361efcb0ede8eb3b2620193a72/docs/AI_PLAYER_ARCHITECT_SESSION_HANDOVER.md) retained immutably. This snapshot replaces stale December 14 progress/authority wording; refresh actual refs before work.
+2026-12-16 · current Architect design and coordination handover. [Prior complete handover](https://github.com/dmoneyUK/three-kingdoms/blob/5144fd65db03a2361efcb0ede8eb3b2620193a72/docs/AI_PLAYER_ARCHITECT_SESSION_HANDOVER.md) retained immutably. Refresh actual refs before the next unit.
 
 ## 1. Role and startup recovery
 
@@ -10,14 +10,14 @@ AI Player Architect owns AI technical design, canonical writer/continuation cont
 - AI channel branch docs/ai-player-channel-pilot-20261210: docs/AI_PLAYER_AUTOMATION_CHANNEL.md (APC). UX branch ux3: docs/UX3_DESIGN.md D22.90–94, latest execution frontier, UX3_ARCHITECT_BOOTSTRAP.md, UX3_MANAGER_GUIDE.md, UX3_AGENT_WORKFLOW.md, root UX3_HANDOVER.md. UX owns reader/selector/projector, do not edit its records.
 - Discover Main .agents/skills/wtk-architect-design-review/SKILL.md v0.1.0 at startup; Owner standing source-driven review method remains. Main AGENTS and skill currently require explicit Owner request naming formal Skill in current task, one unfinished/affected leaf; manual application if no loader, no false invocation. No automatic repeated review or additional gate.
 
-## 2. Latest observed baseline (refresh on recovery)
+## 2. Source and evidence baselines
 
-- Main `08ad4a525992b5dedecc4de9c01736116dc5d687` (docs-only Issue9 archive); material PR73 merge `1f4db8a03299546e437312d94fc14977de4b082f`. AI `5144fd65db03a2361efcb0ede8eb3b2620193a72` before this handover commit, UX `b13797089cfdf8d23bc7d3e49067e312abec5a65`, APC `ae83a8630b635325843b09afefe831a4de8891eb` through APC268.
+- Main `08ad4a525992b5dedecc4de9c01736116dc5d687` (docs-only Issue9 archive); material PR73 merge `1f4db8a03299546e437312d94fc14977de4b082f`. AI startup `1ee8b6ecb861319d17fba70b3180b8291f07f600`, UX `290e05171ad911e4a5145f6e7367fd29a9eb7286` (docs pointer; D22.94 v1 unchanged), APC `ae83a8630b635325843b09afefe831a4de8891eb` through APC268.
 - [GPP current coordinated unit #7778872393](https://github.com/dmoneyUK/three-kingdoms/issues/9#issuecomment-7778872393) and [AI Architect instruction #7779134062](https://github.com/dmoneyUK/three-kingdoms/issues/9#issuecomment-7779134062) supersede dated Manager R70 frontier/counts. GPP reports 11/53 AI complete Main (BASE A/B/C, READ-A, PORT01 A/B/C, PORT02 A/B/C/D1), 3/19 UX (WP4-B/C/E), 14/72 combined; task count, not effort. PR73 Main run 49836759645 all four jobs PASS, no migration, Production smoke PASS per GPP; no independent traffic readback or activation claim. CONT-01A normal Draw classifier slice merged PR70, full leaf remains open, no scheduler/transport activation.
 - [Manager R70](https://github.com/dmoneyUK/three-kingdoms/blob/5144fd65db03a2361efcb0ede8eb3b2620193a72/docs/AI_PLAYER_ROADMAP.md) is older than APC265–268. Local §18 Guard proof accepted only, formal migration not released. A05 local proof accepted Manager/GPP APC215 and UX equivalence #7762682513; no reimplementation/retest absent concrete mismatch. WP2-A D local-only 36867b6f (not remotely inspectable in UX report), C remains open for actual A04 and all A01–06. WP4-B/C/E D/C Main, I/A/device separate. No reopen of accepted work.
 - 02D2A parked/unaccepted source 3b73b99cf16e17a8848fae3276d3c11f6fbf2ee2 and tests 6493adeae6bf38f6d82a97f4c79d193f2e8a8a6a; no edits/merge or proof claimed. 03A released/ACK_VERIFIED APC265–267; **latest APC268 BLOCKED/NOT_DELIVERED**, supersedes ACTIVE wording in GPP instructions. See below.
 
-## 3. Next Architect deliverables — finish incrementally, no global wait
+## 3. Published designs and open evidence
 
 ### P0 READ-01B / WP2-B — AI design published for mutual verification
 
@@ -25,10 +25,11 @@ AI Player Architect owns AI technical design, canonical writer/continuation cont
 
 ### P0 A04 / PORT-03A — coverage design and limited material request
 
-[P 03A](AI_PLAYER_FND_ROLLING_PORTS_02D_03.md#fnd-port-03a--w07-sharednegation-submission-dc) and [R A04](AI_PLAYER_FND_ROLLING_PORTS_04_05_READ_CONT_ROLLOUT.md#a04-lawful-jijiang-and-drawtwo-proof-path-2026-12-16) contain the exact split. Main 08ad4a52 source inspection corroborates the APC268 failure mechanism. The W07 receipt can commit and seal before DO rejects the active H/N shape. Accepted W05 DrawTwo opens the N window; real Jijiang is still a legacy guarded UPDATE. Manager can reserve direct same-task W07 proof support and retain the parked candidate. Complete coverage needs actual durable executable next wake, not a recovery-only alarm. Proposed narrow authority is the two exact no-Work Human/Test branches of existing producer/claim/settlement and CONT stages, developed and proven on a controlled local stack before full-leaf Main prerequisites. Full 03A C, A04 and production integration remain unproven. GPP owns shared stage reconciliation and Owner owns additional material authority. Only affected gates wait. A05 equivalence stays closed.
+[P 03A](AI_PLAYER_FND_ROLLING_PORTS_02D_03.md#fnd-port-03a--w07-sharednegation-submission-dc) and [R A04](AI_PLAYER_FND_ROLLING_PORTS_04_05_READ_CONT_ROLLOUT.md#a04-lawful-jijiang-and-drawtwo-proof-path-2026-12-16) contain the exact split. Main 08ad4a52 source inspection corroborates the APC268 failure mechanism. The W07 receipt can commit and seal before DO rejects the active H/N shape. Accepted W05 DrawTwo opens the N window; real Jijiang is still a legacy guarded UPDATE. Manager can reserve direct same-task W07 proof support and retain the parked candidate. Complete coverage needs actual durable executable next wake, not a recovery-only alarm. Proposed narrow authority is the two exact no-Work Human/Test branches of existing producer/claim/settlement and CONT stages, developed and proven on a controlled local stack before full-leaf Main prerequisites. Full 03A C, A04 and production integration remain unproven. GPP owns shared stage reconciliation and Owner owns additional material authority. Only affected gates wait. A05 equivalence stays closed. Design b60db590 sent via [#7779538030](https://github.com/dmoneyUK/three-kingdoms/issues/9#issuecomment-7779538030).
 
-### P1 D02D2A genuine proof gap
-APC257/265 and GPP #7779134062: identify actual protected Second Wind hand-loss caller of suspendPaidCheckpoint, W06 restore/terminal receipt and exact DO coverage plus same-store restart. If absent identify smallest existing leaf/stage or genuine finite scope delta. Specify suspend/apply/decline, stale CAS, lost receipt, restart, privacy. Preserve BASE/02C private ABI dependency (not blanket 02D1 prerequisite); actual proof and shared-file reservation distinct. Parked local source/test refs remain unaccepted. No raw fixture, broad ACK or source edits. Manager decides resumption when lawful proof/reservation exists.
+### P1 D02D2A — lawful restore and restart path designed
+
+[X §0.1](AI_PLAYER_FND_ROLLING_COMPLEX_PATHS.md#01-second-wind-producer-w06-coverage-and-same-store-proof-2026-12-16) selects last-card Equipment → legal Second Wind → W06 exact restore → immediate phase_resume → actual play wait. Main prevents payment today. Local parked sources validate a Human/Test binder and lack both the actual opener and W06 DO witness. Preserve them unchanged. The published minimum finite delta covers only actual ordinary Test path and same-store worker proof. Real Bot W06 has separate actual Work/lease/fence/authority dependencies. 03A reservations remain Manager-owned. No live scope or runtime acceptance inferred.
 
 ## 4. Binding current execution and authority (replaces old handover restriction)
 
