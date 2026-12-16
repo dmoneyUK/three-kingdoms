@@ -49,6 +49,8 @@ export type ResponseDraftInput = {
   genericResponse: boolean;
   expired: boolean;
   deadline: number;
+  readDeadlineTime?: () => number | null;
+  isCurrentRoomDecision?: () => boolean;
   viewerPresent: boolean;
   handCardIds: readonly string[];
   sharedDraft: SharedResponseDraft;
@@ -69,6 +71,7 @@ function reduceResponseProviderDraft(
 }
 
 export function useResponseDraft(input: ResponseDraftInput) {
+  const { deadline, expired, isCurrentRoomDecision, readDeadlineTime, sharedDraft } = input;
   const {
     setSelected: setSharedSelected,
     setSerpentSelected: setSharedSerpentSelected,
@@ -111,7 +114,10 @@ export function useResponseDraft(input: ResponseDraftInput) {
   const isCurrentScope = useCallback(() => stateMatchesScope
     && committedScopeRef.current.key === scopeKey
     && committedScopeRef.current.generation === state.generation
-    && input.sharedDraft.isCurrentScope(), [input.sharedDraft, scopeKey, state.generation, stateMatchesScope]);
+    && sharedDraft.isCurrentScope()
+    && (isCurrentRoomDecision?.() ?? true), [
+    isCurrentRoomDecision, sharedDraft, scopeKey, state.generation, stateMatchesScope,
+  ]);
   const responseProviderId = stateMatchesScope ? state.providerId : "";
   const clearProvider = useCallback(() => {
     if (!stateMatchesScope || state.scopeKey !== scopeKey
@@ -137,6 +143,13 @@ export function useResponseDraft(input: ResponseDraftInput) {
   );
   const responseSelectionComplete = responseSelectionIsComplete(selectedResponseProvider, responseProviderId, responseSelectedCardIds);
 
+  const responseWindowExpired = useCallback(() => {
+    if (expired) return true;
+    if (deadline <= 0) return false;
+    const now = readDeadlineTime ? readDeadlineTime() : Date.now();
+    return now !== null && now >= deadline;
+  }, [deadline, expired, readDeadlineTime]);
+
   const explicitProviderIsCurrent = useCallback((providerId: string) => Boolean(providerId
     && input.semanticOptions.some((option) => option.providerId === providerId && option.activation === "explicit")
     && input.currentAction?.actorId === input.scope.viewerId
@@ -144,18 +157,16 @@ export function useResponseDraft(input: ResponseDraftInput) {
     && input.currentAction.legalActions.includes("respond")
     && (input.responseDecisionReady || input.currentAction.kind === "dying")
     && !input.busy
-    && !input.expired
-    && !(input.deadline > 0 && Date.now() >= input.deadline)
+    && !responseWindowExpired()
     && isCurrentScope()), [
     input.busy,
     input.currentAction,
-    input.deadline,
-    input.expired,
     input.genericResponse,
     input.responseDecisionReady,
     input.scope.viewerId,
     input.semanticOptions,
     isCurrentScope,
+    responseWindowExpired,
   ]);
 
   const selectExplicitProvider = useCallback((providerId: string) => {
@@ -176,8 +187,7 @@ export function useResponseDraft(input: ResponseDraftInput) {
     clearCrossControllerDrafts?: () => void,
   ) => {
     if (!providerId || !availableProviderIds.includes(providerId) || !isCurrentScope()
-      || input.busy || !input.responseDecisionReady || input.expired
-      || input.deadline > 0 && Date.now() >= input.deadline) return false;
+      || input.busy || !input.responseDecisionReady || responseWindowExpired()) return false;
     const action = input.currentAction;
     const isResponseProvider = input.genericResponse
       && action?.actorId === input.scope.viewerId
@@ -196,20 +206,18 @@ export function useResponseDraft(input: ResponseDraftInput) {
   }, [
     input.busy,
     input.currentAction,
-    input.deadline,
-    input.expired,
     input.genericResponse,
     input.responseDecisionReady,
     input.scope.viewerId,
     input.semanticOptions,
     input.triggerOptions,
     isCurrentScope,
+    responseWindowExpired,
     resetSharedResponseDraft,
     responseProviderId,
     setProviderId,
   ]);
 
-  const responseWindowExpired = useCallback(() => input.expired || input.deadline > 0 && Date.now() >= input.deadline, [input.deadline, input.expired]);
   const responseSubmitContext = useMemo(() => ({
     currentAction: input.currentAction,
     viewerPresent: input.viewerPresent,

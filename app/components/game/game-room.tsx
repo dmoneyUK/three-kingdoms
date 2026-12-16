@@ -106,7 +106,7 @@ import { conciseActionLabel, entourageAttackBlockMessage, HERO_PASSIVE_SKILL_NAM
 import { publicDiscardAnnouncement, routePublicDiscardTransition, type PublicDiscardTimelineEvent, type PublicDiscardTransitionRoute } from "../../public-discard-transition";
 import { resolveCanonicalPublicDiscardPresentation } from "../../public-discard-presentation-owner";
 import { normalizePublicDiscardSettlements, publicDiscardSettlementCopyForFacts } from "../../public-discard-settlement";
-import { RoomSessionStore, useRoomSessionHistory, useRoomSessionSelector } from "../../room-session/room-session-store";
+import { RoomSessionStore, useRoomActionClock, useRoomSessionHistory, useRoomSessionSelector } from "../../room-session/room-session-store";
 import { EMPTY_HISTORY, reducePublicGameHistory } from "../../room-session/public-game-history";
 import { endTurnConfirmationScopeFor, useEndTurnConfirmation } from "../../interaction/end-turn-confirmation";
 import { useActiveSkillDraftController } from "../../interaction/active-skill-draft";
@@ -416,15 +416,20 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
   const endTurnConfirmation = useEndTurnConfirmation(endTurnConfirmationScope);
   const endTurnConfirmationIdentity = endTurnConfirmation.identity;
   const endTurnConfirmationSubmitting = endTurnConfirmation.submitting;
+  const { clock: actionClock, generation: clockGeneration, sample: clockSample } = useRoomActionClock(roomSessionStore, {
+    roomCode: room.code, viewerId: room.meId, epoch: sessionEpoch, instance: sessionInstance,
+  }, onRefreshRoom);
+  const readDeadlineTime = useCallback(() => actionClock?.read()?.lower ?? null, [actionClock]);
   const [expiredSharedWindowIdentity, setExpiredSharedWindowIdentity] = useState("");
   const publicSharedResponseWindow = room.presentationV2?.sharedResponseWindow ?? room.presentationSnapshot?.sharedResponseWindow;
   const sharedWindowIdentity = publicSharedResponseWindow ? `${publicSharedResponseWindow.windowId}|${publicSharedResponseWindow.deadline}` : "";
+  const publicSharedWindowId = publicSharedResponseWindow?.windowId;
   const publicSharedWindowDeadline = publicSharedResponseWindow?.deadline ?? 0;
   const publicSharedWindowStage = publicSharedResponseWindow?.stage ?? null;
   const activeSharedResponseWindow = Boolean(room.currentAction?.sharedWindow || publicSharedResponseWindow);
   const sharedWindowExpired = Boolean(publicSharedResponseWindow && (
     publicSharedResponseWindow.stage === "SETTLING"
-    || Date.now() >= publicSharedResponseWindow.deadline
+    || (!actionClock && Date.now() >= publicSharedResponseWindow.deadline)
     || expiredSharedWindowIdentity === sharedWindowIdentity
   ));
   const endTurnConfirmationTraceSignatureRef = endTurnConfirmation.traceSignatureRef;
@@ -432,12 +437,25 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
   const endTurnConfirmationCancelRef = endTurnConfirmation.cancelButtonRef;
   const closeEndTurnConfirmation = endTurnConfirmation.close;
   useEffect(() => {
-    if (!sharedWindowIdentity || !publicSharedWindowDeadline || publicSharedWindowStage === "SETTLING"
-      || Date.now() >= publicSharedWindowDeadline) return;
-    const timer = setTimeout(() => setExpiredSharedWindowIdentity(sharedWindowIdentity),
-      Math.max(0, publicSharedWindowDeadline - Date.now()));
-    return () => clearTimeout(timer);
-  }, [sharedWindowIdentity, publicSharedWindowDeadline, publicSharedWindowStage]);
+    if (!sharedWindowIdentity || !publicSharedWindowDeadline || publicSharedWindowStage === "SETTLING") return;
+    let timer: ReturnType<typeof setTimeout>;
+    let active = true;
+    const check = () => {
+      if (!active) return;
+      if (actionClock) {
+        const current = actionClock.getRoom();
+        const window = current?.presentationV2?.sharedResponseWindow ?? current?.presentationSnapshot?.sharedResponseWindow;
+        if (!window || window.windowId !== publicSharedWindowId || window.deadline !== publicSharedWindowDeadline) return;
+      }
+      const now = actionClock ? readDeadlineTime() : Date.now();
+      if (now === null) return;
+      const remaining = publicSharedWindowDeadline - now;
+      if (remaining <= 0) setExpiredSharedWindowIdentity(sharedWindowIdentity);
+      else timer = setTimeout(check, actionClock ? Math.ceil(remaining) : remaining);
+    };
+    if (actionClock || Date.now() < publicSharedWindowDeadline) check();
+    return () => { active = false; clearTimeout(timer); };
+  }, [actionClock, clockSample, publicSharedWindowId, publicSharedWindowDeadline, publicSharedWindowStage, readDeadlineTime, sharedWindowIdentity]);
   const isPhoneViewport = useSyncExternalStore(subscribeToPhoneViewport, getPhoneViewportSnapshot, () => false);
   const playerBoardMeasurement = usePlayerBoardMeasurementState();
   const { playerBoardRef, mobileSeatRingMetrics } = playerBoardMeasurement;
@@ -1014,6 +1032,19 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
     !sharedWindowExpired && (canRespond && canUseAction(room.currentAction, "respond")
     || triggerResponse && canUseAction(room.currentAction, "trigger")),
   );
+  const actionRevision = room.actionRevision;
+  const draftAction = room.currentAction;
+  const isCurrentRoomDecision = useCallback(() => {
+    const current = actionClock?.getRoom();
+    const action = current?.currentAction;
+    const generation = actionClock?.read()?.generation;
+    return Boolean(current && actionRevision && current.actionRevision === actionRevision
+      && (generation === undefined || generation === clockGeneration)
+      && action?.actorId === draftAction?.actorId && action?.kind === draftAction?.kind
+      && action?.deadline === draftAction?.deadline
+      && action?.sharedWindow?.windowId === draftAction?.sharedWindow?.windowId
+      && action?.negationWindowId === draftAction?.negationWindowId);
+  }, [actionClock, actionRevision, clockGeneration, draftAction]);
   const responseDeadline = room.currentAction?.deadline ?? room.pendingNegation?.deadline ?? room.pendingGreenDragon?.deadline ?? room.pendingRockCleaving?.deadline ?? room.pendingDuel?.deadline ?? room.pendingAttack?.deadline ?? 0;
   const responseDraft = useResponseDraft({
     scope: {
@@ -1028,7 +1059,9 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
     responseDecisionReady,
     genericResponse,
     expired: sharedWindowExpired,
-    deadline: responseDeadline,
+    deadline: actionClock ? room.currentAction?.deadline ?? 0 : responseDeadline,
+    readDeadlineTime: actionClock ? readDeadlineTime : undefined,
+    isCurrentRoomDecision: actionClock ? isCurrentRoomDecision : undefined,
     viewerPresent: Boolean(me),
     handCardIds: ordinaryPlayDraftHandCardIds,
     sharedDraft: ordinaryPlayDraft,
@@ -2982,6 +3015,8 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
     automaticResponseTimeout,
     automaticRescueSkip,
     onActionRef,
+    actionClock,
+    clockGeneration,
     activeSharedResponseWindow,
     responseTimerActive,
     triggerResponse,
@@ -6318,6 +6353,8 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
   return <main className="game-shell" data-room-phase={room.phase} data-room-action-revision={room.actionRevision} data-current-action-actor-id={room.currentAction?.actorId ?? ""} data-presentation-kind={clientPresentation.stableKind} data-presentation-has-interaction={clientPresentation.hasInteraction ? "true" : "false"} data-presentation-local-control={clientPresentation.hasLocalControl ? "true" : "false"} data-presentation-transition={presentationTransition.kind}><header className="topbar"><Brand /><div className="room"><span className="live-dot" /> ROOM <b>{room.code}</b></div></header>
     <AutomaticNormalDrawController
       room={room}
+      actionClock={actionClock}
+      clockGeneration={clockGeneration}
       busy={busy}
       onAction={onAction}
       onRefreshRoom={onRefreshRoom}

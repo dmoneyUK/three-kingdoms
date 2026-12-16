@@ -1,6 +1,6 @@
-import { useCallback, useRef, useSyncExternalStore } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { RoomSessionRoom, RoomSessionView } from "./room-command-gateway";
-import type { RoomClockSnapshot } from "./room-clock";
+import { estimateRoomClock, type RoomClockSnapshot } from "./room-clock";
 import { EMPTY_HISTORY, type HistoryState } from "./public-game-history";
 
 type Listener = () => void;
@@ -27,6 +27,7 @@ export class RoomSessionStore<TRoom extends RoomSessionRoom> {
   private paired: PairedRoomSession<TRoom> = EMPTY_SESSION;
   private history: HistoryState = EMPTY_HISTORY;
   private clock: RoomClockSnapshot | null = null;
+  private clockRecoveryRequested = false;
   private readonly listeners = new Set<Listener>();
   private readonly pairedListeners = new Set<Listener>();
   private readonly clockListeners = new Set<Listener>();
@@ -66,7 +67,16 @@ export class RoomSessionStore<TRoom extends RoomSessionRoom> {
       || view.epoch !== sample.epoch || view.viewerId !== sample.viewerId)) return;
     if (this.clock === sample) return;
     this.clock = sample;
+    if (sample) this.clockRecoveryRequested = false;
     for (const listener of this.clockListeners) listener();
+  };
+
+  /** Use the current session's existing fresh read once per missing-clock period. */
+  recoverClock = (view: RoomSessionView, refresh: () => Promise<unknown>): void => {
+    if (this.paired.sessionView !== view || !this.paired.room || this.clockRecoveryRequested
+      || !roomClockVisible() || estimateRoomClock(this.clock, performance.now(), true)) return;
+    this.clockRecoveryRequested = true;
+    void refresh();
   };
 
   get hasHistoryReducer(): boolean {
@@ -80,6 +90,7 @@ export class RoomSessionStore<TRoom extends RoomSessionRoom> {
     const shouldNotify = this.paired.room !== null || this.history !== EMPTY_HISTORY;
     this.history = EMPTY_HISTORY;
     this.paired = Object.freeze({ room: null, sessionView: nextView });
+    this.clockRecoveryRequested = false;
     this.setClock(null);
     if (shouldNotify) this.emit();
     this.emitPaired();
@@ -116,6 +127,54 @@ export class RoomSessionStore<TRoom extends RoomSessionRoom> {
   private emitPaired(): void {
     for (const listener of this.pairedListeners) listener();
   }
+}
+
+function roomClockVisible(): boolean {
+  return typeof document === "undefined" || document.visibilityState !== "hidden";
+}
+
+export type RoomActionClock<TRoom> = Readonly<{
+  subscribe: (listener: () => void) => () => void;
+  getRoom: () => TRoom | null;
+  read: () => { lower: number; generation: number; serverEpochMs: number } | null;
+  recover: () => void;
+}>;
+
+/** Bind consumers to the rendered scope while reading live Room and clock at action time. */
+export function useRoomActionClock<TRoom extends RoomSessionRoom>(
+  store: RoomSessionStore<TRoom>,
+  scope: Pick<RoomSessionView, "roomCode" | "viewerId" | "epoch" | "instance">,
+  refresh: () => Promise<unknown>,
+) {
+  const { roomCode, viewerId, epoch, instance } = scope;
+  const refreshRef = useRef(refresh);
+  useLayoutEffect(() => { refreshRef.current = refresh; }, [refresh]);
+  const clock = useMemo<RoomActionClock<TRoom> | undefined>(() => {
+    if (instance === null) return undefined;
+    const getPair = () => {
+      const pair = store.getPairedSnapshot();
+      const view = pair.sessionView;
+      return view.active && view.roomCode === roomCode && view.viewerId === viewerId
+        && view.epoch === epoch && view.instance === instance ? pair : null;
+    };
+    return {
+      subscribe: store.subscribeClock,
+      getRoom: () => getPair()?.room ?? null,
+      read: () => {
+        if (!getPair()?.room) return null;
+        const sample = store.getClockSnapshot();
+        if (!sample) return null;
+        const estimate = estimateRoomClock(sample, performance.now(), roomClockVisible());
+        return estimate ? { lower: estimate.lower, generation: sample.generation, serverEpochMs: sample.serverEpochMs } : null;
+      },
+      recover: () => {
+        const pair = getPair();
+        if (pair) store.recoverClock(pair.sessionView, refreshRef.current);
+      },
+    };
+  }, [store, roomCode, viewerId, epoch, instance]);
+  const sample = useSyncExternalStore(store.subscribeClock, store.getClockSnapshot, () => null);
+  return { clock, sample: instance === null ? null : sample, generation: instance !== null ? sample?.generation ?? null : undefined };
 }
 
 /** Subscribe to the immutable public history published with the accepted Room. */
