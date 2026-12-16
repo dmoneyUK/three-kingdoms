@@ -1044,6 +1044,18 @@ function canonicalW07SubmissionOperation(snapshot: CanonicalSnapshot): Canonical
   } catch { return null; }
 }
 
+function canonicalW07WindowDeadline(snapshot: CanonicalSnapshot): { windowId: string; deadlineAt: number } | null {
+  try {
+    const pending: unknown = JSON.parse(snapshot.room.pending_json ?? "");
+    if (!pending || typeof pending !== "object" || Array.isArray(pending)) return null;
+    const value = pending as Record<string, unknown>;
+    if (!["shared_response_window", "negation_window"].includes(String(value.kind))
+      || typeof value.windowId !== "string" || !value.windowId || value.windowId.length > 128
+      || !Number.isSafeInteger(value.deadline) || (value.deadline as number) < 0) return null;
+    return { windowId: value.windowId, deadlineAt: value.deadline as number };
+  } catch { return null; }
+}
+
 /**
  * One SQLite Durable Object per immutable room UUID. It is the only scheduler:
  * Queue carries a single fenced execution ticket and never decides a successor.
@@ -1901,11 +1913,25 @@ export class BotProgressAlarm {
       return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
     }
 
+    const w07Deadline = coverageKind === "w07_response_window" ? canonicalW07WindowDeadline(snapshot) : null;
+    if (coverageKind === "w07_response_window" && !w07Deadline) {
+      return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+    }
+    const coverageDescriptor: CanonicalPermitDescriptor = {
+      kind: coverageKind,
+      schedulingRevision: control.scheduling_revision,
+      projectionRevision: control.projection_revision,
+      ...(w07Deadline ?? {}),
+    };
+
     const needsCoverageWrite = captured.record.coveredThrough !== coverThrough
       || captured.record.coveredS !== control.scheduling_revision
       || captured.record.descriptor.kind !== coverageKind
       || captured.record.descriptor.schedulingRevision !== control.scheduling_revision
-      || captured.record.descriptor.projectionRevision !== control.projection_revision;
+      || captured.record.descriptor.projectionRevision !== control.projection_revision
+      || coverageKind === "w07_response_window"
+        && (captured.record.descriptor.windowId !== w07Deadline?.windowId
+          || captured.record.descriptor.deadlineAt !== w07Deadline?.deadlineAt);
     let coverageGeneration = captured.generation;
     let coveredRecord = captured.record;
     if (needsCoverageWrite || !captured.record.ackPending && coverThrough > captured.record.confirmedAckThrough) {
@@ -1917,8 +1943,7 @@ export class BotProgressAlarm {
           ? { through, coveredS: control.scheduling_revision } : null;
         const next: StoredCanonicalPermitState = { ...current, generation: current.generation + 1,
           coveredThrough: through, coveredS: control.scheduling_revision,
-          descriptor: { kind: coverageKind, schedulingRevision: control.scheduling_revision,
-            projectionRevision: control.projection_revision },
+          descriptor: coverageDescriptor,
           ackPending, recoveryDue: ackPending ? this.now() + CANONICAL_PERMIT_RECOVERY_MS[0] : null };
         await this.persistCanonicalPermit(next, await this.load(identity));
         return next;
@@ -2005,6 +2030,46 @@ export class BotProgressAlarm {
     });
   }
 
+  private async consumeCanonicalW07Deadline(identity: BotRoomIdentity, attempt: StoredCanonicalPermitState): Promise<
+    "consumed" | "stale" | "superseded" | "unavailable"
+  > {
+    const descriptor = attempt.descriptor;
+    if (descriptor.kind !== "w07_response_window" || typeof descriptor.windowId !== "string"
+      || typeof descriptor.deadlineAt !== "number" || descriptor.deadlineAt > this.now()) return "stale";
+
+    let snapshotResult: Awaited<ReturnType<typeof this.canonicalPermitSnapshot>>;
+    try { snapshotResult = await this.canonicalPermitSnapshot(identity); }
+    catch { return "unavailable"; }
+    if (snapshotResult.kind !== "snapshot" || snapshotResult.snapshot.protocol.kind !== "protected") return "unavailable";
+    const snapshot = snapshotResult.snapshot;
+    const control = snapshot.protocol.control;
+    const observedWindow = canonicalW07WindowDeadline(snapshot);
+    const sameAcknowledgedWindow = observedWindow?.windowId === descriptor.windowId
+      && observedWindow.deadlineAt === descriptor.deadlineAt
+      && control.lifecycle === "active" && control.protocol === 1 && control.scheduler_initialized === 1
+      && control.scheduling_revision === descriptor.schedulingRevision
+      && control.projection_revision === descriptor.projectionRevision
+      && control.reserved_high === attempt.allocatedHigh && control.sealed_through === attempt.coveredThrough
+      && control.acked_through === attempt.confirmedAckThrough
+      && attempt.coveredThrough === attempt.confirmedAckThrough && attempt.entries.length === 0
+      && attempt.ackPending === null && attempt.coveredS === descriptor.schedulingRevision
+      && hasCanonicalW07ResponseWindowSnapshot(snapshot, descriptor.deadlineAt - 1);
+    if (!sameAcknowledgedWindow) return "stale";
+
+    return await this.serialized(async () => {
+      const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+      if (!current || current.blocked || current.generation !== attempt.generation) return "superseded" as const;
+      if (current.descriptor.kind !== "w07_response_window" || current.descriptor.windowId !== descriptor.windowId
+        || current.descriptor.deadlineAt !== descriptor.deadlineAt || current.confirmedAckThrough !== attempt.confirmedAckThrough
+        || current.coveredThrough !== attempt.coveredThrough || current.allocatedHigh !== attempt.allocatedHigh
+        || current.entries.length !== 0 || current.ackPending !== null) return "superseded" as const;
+      const next: StoredCanonicalPermitState = { ...current, generation: current.generation + 1,
+        descriptor: { ...current.descriptor, deadlineAt: null }, recoveryDue: null, failures: 0 };
+      await this.persistCanonicalPermit(next, await this.load(identity));
+      return "consumed" as const;
+    });
+  }
+
   async alarm(): Promise<void> {
     const raw = await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY);
     if (raw === undefined) return this.runBotAlarm();
@@ -2019,16 +2084,22 @@ export class BotProgressAlarm {
     if (!record || record.blocked || record.initState === "blocked") return;
     const now = this.now();
     const f1AlarmAt = canonicalPermitNextAlarmAt(record, now);
-    if (f1AlarmAt !== null && f1AlarmAt <= now) {
+    const w07DeadlineDue = record.descriptor.kind === "w07_response_window"
+      && typeof record.descriptor.deadlineAt === "number" && record.descriptor.deadlineAt <= now;
+    if (w07DeadlineDue || f1AlarmAt !== null && f1AlarmAt <= now) {
       // Re-arm a durable watchdog before any D1 work. An exception, lost
       // response or Worker shutdown after this point therefore remains
       // recoverable without retaining the serializer over I/O.
       const attempt = await this.beginCanonicalPermitAlarmAttempt(identity, record.generation);
       if (!attempt) return;
-      const result = attempt.initState === "awaiting_latch"
-        ? await this.initializeCanonicalPermit(identity)
-        : attempt.ackPending ? await this.coverAndAckCanonicalPermit(identity)
-          : await this.reconcileCanonicalPermit(identity);
+      const deadlineDisposition = w07DeadlineDue ? await this.consumeCanonicalW07Deadline(identity, attempt) : "stale";
+      if (deadlineDisposition === "superseded") return;
+      const result = deadlineDisposition === "consumed" ? { status: 200 }
+        : deadlineDisposition === "unavailable" ? { status: 503 }
+          : attempt.initState === "awaiting_latch"
+            ? await this.initializeCanonicalPermit(identity)
+            : attempt.ackPending ? await this.coverAndAckCanonicalPermit(identity)
+              : await this.reconcileCanonicalPermit(identity);
       if (result.status >= 400) await this.scheduleCanonicalPermitRecovery(identity, attempt.generation);
       else await this.finishCanonicalPermitAlarmAttempt(identity, attempt.generation);
       const afterReconcile = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);

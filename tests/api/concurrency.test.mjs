@@ -40,6 +40,24 @@ async function canonicalTestCall(action, values = {}) {
   return { status: response.status, data: await response.json() };
 }
 
+async function localCanonicalPermitCall(action, room) {
+  const response = await fetch(`${baseUrl}/__test/canonical-permit`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action, roomId: room.roomUuid, roomCode: room.code }),
+  });
+  return { status: response.status, data: await response.json().catch(() => null) };
+}
+
+async function restartLocalWorker() {
+  const controlUrl = process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL;
+  const controlToken = process.env.GAME_TEST_WORKER_RESTART_CONTROL_TOKEN;
+  assert.ok(controlUrl && controlToken, "the opt-in runner exposes an authenticated loopback restart control");
+  const response = await fetch(controlUrl, { method: "POST", headers: { authorization: `Bearer ${controlToken}` } });
+  const data = await response.json().catch(() => null);
+  assert.equal(response.status, 200, `the local Worker process restart completes; restartState=${data?.state ?? "unavailable"}`);
+  return data;
+}
+
 const PORT01C_ROOM_ID = "30000000-0000-4000-8000-000000000010";
 const PORT01C_HOST_ID = "30000000-0000-4000-8000-000000000001";
 const PORT01C_BOT_ID = "30000000-0000-4000-8000-000000000002";
@@ -1541,6 +1559,132 @@ registerProtectedRuntimeTest("FND-PORT-01A PROTECTED (03A W07): submits a legal 
   for (const hiddenCard of opponentHand) assert.equal(responseJson.includes(hiddenCard.id), false,
     "the protected Negation response does not reveal another player's hand");
 });
+
+if (process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL) {
+  registerProtectedRuntimeTest("FND-PORT-03A W07 ACK survives same-store Worker restart and deadline Alarm", {
+    timeout: 30_000,
+  }, async () => {
+    const runner = {
+      generation: Number(process.env.GAME_TEST_WORKER_RESTART_GENERATION),
+      identity: process.env.GAME_TEST_WORKER_RESTART_IDENTITY,
+    };
+    assert.ok(Number.isSafeInteger(runner.generation) && runner.generation > 0 && runner.identity,
+      "the test runner identifies the initial Worker process generation");
+
+    const fixture = await openProtectedCanonicalResponseWindow("negation");
+    const pendingBefore = query(`SELECT phase || ':' || pending_json FROM rooms WHERE id=${quote(fixture.roomUuid)}`);
+    const ownHandBefore = query(`SELECT hand_json FROM players WHERE id=${quote(fixture.first.actorId)}`);
+    const controlBeforeAck = JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+      'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through) FROM canonical_room_control
+      WHERE room_uuid=${quote(fixture.roomUuid)}`));
+    const response = await protectedRoomActAs("respond", fixture, fixture.first.actorId, { windowId: fixture.windowId,
+      providerId: fixture.first.choice.providerId, cardIds: fixture.first.choice.cardIds,
+      cardId: fixture.first.choice.cardIds[0] });
+    assert.equal(response.status, 200, "the legal W07 response is committed and acknowledged before restart");
+
+    const controlAfterAck = JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+      'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through) FROM canonical_room_control
+      WHERE room_uuid=${quote(fixture.roomUuid)}`));
+    assert.equal(controlAfterAck.s, controlBeforeAck.s + 1, "the legal response advances scheduling revision exactly once");
+    assert.equal(controlAfterAck.p, controlBeforeAck.p + 1, "the legal response advances projection revision exactly once");
+    for (const field of ["reserved", "sealed", "acked"]) {
+      assert.equal(controlAfterAck[field], controlBeforeAck[field] + 1, `the legal response advances ${field} exactly once`);
+    }
+
+    const submissionBefore = query(`SELECT submission_json FROM negation_window_submissions
+      WHERE room_id=${quote(fixture.roomUuid)} AND window_id=${quote(fixture.windowId)}
+        AND player_id=${quote(fixture.first.actorId)}`);
+    assert.equal(submissionBefore, JSON.stringify(fixture.first.choice),
+      "the exact private response remains in its authorized D1 submission row");
+    const pending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(fixture.roomUuid)}`));
+    assert.equal(pending.kind, "negation_window", "the ACK leaves the original response window open");
+    assert.equal(pending.windowId, fixture.windowId);
+    const windowDeadline = pending.deadline;
+    assert.equal(Number.isSafeInteger(windowDeadline), true, "the live window stores an exact integer deadline");
+    assert.equal(pending.settlement ?? null, null, "the submission does not settle the response window");
+    assert.ok(windowDeadline - Date.now() > 2_000, "the real window deadline leaves time to restart the local Worker");
+
+    const eligibleNext = fixture.participants.find((id) => id !== fixture.first.actorId
+      && JSON.parse(query(`SELECT hand_json FROM players WHERE room_id=${quote(fixture.roomUuid)} AND id=${quote(id)}`) ?? "null")
+        ?.some((card) => card.kind === "Negation"));
+    assert.ok(eligibleNext, "a distinct unsubmitted participant has the next executable Negation obligation");
+    const nextView = await state(fixture.code, fixture.token, false, eligibleNext);
+    assert.equal(nextView.status, 200);
+    assert.equal(nextView.data.currentAction?.kind, "response");
+    assert.equal(nextView.data.currentAction?.negationWindowId, fixture.windowId);
+    assert.equal(nextView.data.currentAction?.legalActions.includes("respond"), true,
+      "the next eligible participant has a legal response before the deadline");
+
+    const permitBeforeRestart = await localCanonicalPermitCall("init", fixture);
+    assert.equal(permitBeforeRestart.status, 200, "the canonical permit owner is readable before Worker restart");
+    assert.deepEqual(Object.keys(permitBeforeRestart.data).sort(), ["state", "generation", "allocatedHigh", "coveredThrough",
+      "confirmedAckThrough", "coveredS", "entryCount", "alarmAt"].sort(),
+    "the durable DO summary contains no private response choice payload");
+    assert.equal(permitBeforeRestart.data.state, "ready");
+    assert.equal(permitBeforeRestart.data.alarmAt, windowDeadline,
+      "the exact W07 deadline Alarm is armed immediately after ACK");
+
+    const restarted = await restartLocalWorker();
+    assert.equal(restarted.previousGeneration, runner.generation);
+    assert.equal(restarted.generation, runner.generation + 1, "the runner starts a new Worker process generation");
+    assert.equal(restarted.previousIdentity, runner.identity);
+    assert.notEqual(restarted.identity, runner.identity, "the new Wrangler process has a distinct identity");
+    assert.notEqual(restarted.pid, restarted.previousPid, "the restart uses a distinct Wrangler process ID");
+    assert.equal(restarted.persistPathStable, true, "Wrangler reused the exact original --persist-to directory");
+
+    const pendingAfterRestart = query(`SELECT phase || ':' || pending_json FROM rooms WHERE id=${quote(fixture.roomUuid)}`);
+    const submissionAfterRestart = query(`SELECT submission_json FROM negation_window_submissions
+      WHERE room_id=${quote(fixture.roomUuid)} AND window_id=${quote(fixture.windowId)}
+        AND player_id=${quote(fixture.first.actorId)}`);
+    const ownHandAfterRestart = query(`SELECT hand_json FROM players WHERE id=${quote(fixture.first.actorId)}`);
+    const controlAfterRestart = JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+      'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through) FROM canonical_room_control
+      WHERE room_uuid=${quote(fixture.roomUuid)}`));
+    assert.equal(pendingAfterRestart, pendingBefore, "the same D1 response window survives process restart exactly");
+    assert.equal(submissionAfterRestart, submissionBefore, "the acknowledged W07 receipt survives same-store restart");
+    assert.equal(ownHandAfterRestart, ownHandBefore, "the private response card remains unconsumed");
+    assert.deepEqual(controlAfterRestart, controlAfterAck, "restart does not change canonical S/P or ACK watermarks");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(fixture.roomUuid)}`)), 0,
+      "the acknowledged receipt is still reclaimed exactly once after restart");
+    const permitAfterRestart = await localCanonicalPermitCall("init", fixture);
+    assert.equal(permitAfterRestart.status, 200, "the same DO storage owner is recovered after Wrangler restart");
+    assert.equal(permitAfterRestart.data.generation, permitBeforeRestart.data.generation,
+      "DO generation is retained rather than reconstructed or reset");
+    for (const field of ["allocatedHigh", "coveredThrough", "confirmedAckThrough", "coveredS", "entryCount"]) {
+      assert.equal(permitAfterRestart.data[field], permitBeforeRestart.data[field],
+        `same-store restart preserves canonical ${field}`);
+    }
+    assert.equal(permitAfterRestart.data.alarmAt, windowDeadline,
+      "the exact W07 deadline Alarm survives same-store Worker restart");
+    const resumedNextView = await state(fixture.code, fixture.token, false, eligibleNext);
+    assert.equal(resumedNextView.status, 200);
+    assert.equal(resumedNextView.data.currentAction?.negationWindowId, fixture.windowId);
+    assert.equal(resumedNextView.data.currentAction?.legalActions.includes("respond"), true,
+      "the next executable response obligation is preserved after restart");
+
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, windowDeadline - Date.now() + 1_500)));
+    const permitAfterNaturalWake = await localCanonicalPermitCall("init", fixture);
+    assert.equal(permitAfterNaturalWake.status, 200, "the native deadline Alarm leaves the canonical owner ready");
+    assert.ok(permitAfterNaturalWake.data.generation > permitAfterRestart.data.generation,
+      "the DO Alarm callback ran naturally after the deadline without a client nudge");
+    assert.equal(permitAfterNaturalWake.data.alarmAt, null,
+      "the one-shot W07 deadline wake is consumed without an immediate retry loop");
+    for (const field of ["allocatedHigh", "coveredThrough", "confirmedAckThrough", "coveredS", "entryCount"]) {
+      assert.equal(permitAfterNaturalWake.data[field], permitAfterRestart.data[field],
+        `the natural deadline wake preserves canonical ${field}`);
+    }
+    assert.equal(query(`SELECT phase || ':' || pending_json FROM rooms WHERE id=${quote(fixture.roomUuid)}`), pendingBefore,
+      "the deadline wake preserves the window without settling or changing game state");
+    assert.equal(query(`SELECT submission_json FROM negation_window_submissions
+      WHERE room_id=${quote(fixture.roomUuid)} AND window_id=${quote(fixture.windowId)}
+        AND player_id=${quote(fixture.first.actorId)}`), submissionBefore,
+    "the deadline wake preserves the exact W07 submission");
+    assert.deepEqual(JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+      'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through) FROM canonical_room_control
+      WHERE room_uuid=${quote(fixture.roomUuid)}`)), controlAfterAck,
+    "the deadline wake does not settle or advance canonical S/P or ACK state");
+  });
+}
 
 async function rejectStaleW07SubmissionSnapshot(scenario, changeKind) {
   const fixture = await openCanonicalLegalResponseWindow(scenario.name);

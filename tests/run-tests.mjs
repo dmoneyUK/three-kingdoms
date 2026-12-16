@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
 import { spawnSync } from "node:child_process";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { readdirSync } from "node:fs";
+import { createServer } from "node:http";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { parseTestTimings } from "./test-timing.mjs";
@@ -45,6 +47,21 @@ const discoveredApiTestFiles = readdirSync(new URL("./api/", import.meta.url))
   .map((file) => `tests/api/${file}`);
 const requestedApiTestFiles = localEnv.GAME_TEST_FILES?.split(",").filter(Boolean);
 const apiTestFiles = requestedApiTestFiles?.length ? requestedApiTestFiles : discoveredApiTestFiles;
+const workerRestartOptIn = process.env.GAME_TEST_ENABLE_WORKER_RESTART_CONTROL;
+const workerRestartTestName = "FND-PORT-03A W07 ACK survives same-store Worker restart and deadline Alarm";
+const workerRestartControlEnabled = workerRestartOptIn === "1";
+const ciEnvironment = [process.env.CI, process.env.GITHUB_ACTIONS].some((value) =>
+  typeof value === "string" && value !== "" && !["false", "0"].includes(value.toLowerCase()));
+if (workerRestartOptIn !== undefined && workerRestartOptIn !== "1") {
+  localWorker.cleanup();
+  throw new Error("GAME_TEST_ENABLE_WORKER_RESTART_CONTROL must be omitted or exactly 1.");
+}
+if (workerRestartControlEnabled && (profile !== "bot-runtime" || ciEnvironment
+  || apiTestFiles.length !== 1 || apiTestFiles[0] !== "tests/api/concurrency.test.mjs"
+  || localEnv.GAME_TEST_NAME_PATTERN !== workerRestartTestName)) {
+  localWorker.cleanup();
+  throw new Error("The authenticated Worker restart control is restricted to the one named local bot-runtime test.");
+}
 
 console.log(`[api-test-config] profile=${profile} worker=${localWorker.config.name} d1=${d1DatabaseName} migration=${localWorker.migrationRelativePath} local=true`);
 console.log(`[api-test-files] count=${apiTestFiles.length}`);
@@ -61,18 +78,142 @@ if (migration.status !== 0) {
 const wranglerArgs = [wranglerCli, "dev", "-c", apiTestWranglerConfigPath, "--assets", "dist/client",
   "--port", String(port), "--inspector-port", String(inspectorPort), ...localWorker.localFlags,
   "--show-interactive-dev-session=false"];
-server = spawn(process.execPath, wranglerArgs, { cwd: new URL("../", import.meta.url), env: localEnv, stdio: ["ignore", "pipe", "pipe"] });
-server.stdout.on("data", (chunk) => { output += chunk; });
-server.stderr.on("data", (chunk) => { output += chunk; });
+let workerGeneration = 0;
+let workerIdentity = null;
+let restartCount = 0;
+let restartInFlight = false;
+let restartControlServer = null;
+let restartControlToken = null;
+let initialPersistPath = null;
 
-async function waitForServer() {
-  if (!server) return;
+function startTestWorker() {
+  const child = spawn(process.execPath, wranglerArgs, { cwd: new URL("../", import.meta.url), env: localEnv, stdio: ["ignore", "pipe", "pipe"] });
+  child.stdout.on("data", (chunk) => { output += chunk; });
+  child.stderr.on("data", (chunk) => { output += chunk; });
+  workerGeneration += 1;
+  workerIdentity = `${child.pid}:${workerGeneration}:${randomUUID()}`;
+  return child;
+}
+
+async function waitForWorkerClose(child, timeoutMs) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  await new Promise((resolve, reject) => {
+    const onClose = () => { clearTimeout(timer); resolve(); };
+    const timer = setTimeout(() => {
+      child.off("close", onClose);
+      reject(new Error("Timed out waiting for the local Wrangler process to close."));
+    }, timeoutMs);
+    child.once("close", onClose);
+  });
+}
+
+async function stopTestWorker(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  const gracefulClose = waitForWorkerClose(child, 15_000);
+  child.kill("SIGTERM");
+  try { await gracefulClose; }
+  catch {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const forcedClose = waitForWorkerClose(child, 5_000);
+    child.kill("SIGKILL");
+    await forcedClose;
+  }
+}
+
+server = startTestWorker();
+
+async function waitForServer(child = server) {
+  if (!child) return;
   for (let attempt = 0; attempt < 80; attempt++) {
-    if (server.exitCode !== null) throw new Error(`Test server stopped early.\n${output}`);
+    if (child.exitCode !== null || child.signalCode !== null) throw new Error(`Test server stopped early.\n${output}`);
     try { if ((await fetch(url)).ok) return; } catch { /* Server is still starting. */ }
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
   throw new Error(`Timed out waiting for the test server.\n${output}`);
+}
+
+function isLoopbackAddress(address) {
+  return address === "127.0.0.1" || address === "::1" || address === "::ffff:127.0.0.1";
+}
+
+function respondControl(response, status, value) {
+  response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+  response.end(JSON.stringify(value));
+}
+
+async function startWorkerRestartControl() {
+  restartControlToken = randomBytes(32).toString("hex");
+  const persistArgumentIndex = wranglerArgs.indexOf("--persist-to");
+  initialPersistPath = persistArgumentIndex >= 0 ? wranglerArgs[persistArgumentIndex + 1] ?? null : null;
+  restartControlServer = createServer((request, response) => {
+    void (async () => {
+      if (!isLoopbackAddress(request.socket.remoteAddress) || request.method !== "POST"
+        || request.url !== "/__codex_test/restart-worker") {
+        respondControl(response, 404, { state: "unavailable" });
+        request.resume();
+        return;
+      }
+      const authorization = request.headers.authorization ?? "";
+      const supplied = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
+      const suppliedBytes = Buffer.from(supplied);
+      const expectedBytes = Buffer.from(restartControlToken);
+      if (suppliedBytes.length !== expectedBytes.length || !timingSafeEqual(suppliedBytes, expectedBytes)) {
+        respondControl(response, 403, { state: "unauthorized" });
+        request.resume();
+        return;
+      }
+      if (request.headers["transfer-encoding"] || request.headers["content-length"]
+        && request.headers["content-length"] !== "0") {
+        respondControl(response, 400, { state: "invalid_request" });
+        request.resume();
+        return;
+      }
+      if (restartCount !== 0 || restartInFlight || !server) {
+        respondControl(response, 409, { state: "restart_unavailable" });
+        request.resume();
+        return;
+      }
+      restartInFlight = true;
+      request.resume();
+      const previous = { generation: workerGeneration, identity: workerIdentity, pid: server.pid };
+      try {
+        const old = server;
+        await stopTestWorker(old);
+        server = startTestWorker();
+        await waitForServer(server);
+        restartCount += 1;
+        const currentPersistArgumentIndex = wranglerArgs.indexOf("--persist-to");
+        const currentPersistPath = currentPersistArgumentIndex >= 0
+          ? wranglerArgs[currentPersistArgumentIndex + 1] ?? null : null;
+        respondControl(response, 200, { state: "restarted", previousGeneration: previous.generation,
+          previousIdentity: previous.identity, previousPid: previous.pid, generation: workerGeneration,
+          identity: workerIdentity, pid: server.pid,
+          persistPathStable: initialPersistPath !== null && currentPersistPath === initialPersistPath });
+      } catch {
+        respondControl(response, 503, { state: "worker_restart_failed" });
+      } finally {
+        restartInFlight = false;
+      }
+    })().catch(() => {
+      if (!response.headersSent) respondControl(response, 500, { state: "control_error" });
+      else response.destroy();
+    });
+  });
+  await new Promise((resolve, reject) => {
+    restartControlServer.once("error", reject);
+    restartControlServer.listen(0, "127.0.0.1", resolve);
+  });
+  const address = restartControlServer.address();
+  if (!address || typeof address === "string") throw new Error("The loopback restart control did not bind an ephemeral TCP port.");
+  return `http://127.0.0.1:${address.port}/__codex_test/restart-worker`;
+}
+
+async function closeWorkerRestartControl() {
+  if (!restartControlServer) return;
+  const control = restartControlServer;
+  restartControlServer = null;
+  await new Promise((resolve) => control.close(resolve));
+  restartControlToken = null;
 }
 
 try {
@@ -101,11 +242,19 @@ try {
     }
   }
   console.log("[api-test-worker] ready");
+  const workerRestartControlUrl = workerRestartControlEnabled ? await startWorkerRestartControl() : null;
   const startedAt = performance.now();
   const testArgs = ["--import", "tsx", "--test", "--test-concurrency=1"];
   if (localEnv.GAME_TEST_NAME_PATTERN) testArgs.push(`--test-name-pattern=${localEnv.GAME_TEST_NAME_PATTERN}`);
   testArgs.push(...apiTestFiles);
-  const tests = spawn(process.execPath, testArgs, { cwd: new URL("../", import.meta.url), env: { ...localEnv, GAME_TEST_URL: url, GAME_TEST_STATE_PATH: testStatePath }, stdio: ["ignore", "pipe", "pipe"] });
+  const testEnv = { ...localEnv, GAME_TEST_URL: url, GAME_TEST_STATE_PATH: testStatePath,
+    ...(workerRestartControlUrl ? {
+      GAME_TEST_WORKER_RESTART_CONTROL_URL: workerRestartControlUrl,
+      GAME_TEST_WORKER_RESTART_CONTROL_TOKEN: restartControlToken,
+      GAME_TEST_WORKER_RESTART_GENERATION: String(workerGeneration),
+      GAME_TEST_WORKER_RESTART_IDENTITY: workerIdentity,
+    } : {}) };
+  const tests = spawn(process.execPath, testArgs, { cwd: new URL("../", import.meta.url), env: testEnv, stdio: ["ignore", "pipe", "pipe"] });
   let testOutput = "";
   for (const stream of [tests.stdout, tests.stderr]) stream.on("data", (chunk) => { const text = chunk.toString(); testOutput += text; process.stdout.write(text); });
   process.exitCode = await new Promise((resolve) => tests.on("exit", resolve)) ?? 1;
@@ -168,7 +317,9 @@ try {
   if (process.exitCode !== 0) process.stderr.write(`\nTest server output:\n${output}\n`);
 } finally {
   if (server) { try { await fetch(`${url}/__test/cleanup-capabilities`); } catch { /* The server may already have exited. */ } }
-  server?.kill("SIGTERM");
+  await closeWorkerRestartControl();
+  if (workerRestartControlEnabled) await stopTestWorker(server);
+  else server?.kill("SIGTERM");
   localWorker.cleanup();
 }
 

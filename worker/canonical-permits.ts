@@ -32,6 +32,9 @@ export type CanonicalPermitDescriptor = {
     | "w07_response_window";
   schedulingRevision: number;
   projectionRevision: number;
+  /** Public W07 identity used only to arm and consume its bounded deadline wake. */
+  windowId?: string;
+  deadlineAt?: number | null;
 };
 
 export type CanonicalPermitGrant = {
@@ -66,6 +69,21 @@ function exactKeys(value: Record<string, unknown>, keys: readonly string[]) {
   return Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 }
 
+function validCanonicalPermitDescriptor(value: unknown): value is CanonicalPermitDescriptor {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const descriptor = value as Record<string, unknown>;
+  const baseKeys = ["kind", "schedulingRevision", "projectionRevision"];
+  const hasW07Deadline = exactKeys(descriptor, [...baseKeys, "windowId", "deadlineAt"]);
+  if (!exactKeys(descriptor, baseKeys) && !hasW07Deadline) return false;
+  if (!["no_obligation_lobby", "w03_hero_selection", "w03_initial_deal", "w04_turn_progress", "w05_play",
+    "w07_response_window"].includes(String(descriptor.kind))
+    || !safeCounter(descriptor.schedulingRevision) || !safeCounter(descriptor.projectionRevision)) return false;
+  if (!hasW07Deadline) return true; // Accept the prior v1 descriptor shape during rolling restarts.
+  return descriptor.kind === "w07_response_window"
+    && typeof descriptor.windowId === "string" && descriptor.windowId.length > 0 && descriptor.windowId.length <= 128
+    && (descriptor.deadlineAt === null || safeCounter(descriptor.deadlineAt));
+}
+
 export function canonicalPermitRecord(value: unknown, identity: BotRoomIdentity): StoredCanonicalPermitState | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
@@ -79,13 +97,7 @@ export function canonicalPermitRecord(value: unknown, identity: BotRoomIdentity)
     || !safeCounter(record.confirmedAckThrough) || !safeCounter(record.coveredS)
     || record.confirmedAckThrough > record.coveredThrough || record.coveredThrough > record.allocatedHigh
     || !Array.isArray(record.entries) || record.entries.length > 32
-    || !record.descriptor || typeof record.descriptor !== "object" || Array.isArray(record.descriptor)
-    || !exactKeys(record.descriptor as Record<string, unknown>, ["kind", "schedulingRevision", "projectionRevision"])
-    || !["no_obligation_lobby", "w03_hero_selection", "w03_initial_deal", "w04_turn_progress", "w05_play",
-      "w07_response_window"]
-      .includes(String((record.descriptor as Record<string, unknown>).kind))
-    || !safeCounter((record.descriptor as Record<string, unknown>).schedulingRevision)
-    || !safeCounter((record.descriptor as Record<string, unknown>).projectionRevision)
+    || !validCanonicalPermitDescriptor(record.descriptor)
     || record.ackPending !== null && (!record.ackPending || typeof record.ackPending !== "object" || Array.isArray(record.ackPending))
     || record.recoveryDue !== null && !safeCounter(record.recoveryDue)
     || !safeCounter(record.failures) || record.failures > CANONICAL_PERMIT_MAX_ATTEMPTS
@@ -125,6 +137,8 @@ export function canonicalPermitNextAlarmAt(record: StoredCanonicalPermitState, n
     .filter((entry) => entry.expiresAt > now || record.recoveryDue === null)
     .map((entry) => Math.max(now, entry.expiresAt));
   if (record.recoveryDue !== null) deadlines.push(record.recoveryDue);
+  const w07Deadline = record.descriptor.kind === "w07_response_window" ? record.descriptor.deadlineAt : null;
+  if (typeof w07Deadline === "number" && w07Deadline > now) deadlines.push(w07Deadline);
   return deadlines.length ? Math.min(...deadlines) : null;
 }
 
