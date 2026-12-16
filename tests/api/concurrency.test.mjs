@@ -58,6 +58,10 @@ async function restartLocalWorker() {
   return data;
 }
 
+function assertPrivateStateEqual(actual, expected, label) {
+  assert.equal(actual === expected, true, label);
+}
+
 const PORT01C_ROOM_ID = "30000000-0000-4000-8000-000000000010";
 const PORT01C_HOST_ID = "30000000-0000-4000-8000-000000000001";
 const PORT01C_BOT_ID = "30000000-0000-4000-8000-000000000002";
@@ -1594,14 +1598,14 @@ if (process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL) {
     const submissionBefore = query(`SELECT submission_json FROM negation_window_submissions
       WHERE room_id=${quote(fixture.roomUuid)} AND window_id=${quote(fixture.windowId)}
         AND player_id=${quote(fixture.first.actorId)}`);
-    assert.equal(submissionBefore, JSON.stringify(fixture.first.choice),
+    assertPrivateStateEqual(submissionBefore, JSON.stringify(fixture.first.choice),
       "the exact private response remains in its authorized D1 submission row");
     const pending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(fixture.roomUuid)}`));
-    assert.equal(pending.kind, "negation_window", "the ACK leaves the original response window open");
-    assert.equal(pending.windowId, fixture.windowId);
+    assert.equal(pending.kind === "negation_window", true, "the ACK leaves the original response window open");
+    assert.equal(pending.windowId === fixture.windowId, true, "the same response window remains active");
     const windowDeadline = pending.deadline;
     assert.equal(Number.isSafeInteger(windowDeadline), true, "the live window stores an exact integer deadline");
-    assert.equal(pending.settlement ?? null, null, "the submission does not settle the response window");
+    assert.equal((pending.settlement ?? null) === null, true, "the submission does not settle the response window");
     assert.ok(windowDeadline - Date.now() > 2_000, "the real window deadline leaves time to restart the local Worker");
 
     const eligibleNext = fixture.participants.find((id) => id !== fixture.first.actorId
@@ -1640,9 +1644,9 @@ if (process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL) {
     const controlAfterRestart = JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
       'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through) FROM canonical_room_control
       WHERE room_uuid=${quote(fixture.roomUuid)}`));
-    assert.equal(pendingAfterRestart, pendingBefore, "the same D1 response window survives process restart exactly");
-    assert.equal(submissionAfterRestart, submissionBefore, "the acknowledged W07 receipt survives same-store restart");
-    assert.equal(ownHandAfterRestart, ownHandBefore, "the private response card remains unconsumed");
+    assertPrivateStateEqual(pendingAfterRestart, pendingBefore, "the same D1 response window survives process restart exactly");
+    assertPrivateStateEqual(submissionAfterRestart, submissionBefore, "the acknowledged W07 receipt survives same-store restart");
+    assertPrivateStateEqual(ownHandAfterRestart, ownHandBefore, "the private response card remains unconsumed");
     assert.deepEqual(controlAfterRestart, controlAfterAck, "restart does not change canonical S/P or ACK watermarks");
     assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(fixture.roomUuid)}`)), 0,
       "the acknowledged receipt is still reclaimed exactly once after restart");
@@ -1673,9 +1677,9 @@ if (process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL) {
       assert.equal(permitAfterNaturalWake.data[field], permitAfterRestart.data[field],
         `the natural deadline wake preserves canonical ${field}`);
     }
-    assert.equal(query(`SELECT phase || ':' || pending_json FROM rooms WHERE id=${quote(fixture.roomUuid)}`), pendingBefore,
+    assertPrivateStateEqual(query(`SELECT phase || ':' || pending_json FROM rooms WHERE id=${quote(fixture.roomUuid)}`), pendingBefore,
       "the deadline wake preserves the window without settling or changing game state");
-    assert.equal(query(`SELECT submission_json FROM negation_window_submissions
+    assertPrivateStateEqual(query(`SELECT submission_json FROM negation_window_submissions
       WHERE room_id=${quote(fixture.roomUuid)} AND window_id=${quote(fixture.windowId)}
         AND player_id=${quote(fixture.first.actorId)}`), submissionBefore,
     "the deadline wake preserves the exact W07 submission");
