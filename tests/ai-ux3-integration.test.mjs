@@ -41,7 +41,8 @@ test("Bot Hero refresh stays under the single UX3 Gateway polling owner", () => 
     "the host Bot action keeps request identity and the UX3 session command owner");
   assert.match(homeSource, /onRemoveBot=\{\(botId\) => send\("remove_bot", \{ botId \}\)\}/,
     "the host Bot removal uses the UX3 session command owner");
-  assert.match(sessionSource, /const room = useSyncExternalStore\(roomSessionStore\.subscribe, roomSessionStore\.getSnapshot, roomSessionStore\.getServerSnapshot\)/);
+  assert.match(sessionSource, /const \{\s*room,\s*sessionView\s*\} = useSyncExternalStore\(\s*roomSessionStore\.subscribePaired,\s*roomSessionStore\.getPairedSnapshot,\s*roomSessionStore\.getPairedSnapshot,\s*\)/,
+    "Room and session scope are consumed atomically from the same Store snapshot");
   assert.match(sessionSource, /room\?\.status === "heroes" && room\.botDemoEnabled \? ROOM_ENTRY_TIMING\.heroSelectionPoll/,
     "the active poll policy includes Hero selection only for the Bot demo");
   assert.match(sessionSource, /heroSelectionPoll: 1000/,

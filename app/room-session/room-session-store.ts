@@ -1,26 +1,36 @@
-import { useCallback, useRef, useSyncExternalStore } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { RoomSessionRoom, RoomSessionView } from "./room-command-gateway";
+import { estimateRoomClock, type RoomClockSnapshot } from "./room-clock";
 import { EMPTY_HISTORY, type HistoryState } from "./public-game-history";
 
 type Listener = () => void;
 
-function sameView(left: RoomSessionView | null, right: RoomSessionView): boolean {
-  return Boolean(left
-    && left.roomCode === right.roomCode
+function sameView(left: RoomSessionView, right: RoomSessionView): boolean {
+  return left.roomCode === right.roomCode
     && left.viewerId === right.viewerId
     && left.epoch === right.epoch
-    && left.active === right.active);
+    && left.active === right.active
+    && left.instance === right.instance;
 }
+
+type PairedRoomSession<TRoom> = Readonly<{ room: TRoom | null; sessionView: RoomSessionView }>;
+
+const EMPTY_SESSION = Object.freeze({
+  room: null, sessionView: Object.freeze({ roomCode: "", viewerId: null, epoch: 0, active: false, instance: null }),
+});
 
 /**
  * Immutable publication boundary for the private Room projection owned by one
  * mounted Home. The Gateway is the only caller that should publish snapshots.
  */
 export class RoomSessionStore<TRoom extends RoomSessionRoom> {
-  private snapshot: TRoom | null = null;
+  private paired: PairedRoomSession<TRoom> = EMPTY_SESSION;
   private history: HistoryState = EMPTY_HISTORY;
-  private view: RoomSessionView | null = null;
+  private clock: RoomClockSnapshot | null = null;
+  private clockRecoveryRequested = false;
   private readonly listeners = new Set<Listener>();
+  private readonly pairedListeners = new Set<Listener>();
+  private readonly clockListeners = new Set<Listener>();
 
   constructor(private readonly historyReducer?: (previous: HistoryState, room: TRoom) => HistoryState) {}
 
@@ -29,13 +39,45 @@ export class RoomSessionStore<TRoom extends RoomSessionRoom> {
     return () => this.listeners.delete(listener);
   };
 
-  getSnapshot = (): TRoom | null => this.snapshot;
+  getSnapshot = (): TRoom | null => this.paired.room;
 
-  getServerSnapshot = (): TRoom | null => this.snapshot;
+  getServerSnapshot = (): TRoom | null => this.paired.room;
+
+  subscribePaired = (listener: Listener): (() => void) => {
+    this.pairedListeners.add(listener);
+    return () => this.pairedListeners.delete(listener);
+  };
+
+  getPairedSnapshot = (): PairedRoomSession<TRoom> => this.paired;
 
   getHistorySnapshot = (): HistoryState => this.history;
 
   getServerHistorySnapshot = (): HistoryState => this.history;
+
+  subscribeClock = (listener: Listener): (() => void) => {
+    this.clockListeners.add(listener);
+    return () => this.clockListeners.delete(listener);
+  };
+
+  getClockSnapshot = (): RoomClockSnapshot | null => this.clock;
+
+  setClock = (sample: RoomClockSnapshot | null): void => {
+    const view = this.paired.sessionView;
+    if (sample && (!view.active || !this.paired.room || view.instance !== sample.instance
+      || view.epoch !== sample.epoch || view.viewerId !== sample.viewerId)) return;
+    if (this.clock === sample) return;
+    this.clock = sample;
+    if (sample) this.clockRecoveryRequested = false;
+    for (const listener of this.clockListeners) listener();
+  };
+
+  /** Use the current session's existing fresh read once per missing-clock period. */
+  recoverClock = (view: RoomSessionView, refresh: () => Promise<unknown>): void => {
+    if (this.paired.sessionView !== view || !this.paired.room || this.clockRecoveryRequested
+      || !roomClockVisible() || estimateRoomClock(this.clock, performance.now(), true)) return;
+    this.clockRecoveryRequested = true;
+    void refresh();
+  };
 
   get hasHistoryReducer(): boolean {
     return this.historyReducer !== undefined;
@@ -43,20 +85,24 @@ export class RoomSessionStore<TRoom extends RoomSessionRoom> {
 
   /** Advance session identity and wipe the previous viewer's private snapshot. */
   setSession(view: RoomSessionView): boolean {
-    if (sameView(this.view, view)) return false;
-    this.view = Object.freeze({ ...view });
-    const shouldNotify = this.snapshot !== null || this.history !== EMPTY_HISTORY;
+    const nextView = Object.freeze({ ...view, instance: view.instance ?? null });
+    if (sameView(this.paired.sessionView, nextView)) return false;
+    const shouldNotify = this.paired.room !== null || this.history !== EMPTY_HISTORY;
     this.history = EMPTY_HISTORY;
-    this.snapshot = null;
+    this.paired = Object.freeze({ room: null, sessionView: nextView });
+    this.clockRecoveryRequested = false;
+    this.setClock(null);
     if (shouldNotify) this.emit();
+    this.emitPaired();
     return true;
   }
 
   /** Publish only a room matching the currently selected active session. */
-  publish(room: TRoom): boolean {
-    const view = this.view;
-    if (!view?.active || !view.viewerId || view.roomCode !== room.code || view.viewerId !== room.meId) return false;
-    if (this.snapshot === room) return true;
+  publish(room: TRoom, expected?: RoomSessionView): boolean {
+    const view = this.paired.sessionView;
+    if (!view.active || !view.viewerId || view.roomCode !== room.code || view.viewerId !== room.meId
+      || (expected ? !sameView(view, expected) : view.instance !== null)) return false;
+    if (this.paired.room === room) return true;
     let nextHistory = EMPTY_HISTORY;
     if (this.historyReducer) {
       try {
@@ -67,15 +113,68 @@ export class RoomSessionStore<TRoom extends RoomSessionRoom> {
         nextHistory = EMPTY_HISTORY;
       }
     }
-    this.snapshot = room;
     this.history = nextHistory;
+    this.paired = Object.freeze({ room, sessionView: view });
     this.emit();
+    this.emitPaired();
     return true;
   }
 
   private emit(): void {
     for (const listener of this.listeners) listener();
   }
+
+  private emitPaired(): void {
+    for (const listener of this.pairedListeners) listener();
+  }
+}
+
+function roomClockVisible(): boolean {
+  return typeof document === "undefined" || document.visibilityState !== "hidden";
+}
+
+export type RoomActionClock<TRoom> = Readonly<{
+  subscribe: (listener: () => void) => () => void;
+  getRoom: () => TRoom | null;
+  read: () => { lower: number; generation: number; serverEpochMs: number } | null;
+  recover: () => void;
+}>;
+
+/** Bind consumers to the rendered scope while reading live Room and clock at action time. */
+export function useRoomActionClock<TRoom extends RoomSessionRoom>(
+  store: RoomSessionStore<TRoom>,
+  scope: Pick<RoomSessionView, "roomCode" | "viewerId" | "epoch" | "instance">,
+  refresh: () => Promise<unknown>,
+) {
+  const { roomCode, viewerId, epoch, instance } = scope;
+  const refreshRef = useRef(refresh);
+  useLayoutEffect(() => { refreshRef.current = refresh; }, [refresh]);
+  const clock = useMemo<RoomActionClock<TRoom> | undefined>(() => {
+    if (instance === null) return undefined;
+    const getPair = () => {
+      const pair = store.getPairedSnapshot();
+      const view = pair.sessionView;
+      return view.active && view.roomCode === roomCode && view.viewerId === viewerId
+        && view.epoch === epoch && view.instance === instance ? pair : null;
+    };
+    return {
+      subscribe: store.subscribeClock,
+      getRoom: () => getPair()?.room ?? null,
+      read: () => {
+        if (!getPair()?.room) return null;
+        const sample = store.getClockSnapshot();
+        if (!sample) return null;
+        const estimate = estimateRoomClock(sample, performance.now(), roomClockVisible());
+        return estimate ? { lower: estimate.lower, generation: sample.generation, serverEpochMs: sample.serverEpochMs } : null;
+      },
+      recover: () => {
+        const pair = getPair();
+        if (pair) store.recoverClock(pair.sessionView, refreshRef.current);
+      },
+    };
+  }, [store, roomCode, viewerId, epoch, instance]);
+  const sample = useSyncExternalStore(store.subscribeClock, store.getClockSnapshot, () => null);
+  return { clock, sample: instance === null ? null : sample, generation: instance !== null ? sample?.generation ?? null : undefined };
 }
 
 /** Subscribe to the immutable public history published with the accepted Room. */

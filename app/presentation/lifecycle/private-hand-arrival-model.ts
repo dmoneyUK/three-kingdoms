@@ -21,8 +21,8 @@ export type PrivateHandArrivalState = {
   retiredTransferIds: string[];
 };
 
-export function privateHandArrivalScopeKey(roomCode: string, viewerId: string) {
-  return JSON.stringify([roomCode, viewerId]);
+export function privateHandArrivalScopeKey(roomCode: string, viewerId: string, instance: string | null = null) {
+  return JSON.stringify(instance === null ? [roomCode, viewerId] : [roomCode, viewerId, instance]);
 }
 
 export function emptyPrivateHandArrivalState(scopeKey: string): PrivateHandArrivalState {

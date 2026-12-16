@@ -45,7 +45,9 @@ export default function Home() {
 
   if (room?.status === "started" || room?.status === "playing" || room?.status === "finished") {
     const presentationTurnKey = [room.code, room.meId, room.publicPresentationTurn?.epoch ?? 0, room.publicPresentationTurn?.retireAll ? "finished" : "active"].join(":");
-    return <>{connectionStatus}<GameRoomErrorBoundary key={presentationTurnKey} room={room} onRecover={retryGameScreen} onLeave={leave}><GameRoom room={room} roomSessionStore={roomSessionStore} sessionEpoch={sessionView.epoch} presentationView={presentationView ?? buildPresentationClientView(null, null)} busy={busy || connectionInterrupted} busyAction={busyAction} error={error} onAction={send} onRefreshRoom={() => fetchRoom({ viewerId: sessionView.viewerId ?? room.meId, forceFresh: true, reason: "game-screen-refresh" })} onLeave={leave} onPublicCounterReadVisible={notePublicCounterReadVisible} onSwitchTestViewer={switchTestViewer} onDownloadServerDiagnostics={downloadServerDiagnostics} /></GameRoomErrorBoundary></>;
+    const gameRoomKey = sessionView.instance === null ? presentationTurnKey
+      : JSON.stringify([sessionView.instance, sessionView.epoch, presentationTurnKey]);
+    return <>{connectionStatus}<GameRoomErrorBoundary key={gameRoomKey} room={room} onRecover={retryGameScreen} onLeave={leave}><GameRoom room={room} roomSessionStore={roomSessionStore} sessionEpoch={sessionView.epoch} sessionInstance={sessionView.instance} presentationView={presentationView ?? buildPresentationClientView(null, null)} busy={busy || connectionInterrupted} busyAction={busyAction} error={error} onAction={send} onRefreshRoom={() => fetchRoom({ viewerId: sessionView.viewerId ?? room.meId, forceFresh: true, reason: "game-screen-refresh" })} onLeave={leave} onPublicCounterReadVisible={notePublicCounterReadVisible} onSwitchTestViewer={switchTestViewer} onDownloadServerDiagnostics={downloadServerDiagnostics} /></GameRoomErrorBoundary></>;
   }
   if (room?.status === "heroes") return <>{connectionStatus}<HeroSelectionView room={{
     code: room.code,

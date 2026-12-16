@@ -13,23 +13,27 @@ import {
   type PrivateHandArrivalTransfer,
 } from "./private-hand-arrival-model";
 
-type PrivateHandArrivalScopeToken = { key: string; roomCode: string; viewerId: string };
+type PrivateHandArrivalScopeToken = { key: string; roomCode: string; viewerId: string; instance: string | null };
 
 export function usePrivateHandArrivals({
   roomCode,
   viewerId,
+  instance = null,
   hand,
   holdMs,
   onRetire,
 }: {
   roomCode: string;
   viewerId: string;
+  instance?: string | null;
   hand: readonly Card[];
   holdMs: number;
-  onRetire: (roomCode: string, viewerId: string, transferIds: readonly string[]) => void;
+  onRetire: (roomCode: string, viewerId: string, transferIds: readonly string[], instance: string | null) => void;
 }) {
-  const scopeKey = privateHandArrivalScopeKey(roomCode, viewerId);
-  const scopeToken = useMemo<PrivateHandArrivalScopeToken>(() => ({ key: scopeKey, roomCode, viewerId }), [roomCode, scopeKey, viewerId]);
+  const scopeKey = privateHandArrivalScopeKey(roomCode, viewerId, instance);
+  const scopeToken = useMemo<PrivateHandArrivalScopeToken>(
+    () => ({ key: scopeKey, roomCode, viewerId, instance }), [roomCode, scopeKey, viewerId, instance],
+  );
   const [state, setState] = useState<PrivateHandArrivalState>(() => emptyPrivateHandArrivalState(scopeKey));
   const [clockNow, setClockNow] = useState(0);
   const stateRef = useRef(state);
@@ -43,7 +47,7 @@ export function usePrivateHandArrivals({
 
   const recordRetirement = useCallback((token: PrivateHandArrivalScopeToken, transferIds: readonly string[]) => {
     if (!transferIds.length) return;
-    onRetireRef.current(token.roomCode, token.viewerId, transferIds);
+    onRetireRef.current(token.roomCode, token.viewerId, transferIds, token.instance);
   }, []);
 
   useLayoutEffect(() => {

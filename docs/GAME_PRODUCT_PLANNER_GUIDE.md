@@ -19,8 +19,8 @@ Main 是 WTK 公共 Skill 的唯一版本来源，遵循 `.agents/skills/README.
 
 AI/UX3 Architect 使用 Main 唯一 `.agents/skills/wtk-architect-design-review/`。双方 Owner standing-use 指令及本次共同审核确认长期采用源码核验、单 leaf 决策树、接口/异常/验收完整性方法，跨会话恢复，不重复向 Owner 询问技术选择。每次在自己的当前 Design/任务中明确选择一个未完成或真实受影响 leaf；禁止启动自动调用、关键词触发、其他 Skill 串联、重复全量审计和重开已关闭工作。正式 Skill 调用仍遵循 Main 已合并版本及 AGENTS 的角色/显式授权条款，单独 PR 协调 standing manual selection；未合并前不得把待审 policy 当成已生效。GPP 作为独立共享审核者可读取/审核方法及证据，不冒用 Architect 角色；GPP 专用 Skill 的授权条件不变。双方分别维护自己的 Design，GPP 只维护共享合同。无新任务权、运行额度、验收 gate 或自动 Agent 启动。
 
-## Multi-Agent Orchestration（2026-12-14，候选 Pilot，未释放）
-Owner 方向：Manager 在实际授权及既有 D/C/I/A 合同内提高安全并行度。[候选 Skill v0.1.0](../.agents/skills/wtk-manager-multi-agent-orchestration/SKILL.md) 与 [现有通信协议 §8](MANAGER_CODING_AGENT_COMMUNICATION_GUIDE.md#8-bounded-multi-agent-pilot-extension--candidate) 定义共享规范，非实施授权。仅 AI Player Manager / UX3 Manager 本领域、显式 Owner 选择、实际 Host/Worktree/资源隔离 preflight 及相关领域 Workflow 经其 owner 对齐后方可执行有限 Pilot；不自动改变当前单 Agent/Agent-push 规则。首次 Pilot 最多两个实施 Agent（含现有 incumbent），真实授权且文件/语义/依赖无冲突，Manager 唯一派工、独立验收及串行域分支集成，禁止长期 Integration Branch、额外额度、Agent 自派工、自动合并 Main 或改变 CI/CD；无安全 ready pair 继续原交付。Pilot 证据在既有 Manager 记录；不建立重复 ledger，不新增 GPP 审批。任何扩大实际权限/额度/资源/正式 migration/激活仍按既有 Owner 权限。
+## Multi-Agent Orchestration（PR29/30 已合入；有限显式采用）
+Owner 方向：Manager 在实际授权及既有 D/C/I/A 合同内提高安全并行度。[Main Skill v0.1.0](../.agents/skills/wtk-manager-multi-agent-orchestration/SKILL.md) 与 [现有通信协议 §8](MANAGER_CODING_AGENT_COMMUNICATION_GUIDE.md#8-bounded-multi-agent-pilot-extension--candidate) 定义共享规范，非实施授权。仅 AI Player Manager / UX3 Manager 本领域、显式 Owner 选择、实际 Host/Worktree/资源隔离 preflight 及相关领域 Workflow 经其 owner 对齐后方可执行有限 Pilot；以 Master §2/2.1、现有 Owner 直接授权和实际领域 workflow 为准；多 writer 由 Manager 唯一集成，隔离未证明则保留单 writer。2026-12-15 AI Manager 已记录两个既有 Agent 的有限并行；不推定 UX 或其他 Host 同样具备隔离能力。首次 Pilot 最多两个实施 Agent（含现有 incumbent），真实授权且文件/语义/依赖无冲突，Manager 唯一派工、独立验收及串行域分支集成，禁止长期 Integration Branch、额外额度、Agent 自派工、自动合并 Main 或改变 CI/CD；无安全 ready pair 继续原交付。Pilot 证据在既有 Manager 记录；不建立重复 ledger，不新增 GPP 审批。任何扩大实际权限/额度/资源/正式 migration/激活仍按既有 Owner 权限。
 
 ## Unified Master Roadmap（Owner 2026-12-14 23:10 UTC）
 
@@ -104,4 +104,4 @@ Normal human-only/human+deterministic Bot 及 Test Game 真实玩法，按 AI Ro
 
 ## 7. 新对话启动
 
-主动刷新 Main/AI/UX3 及通信渠道 HEAD。首次无可靠基线读 AGENTS.md、本 Guide、Status、Session Handover、ADR、Matrix、Shared Staging CI、通信协议、INTEGRATION_PLAN.md、INTEGRATION_HANDOVER.md；随后发现领域 Design/Roadmap/Manager Guide/Ledger/Agent Workflow/Architect 与 Agent Handover，按实际变化核验源码/PR/Actions/部署。检查本 Guide 的常设 Skill 规范：确认 Main 上的公共 Skill 版本与显式调用条件；未获显式调用不执行。简报真实变化、阻塞、跨域交接和需要 Owner 的决定。不根据历史 Handover 自动恢复结束任务，不重复整段历史。
+主动刷新 Main/AI/UX3 及通信渠道 HEAD。首次无可靠基线读 AGENTS.md、本 Guide、Master Roadmap、Status、Session Handover、ADR、Matrix、Shared Staging CI、通信协议、INTEGRATION_PLAN.md、INTEGRATION_HANDOVER.md；随后按 Session Handover 的领域指针读取 Design/Roadmap/Manager Guide/Ledger/Agent Workflow/Architect 与 Agent Handover，恢复 Issue #9 的最新跨领域交接（实际证据优先，通知不等于 ACK），按实际变化核验源码/PR/Actions/部署。检查本 Guide 的常设 Skill 规范：确认 Main 上的公共 Skill 版本与显式调用条件；未获显式调用不执行。简报真实变化、阻塞、跨域交接和需要 Owner 的决定。不根据历史 Handover 自动恢复结束任务，不重复整段历史。

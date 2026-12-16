@@ -149,14 +149,17 @@ test("G2 Home composes one session owner and preserves the existing route bounda
   assert.match(pageSource, /import \{ useRoomEntrySession \} from "\.\/room-session\/use-room-entry-session"/);
   assert.match(home, /const\s*\{[\s\S]*?\}\s*=\s*useRoomEntrySession\(\);/);
   assert.match(home, /const presentationTurnKey = \[room\.code, room\.meId, room\.publicPresentationTurn\?\.epoch \?\? 0, room\.publicPresentationTurn\?\.retireAll \? "finished" : "active"\]\.join\(":"\)/);
-  assert.match(home, /<GameRoomErrorBoundary key=\{presentationTurnKey\} room=\{room\}/);
-  assert.match(home, /<GameRoom room=\{room\} roomSessionStore=\{roomSessionStore\} sessionEpoch=\{sessionView\.epoch\}/);
+  assert.match(home, /const gameRoomKey = sessionView\.instance === null \? presentationTurnKey\s*: JSON\.stringify\(\[sessionView\.instance, sessionView\.epoch, presentationTurnKey\]\)/);
+  assert.match(home, /<GameRoomErrorBoundary key=\{gameRoomKey\} room=\{room\}/);
+  assert.match(home, /<GameRoom room=\{room\} roomSessionStore=\{roomSessionStore\} sessionEpoch=\{sessionView\.epoch\} sessionInstance=\{sessionView\.instance\}/);
   assert.match(home, /onAction=\{send\}/);
   assert.match(home, /onRefreshRoom=\{\(\) => fetchRoom\(\{/);
   assert.match(gameRoomSource, /AutomaticNormalDrawController/);
   assert.doesNotMatch(hookSource, /AutomaticNormalDrawController/);
   assert.equal((hookSource.match(/new RoomCommandGateway<Room>\(\)/g) ?? []).length, 1);
   assert.equal((hookSource.match(/new RoomSessionStore<Room>\(reducePublicGameHistory\)/g) ?? []).length, 1);
+  assert.match(hookSource, /onClock: roomSessionStore\.setClock/);
+  assert.match(hookSource, /gateway\.setReadVisibility\(visible\)/);
   assert.doesNotMatch(sessionContract, /RoomCommandGateway|gateway|token|sessionToken/,
     "the explicit view/session result does not expose the transport owner or credential");
   assert.doesNotMatch(hookSource, /from ["'][^"']*(?:page(?:\.tsx)?|components\/game\/game-room)["']/,
@@ -196,6 +199,9 @@ test("mounted Home submits create, retains one Gateway/store across rerender, ha
   globalThis.setInterval = (callback, delay, ...args) => originalSetInterval(callback, delay, ...args);
   globalThis.fetch = async (input, init = {}) => {
     const method = init.method ?? "GET";
+    const headers = new Headers(init.headers);
+    assert.equal(headers.has("X-WTK-Read-Mode"), false);
+    assert.equal(headers.has("If-None-Match"), false);
     const request = { url: String(input), method, body: init.body ? JSON.parse(String(init.body)) : null };
     requests.push(request);
     if (method === "POST") return Response.json({ token: "session-token-secret", room: lobbyRoom("ROOM1", "Alice") });
