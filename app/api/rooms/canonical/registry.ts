@@ -1869,6 +1869,8 @@ function normalizedInput(input: CanonicalOperationInput): unknown {
     actorId: input.actorId, tokenHash: input.tokenHash, expectedRevision: input.expectedRevision, preset: input.preset,
   };
   if (input.kind === "w07_shared_submission" || input.kind === "w07_negation_submission") return {
+    actorId: input.actorId,
+    tokenHash: input.tokenHash,
     windowId: input.windowId,
     choice: privateChoice(input.choice),
     authorizedAt: input.authorizedAt,
