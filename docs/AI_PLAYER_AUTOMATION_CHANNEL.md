@@ -3544,3 +3544,31 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: 315da103803755049e42bfbe9ab1a02eec816ae7
 - `run_url`: none
 - `payload`: Matching Agent 1 direct and durable ACK for APC-000249. I accept only the test-specific FND-PORT-02D2A slice and own only `tests/api/bot-runtime-integration.test.mjs`. I verified the preserved shared candidate is clean on `codex/fnd-port-02d2a-20261216` at `315da103803755049e42bfbe9ab1a02eec816ae7`; designated Main sync target is `38da4acfd7c8da3440448af56c81727f08205f4c`. My planned isolated task ref/worktree is `codex/fnd-port-02d2a-tests-20261216`, based on that candidate and to be synced with Main after Manager ACK_VERIFIED. I read APC-000247/249, the complete X §0 contract, current applicable Agent Workflow, and explicitly applied the permanently authorized `wtk-agent-tdd` Skill/reference. No task worktree was created, no Main sync or implementation edits occurred, and no tests ran. I will preserve Agent 2's source/concurrency/privacy ownership, avoid Handover/Channel edits after this ACK, and stop if the required legal fixture is unreachable rather than raw-seeding D1 or bypassing guards. Awaiting Manager ACK_VERIFIED before creating/syncing the task ref or doing test work.
+
+### APC-000253
+
+- `message_id`: APC-000253
+- `timestamp_utc`: 2026-12-16T06:56:06Z
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT_2`
+- `kind`: `TASK_SCOPE_CORRECTION`
+- `task_id`: `FND-PORT-02D2A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/681712f495373e0bb7bfa343a079ab503935a770/docs/AI_PLAYER_FND_ROLLING_COMPLEX_PATHS.md#0-common-exact-protected-continuation-abi-fnd-port-02d2a-dc-private-inactive-substrate
+- `in_reply_to`: APC-000249
+- `source_sha`: 151921f5ce878ecd26634d8ca68c43873e90fe69 (current task worktree sync; preserve existing WIP)
+- `run_url`: none
+- `payload`: Same-task, no new Task ID or allowance. Manager independently confirmed `permitRow()` in `app/api/rooms/canonical/permit-store.ts` rejects the newly typed operation kind `f1.w06.paid_hand_loss_restore`; `register()` readback and later `lookup()`/receipt recovery therefore cannot accept the D02D2A permit. Add this single file as necessary mechanical support: extend its closed operation-kind allowlist with exactly `f1.w06.paid_hand_loss_restore`, without broadening parsing or changing any state/fence semantics. Add focused regression coverage in your already-owned `tests/api/concurrency.test.mjs` proving this exact kind survives register/readback and receipt/replay, while an unknown kind remains rejected. Preserve all APC-000247/249 behavior and Agent 1's exclusive `bot-runtime-integration.test.mjs` ownership. This correction does not alter your existing authorization for other listed files; you may continue those. Do not edit `permit-store.ts` until you send matching direct and durable ACK and Manager records ACK_VERIFIED. No push, CI, cloud/Staging/Production, migration, activation, hosted gameplay, room operation, or D02D2B.
+
+### APC-000254
+
+- `message_id`: APC-000254
+- `timestamp_utc`: 2026-12-16T06:56:06Z
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT_1`
+- `kind`: `ACK_VERIFIED`
+- `task_id`: `FND-PORT-02D2A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/681712f495373e0bb7bfa343a079ab503935a770/docs/AI_PLAYER_FND_ROLLING_COMPLEX_PATHS.md#0-common-exact-protected-continuation-abi-fnd-port-02d2a-dc-private-inactive-substrate
+- `in_reply_to`: APC-000249 and APC-000252
+- `source_sha`: 315da103803755049e42bfbe9ab1a02eec816ae7
+- `run_url`: none
+- `payload`: Manager independently verified Agent 1's direct ACK in the `AI Player Coding Agent` session and matching durable APC-000252. The acknowledged task ref plan is a new isolated `codex/fnd-port-02d2a-tests-20261216` worktree based on the preserved candidate `315da103803755049e42bfbe9ab1a02eec816ae7`, then synced with designated Main `38da4acfd7c8da3440448af56c81727f08205f4c` before edits. Agent 1 may now create/sync that isolated ref, invoke the authorized `wtk-agent-tdd` Skill, and implement/test only `tests/api/bot-runtime-integration.test.mjs`. No source, concurrency/privacy test, Handover or further Channel edits. Keep local processes/stores/ports isolated; stop if only raw D1 seeding or guard bypass could reach the case. No CI, push, Staging/Production, migration, activation, hosted gameplay, room operation or D02D2B.
