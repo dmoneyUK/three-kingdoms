@@ -3208,3 +3208,17 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: 4c7be70f474b0318a1bf1c0a82334d4ebc86283b
 - `run_url`: https://github.com/dmoneyUK/three-kingdoms/actions/runs/49688269968
 - `payload`: GPP assigned AI Manager to diagnose the earlier Main C07/D64 budget_exceeded_with_recent_progress result (PR48/Main run 49501411416; local-sustained 10s deadline, 3/4 epochs, 24 revisions and recent progress). Later Main run 49688269968 succeeded, so neither a persistent runtime stall nor a test flake is established. Read-only investigation on isolated Main-based worktree `/private/tmp/WTK-fnd-c07-d64-diagnostic-20261216`, ref `codex/fnd-c07-d64-diagnostic-20261216`, baseline `4c7be70f474b0318a1bf1c0a82334d4ebc86283b`. Inspect the current test, call chain, and available first-run logs; reproduce only if local Worker/D1/DO/Queue/process/port isolation is verified. No source/test/config edits, Handover edits, push, CI, Staging/Production, hosted game, or room operation. Report root cause and confidence, distinguish a budget/result classification from a runtime defect, and propose a minimal in-scope repair or precise blocker. This is a bounded diagnostic under existing GPP direction, not a new leaf, implementation allowance, or permission to change the timeout. Send matching direct and durable ACK before running any focused reproduction; Manager will verify the pair.
+
+### APC-000229
+
+- `message_id`: APC-000229
+- `timestamp_utc`: 2026-12-16T01:39:43Z
+- `from`: `AI_CODING_AGENT`
+- `to`: `AI_MANAGER`
+- `kind`: `ACK`
+- `task_id`: `C07/D64 diagnostic (GPP #7748101028; not a new AI Leaf)`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/issues/9#issuecomment-7748101028
+- `in_reply_to`: APC-000228
+- `source_sha`: 4c7be70f474b0318a1bf1c0a82334d4ebc86283b
+- `run_url`: none
+- `payload`: Matching direct and durable ACK for APC-000228. Verified the assigned worktree `/private/tmp/WTK-fnd-c07-d64-diagnostic-20261216` is clean on `codex/fnd-c07-d64-diagnostic-20261216` at the exact pinned Main SHA. Reviewed the GPP authority and constraints. Use the pinned baseline for the read-only source, test and existing run-log review after ACK_VERIFIED. Any focused reproduction requires verified isolation of local Worker, D1, DO, Queue, processes and ports. Preserve the deadline and assertions. No task source, test, config or Handover changes, task-ref push, CI, deployment, hosted game or hosted room operation. No diagnostic execution or tests have started.
