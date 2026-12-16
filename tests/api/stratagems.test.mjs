@@ -4,11 +4,882 @@ import { projectPresentationV2 } from "../../game/presentation-v2.ts";
 import { composePresentationSnapshot } from "../../game/presentation-snapshot.ts";
 import { buildPresentationClientView } from "../../game/presentation-client.ts";
 import { normalizePublicDiscardSettlements, publicDiscardSettlementCopy } from "../../app/public-discard-settlement.ts";
+import { canonicalIntentDigest, compileCanonicalPlan } from "../../app/api/rooms/canonical/registry.ts";
+import { canonicalOperationStatements } from "../../app/api/rooms/canonical/sql.ts";
 import { baseUrl } from "./harness.mjs";
 import { assertPublicOutcomeHasH4Owner } from "./public-outcome-h4-assertions.mjs";
 import {
   advanceNegationWindow, assert, card, createHumanGame, createHumanSetupGame, createTestGame, createTestLobby, discardIds, distributeLegacy, drainEmptyPrivateDecisions, markReady, normalizeRoomData, openBorrowedSwordScenario, openFankuiAttack, openGanglieAttack, openGanglieGroup, openGuoDamage, openHujiaScenario, passNegationWindows, prepareGuoJudgement, query, quote, request, requestForViewer, requestAndSettle, roomCardCount, seedPlayingGame, setDeck, setEquipment, setHand, setJudgement, setTurn, sql, state, takeDamageIfPending, waitForState,
 } from "./test-support.mjs";
+
+const registerProtectedStratagemTest = process.env.GAME_TEST_PROFILE === "bot-runtime" ? test : () => {};
+
+async function createProtectedStratagemFixture(name, { presetId = "custom", handsBySeat, heroBySeat = {}, heroByRole = { Lord: "cao-cao" } } = {}) {
+  const createdResponse = await fetch(`${baseUrl}/__test/canonical`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action: "create-protected-lobby", hostName: name }),
+  });
+  const created = await createdResponse.json();
+  assert.equal(createdResponse.status, 201, "the local Worker creates an isolated protected lobby");
+  const code = created.room.code;
+  const token = created.token;
+  const added = await request("add_test_players", { code, token, count: 3, name });
+  assert.equal(added.status, 200, "the protected API creates host-controlled Test seats");
+  const enabled = await request("enable_test_room", { code, token });
+  assert.equal(enabled.status, 200, "the protected API enables Test Mode");
+  const configured = await request("configure_test_hands", {
+    code, token, presetId, ...(handsBySeat ? { handsBySeat } : {}),
+    expectedRevision: enabled.data.room.testHandPreset.revision,
+  });
+  assert.equal(configured.status, 200, "the server validates the test card setup");
+  let response = await request("start", { code, token });
+  assert.equal(response.status, 200, "the protected API starts normal hero selection");
+  let view = response.data.room;
+  const chosenHeroes = new Set();
+  const preferredBySeat = ["cao-cao", "xiahou-dun", "zhang-liao", "simayi"];
+  for (let guard = 0; view.status === "heroes" && guard < 4; guard += 1) {
+    const actor = view.players.find((player) => player.id === view.currentAction?.actorId);
+    assert.ok(actor, "the room identifies the current legal hero selector");
+    const preferred = heroBySeat[actor.seat] ?? heroByRole[actor.role] ?? preferredBySeat[actor.seat];
+    const hero = view.myHeroOptions.find((option) => option.id === preferred && !chosenHeroes.has(option.id))
+      ?? view.myHeroOptions.find((option) => option.id !== "huang-yueying" && !chosenHeroes.has(option.id));
+    assert.ok(hero, "the controller receives an unselected legal hero option");
+    chosenHeroes.add(hero.id);
+    response = await request("choose_hero", { code, token, heroId: hero.id });
+    assert.equal(response.status, 200, "the normal protected hero endpoint accepts the current selection");
+    view = response.data.room;
+  }
+  assert.equal(view.status, "playing", "the protected game reaches its real first turn");
+  const roomId = query(`SELECT id FROM rooms WHERE code=${quote(code)}`);
+  assert.ok(roomId, "the protected Worker room is present in D1");
+  return { code, token, roomId, view };
+}
+
+async function drawProtectedCurrentActor(game) {
+  const turnSeat = Number(query(`SELECT turn_seat FROM rooms WHERE id=${quote(game.roomId)}`));
+  const actor = game.view.players.find((player) => player.seat === turnSeat);
+  assert.ok(actor && actor.role === "Lord", "the protected game's initial legal turn belongs to its Lord");
+  const drawn = await request("draw", { code: game.code, token: game.token });
+  assert.equal(drawn.status, 200, "the active protected player completes the real Draw Phase");
+  assert.equal(drawn.data.room.phase, "play", "the real Draw request reaches the Play Phase before the root action");
+  return { ...(await state(game.code, game.token, false, actor.id)).data, actor };
+}
+
+function protectedCardIdCount(roomId, cardId) {
+  return query(`SELECT
+    (SELECT COUNT(*) FROM players p, json_each(p.hand_json) c WHERE p.room_id=${quote(roomId)} AND json_extract(c.value,'$.id')=${quote(cardId)}) +
+    (SELECT COUNT(*) FROM players p, json_each(p.equipment_json) c WHERE p.room_id=${quote(roomId)} AND json_extract(c.value,'$.id')=${quote(cardId)}) +
+    (SELECT COUNT(*) FROM players p, json_each(p.judgement_json) c WHERE p.room_id=${quote(roomId)} AND json_extract(c.value,'$.id')=${quote(cardId)}) +
+    (SELECT COUNT(*) FROM json_each((SELECT deck_json FROM rooms WHERE id=${quote(roomId)})) c WHERE json_extract(c.value,'$.id')=${quote(cardId)}) +
+    (SELECT COUNT(*) FROM json_each((SELECT discard_json FROM rooms WHERE id=${quote(roomId)})) c WHERE json_extract(c.value,'$.id')=${quote(cardId)})`);
+}
+
+function protectedRoomCardIds(roomId) {
+  const rows = query(`SELECT json_group_array(card_id) FROM (
+    SELECT json_extract(c.value,'$.id') AS card_id FROM rooms r, json_each(r.deck_json) c WHERE r.id=${quote(roomId)}
+    UNION ALL SELECT json_extract(c.value,'$.id') FROM rooms r, json_each(r.discard_json) c WHERE r.id=${quote(roomId)}
+    UNION ALL SELECT json_extract(c.value,'$.id') FROM players p, json_each(p.hand_json) c WHERE p.room_id=${quote(roomId)}
+    UNION ALL SELECT json_extract(c.value,'$.id') FROM players p, json_each(p.equipment_json) c WHERE p.room_id=${quote(roomId)}
+    UNION ALL SELECT json_extract(c.value,'$.id') FROM players p, json_each(p.judgement_json) c WHERE p.room_id=${quote(roomId)}
+  )`);
+  return JSON.parse(rows).sort();
+}
+
+async function d02d1CultivationContinuePlan({ choice = "apply", deckCardsBefore = [], discardCards = [], handCards,
+  deckCards, nextDiscardCards } = {}) {
+  const roomId = "70000000-0000-4000-8000-000000000001";
+  const lordId = "70000000-0000-4000-8000-000000000002";
+  const actorId = "70000000-0000-4000-8000-000000000003";
+  const targetId = "70000000-0000-4000-8000-000000000004";
+  const renegadeId = "70000000-0000-4000-8000-000000000005";
+  const tokenHash = "a".repeat(64);
+  const root = { id: "70000000-0000-4000-8000-000000000010", kind: "Dismantle", suit: "♠", rank: "4" };
+  const targetCard = { id: "70000000-0000-4000-8000-000000000011", kind: "Peach", suit: "♥", rank: "5" };
+  const players = [
+    { id: lordId, role: "Lord", hero: "cao-cao" },
+    { id: actorId, role: "Loyalist", hero: "huang-yueying" },
+    { id: targetId, role: "Rebel", hero: "zhang-liao" },
+    { id: renegadeId, role: "Renegade", hero: "lü-bu" },
+  ].map((player, seat) => ({ id: player.id, room_id: roomId, name: `Player ${seat + 1}`,
+    token_hash: player.id === actorId ? tokenHash : String(seat + 1).repeat(64), seat,
+    role: player.role, ready: 1, hero: player.hero, hp: 4, max_hp: 4,
+    hero_options_json: null, hand_json: JSON.stringify(player.id === targetId ? [targetCard] : []),
+    judgement_json: "[]", equipment_json: "{}", alive: 1, is_test_player: 0,
+    controller_type: "human", controller_request_id: null, connected_at: 100 }));
+  const causal = { interactionId: "70000000-0000-4000-8000-000000000020", frameId: "70000000-0000-4000-8000-000000000021" };
+  const envelope = { version: 1, interactionId: causal.interactionId, activeFrameId: causal.frameId, presentationRevision: 0,
+    frames: [{ frameId: causal.frameId, parentFrameId: null, stage: "NEGATION",
+      origin: { originSourceId: actorId, originEffect: "Burning Bridges", originalTargetIds: [targetId] },
+      current: { currentSourceId: actorId, currentEffect: "Burning Bridges", currentTargetIds: [targetId], resolvingPlayerId: null } }],
+    checkpoint: { checkpointId: "70000000-0000-4000-8000-000000000022", frameId: causal.frameId, stage: "NEGATION" } };
+  const effect = { kind: "dismantle", targetId };
+  const oldPending = { kind: "trigger", actorId, event: "stratagem_used", reason: "Use Cultivation.", deadline: 30_100,
+    continuation: { kind: "stratagem_used_event", sourceId: actorId, physicalCardId: root.id,
+      physicalCardWasDiscarded: false, effectiveCard: root, targetName: "Player 3", effectTargetId: targetId,
+      effect, resume: "negation", resumePhase: "play" } };
+  const oldPendingJson = JSON.stringify(oldPending);
+  const deck = [...deckCardsBefore];
+  const discard = [...discardCards];
+  const oldHand = [];
+  const room = { id: roomId, code: "D02D1", host_player_id: lordId, status: "playing", max_players: 4,
+    created_at: 1, turn_seat: 1, turn_epoch: 9, turn_start_public_sequence: 1, phase: "response",
+    deck_json: JSON.stringify(deck), discard_json: JSON.stringify(discard), log_json: "[]",
+    pending_json: oldPendingJson, shared_response_commit_id: null, skill_state_json: "{}",
+    causal_envelope_json: null, test_room: 0, test_hand_preset_json: null,
+    test_hand_config_revision: 0, write_protocol: 1 };
+  const snapshot = { protocol: { kind: "protected", control: { room_uuid: roomId, protocol: 1,
+    lifecycle: "active", scheduler_initialized: 1, scheduling_revision: 4, projection_revision: 4,
+    reserved_high: 5, sealed_through: 4, acked_through: 4 } }, room, players,
+  submissions: [], retiredNegationSubmissions: [], work: [], scheduler: null, scratchCount: 0 };
+  const drawn = choice === "apply" ? deck[0] ?? discard[0] ?? null : null;
+  const nextHand = handCards ?? (drawn ? [drawn] : oldHand);
+  const nextDeck = deckCards ?? (drawn ? deck.length > 0 ? deck.slice(1) : discard.slice(1) : deck);
+  const nextDiscard = nextDiscardCards ?? (choice === "decline" || deck.length > 0 || !drawn ? discard : []);
+  const pendingCausal = causal;
+  const nextPending = { kind: "negation_window", windowId: "70000000-0000-4000-8000-000000000030",
+    openedAt: 100, deadline: 30_100, startSeat: 1,
+    seatOrderPlayerIds: [...players.slice(1), players[0]].map((player) => player.id), causal: pendingCausal,
+    continuation: { kind: "negation", sourceId: actorId, remainingIds: [], negated: false,
+      effectTargetId: targetId, resumePhase: "play", effect, rootCardId: root.id, rootCardKind: root.kind,
+      chainDepth: 0, heldCards: [root], causal: pendingCausal } };
+  const input = { kind: "w05_stratagem_continue", actorId, tokenHash,
+    actionRevision: "d02d1-cultivation-reshuffle", expectedTurnSeat: 1, expectedTurnEpoch: 9,
+    expectedPhase: "response", expectedPendingJson: oldPendingJson, observedAtMs: 200, choice,
+    phase: "response", pendingJson: JSON.stringify(nextPending), deckJson: JSON.stringify(nextDeck),
+    discardJson: JSON.stringify(nextDiscard), logJson: JSON.stringify(["Cultivation resolved."]),
+    skillStateJson: "{}", causalEnvelopeJson: JSON.stringify(envelope),
+    handJson: JSON.stringify(nextHand), judgementJson: "[]", runtimeFence: null };
+  const permit = { roomUuid: roomId, sequence: 5, mutationId: `5:${"d".repeat(32)}`,
+    intentDigest: "0".repeat(64), operationKind: "f1.w05.play" };
+  permit.intentDigest = await canonicalIntentDigest(snapshot, permit, input);
+  const unchangedPlayerCards = players.filter((player) => player.id !== actorId)
+    .flatMap((player) => JSON.parse(player.hand_json));
+  return { snapshot, permit, input, root, actorId, targetId, targetCard, oldHand, deck, discard,
+    nextHand, nextDeck, nextDiscard, unchangedPlayerCards };
+}
+
+test("FND-PORT-02D1 compiler accepts empty-deck Cultivation reshuffle with a fenced, conserved draw", async () => {
+  const discard = [
+    { id: "70000000-0000-4000-8000-000000000101", kind: "Dodge", suit: "♦", rank: "6" },
+    { id: "70000000-0000-4000-8000-000000000102", kind: "Peach", suit: "♥", rank: "3" },
+    { id: "70000000-0000-4000-8000-000000000103", kind: "Attack", suit: "♣", rank: "8" },
+  ];
+  const shuffledRemainder = [discard[2], discard[0]];
+  const fixture = await d02d1CultivationContinuePlan({ discardCards: discard,
+    handCards: [discard[1]], deckCards: shuffledRemainder, nextDiscardCards: [] });
+  const result = await compileCanonicalPlan(fixture.snapshot, fixture.permit, fixture.input);
+  assert.equal(result.kind, "plan",
+    `an applied Cultivation draw reshuffles an empty deck from discard (${result.kind === "blocked" ? result.reason : "accepted"})`);
+  assert.deepEqual(fixture.snapshot.players.map((player) => player.role),
+    ["Lord", "Loyalist", "Rebel", "Renegade"], "the protected snapshot uses the legal Standard four-seat role set");
+  assert.equal(new Set(fixture.snapshot.players.map((player) => player.hero)).size, 4,
+    "each seat has a unique hero assignment");
+  assert.deepEqual(JSON.parse(fixture.snapshot.players.find((player) => player.id === fixture.targetId).hand_json),
+    [fixture.targetCard], "the Dismantle target owns a legal targetable card before the continuation");
+  const pending = JSON.parse(fixture.input.pendingJson);
+  assert.deepEqual(fixture.nextHand, [discard[1]], "one exact physical discard card enters the actor hand");
+  assert.deepEqual(fixture.nextDeck, shuffledRemainder, "the other reshuffled physical cards remain in the deck");
+  assert.notDeepEqual(fixture.nextDeck, discard.filter((card) => card.id !== discard[1].id),
+    "the deterministic reshuffle uses a non-identity permutation");
+  assert.deepEqual(fixture.nextDiscard, [], "the discard pile is cleared by the empty-deck reshuffle");
+  const oldCards = [...fixture.oldHand, ...fixture.deck, ...fixture.discard,
+    ...fixture.unchangedPlayerCards, fixture.root]
+    .map((card) => JSON.stringify(card)).sort();
+  const nextCards = [...fixture.nextHand, ...fixture.nextDeck, ...fixture.nextDiscard,
+    ...fixture.unchangedPlayerCards, ...pending.continuation.heldCards].map((card) => JSON.stringify(card)).sort();
+  assert.deepEqual(nextCards, oldCards,
+    "the draw, unchanged target zone, and held paid root conserve every complete physical card exactly once");
+  assert.deepEqual(pending.continuation.heldCards, [fixture.root], "the paid Dismantle root remains held exactly once");
+
+  const statements = canonicalOperationStatements(result.plan.snapshot, result.plan.permit,
+    result.plan.input, result.plan.presetJson);
+  const roomUpdate = statements.find((statement) => statement.sql.startsWith("UPDATE rooms SET phase"));
+  assert.ok(roomUpdate, "the compiled continuation produces the canonical room-state CAS");
+  assert.equal(roomUpdate.values[12], fixture.input.expectedPendingJson, "the exact observed trigger is retained as a CAS fence");
+  assert.equal(roomUpdate.values[13], JSON.stringify([]), "the exact observed empty deck is retained as a CAS fence");
+  assert.equal(roomUpdate.values[14], JSON.stringify(discard), "the exact observed discard ordering is retained as a CAS fence");
+  assert.equal(roomUpdate.values[2], fixture.input.deckJson, "the room setter writes the compiled shuffled remainder");
+  assert.equal(roomUpdate.values[3], fixture.input.discardJson, "the room setter writes the cleared discard pile");
+  assert.match(roomUpdate.sql, /deck_json IS \?14 AND discard_json IS \?15/,
+    "the room update remains fenced by both old physical piles");
+  const actorHandUpdate = statements.find((statement) => statement.sql.startsWith("UPDATE players SET hand_json = ?1"));
+  assert.ok(actorHandUpdate, "the compiled plan writes the actor hand in the same canonical operation");
+  assert.equal(actorHandUpdate.values[0], fixture.input.handJson, "the actor hand setter writes the exact compiled draw");
+  assert.equal(actorHandUpdate.values[2], fixture.actorId, "the player-zone write is fenced to the authenticated actor");
+
+  const topDeck = [
+    { id: "70000000-0000-4000-8000-000000000111", kind: "Dodge", suit: "♣", rank: "2" },
+    { id: "70000000-0000-4000-8000-000000000112", kind: "Peach", suit: "♠", rank: "7" },
+  ];
+  const existingDiscard = [{ id: "70000000-0000-4000-8000-000000000113", kind: "Attack", suit: "♥", rank: "10" }];
+  const nonemptyDeck = await d02d1CultivationContinuePlan({ deckCardsBefore: topDeck, discardCards: existingDiscard });
+  const nonemptyDeckResult = await compileCanonicalPlan(nonemptyDeck.snapshot, nonemptyDeck.permit, nonemptyDeck.input);
+  assert.equal(nonemptyDeckResult.kind, "plan", "an ordinary nonempty-deck draw remains accepted");
+  assert.deepEqual(nonemptyDeck.nextHand, [topDeck[0]], "a nonempty deck still draws its exact top card");
+  assert.deepEqual(nonemptyDeck.nextDeck, topDeck.slice(1), "the remaining nonempty deck order is unchanged");
+  assert.deepEqual(nonemptyDeck.nextDiscard, existingDiscard, "a nonempty deck does not reshuffle or clear discard");
+
+  const nonemptyDeckClear = await d02d1CultivationContinuePlan({ deckCardsBefore: topDeck,
+    discardCards: existingDiscard, handCards: [topDeck[0]], deckCards: [topDeck[1], ...existingDiscard], nextDiscardCards: [] });
+  assert.deepEqual(await compileCanonicalPlan(nonemptyDeckClear.snapshot, nonemptyDeckClear.permit,
+    nonemptyDeckClear.input), { kind: "blocked", reason: "stale_snapshot" },
+  "a nonempty prior deck cannot clear discard by folding it into the remaining deck");
+
+  const noCards = await d02d1CultivationContinuePlan({ choice: "apply", discardCards: [] });
+  const noCardResult = await compileCanonicalPlan(noCards.snapshot, noCards.permit, noCards.input);
+  assert.equal(noCardResult.kind, "plan", "applying Cultivation with both piles empty safely draws no card");
+  assert.deepEqual(noCards.nextHand, noCards.oldHand, "empty-pile application leaves the hand unchanged");
+  assert.deepEqual(noCards.nextDeck, [], "empty-pile application leaves the deck empty");
+  assert.deepEqual(noCards.nextDiscard, [], "empty-pile application leaves the discard empty");
+
+  const omittedDiscardDraw = await d02d1CultivationContinuePlan({ choice: "apply", discardCards: discard,
+    handCards: [], deckCards: [], nextDiscardCards: discard });
+  assert.deepEqual(await compileCanonicalPlan(omittedDiscardDraw.snapshot, omittedDiscardDraw.permit,
+    omittedDiscardDraw.input), { kind: "blocked", reason: "stale_snapshot" },
+  "an available discard card cannot be skipped as if both piles were empty");
+
+  const declined = await d02d1CultivationContinuePlan({ choice: "decline", discardCards: discard });
+  const declineResult = await compileCanonicalPlan(declined.snapshot, declined.permit, declined.input);
+  assert.equal(declineResult.kind, "plan", "declining Cultivation remains a valid continuation");
+  assert.deepEqual(declined.nextHand, declined.oldHand, "decline does not draw");
+  assert.deepEqual(declined.nextDeck, declined.deck, "decline leaves the deck unchanged");
+  assert.deepEqual(declined.nextDiscard, declined.discard, "decline leaves discard unchanged");
+
+  const unownedCard = { id: "70000000-0000-4000-8000-000000000199", kind: "Peach", suit: "♥", rank: "9" };
+  const forgedDraw = await d02d1CultivationContinuePlan({ discardCards: discard,
+    handCards: [unownedCard], deckCards: discard.slice(1), nextDiscardCards: [] });
+  assert.deepEqual(await compileCanonicalPlan(forgedDraw.snapshot, forgedDraw.permit, forgedDraw.input),
+    { kind: "blocked", reason: "stale_snapshot" }, "a card not present in either prior pile cannot be drawn");
+
+  const duplicateDraw = await d02d1CultivationContinuePlan({ discardCards: discard,
+    handCards: [discard[0]], deckCards: discard, nextDiscardCards: [] });
+  assert.deepEqual(await compileCanonicalPlan(duplicateDraw.snapshot, duplicateDraw.permit, duplicateDraw.input),
+    { kind: "blocked", reason: "stale_snapshot" }, "a reshuffled card cannot remain in deck and also enter hand");
+});
+
+test("FND-PORT-02D1 compiler rejects a malformed Cultivation successor even with a matching permit digest", async () => {
+  const top = { id: "70000000-0000-4000-8000-000000000061", kind: "Attack", suit: "♠", rank: "7" };
+  const next = { id: "70000000-0000-4000-8000-000000000062", kind: "Dodge", suit: "♦", rank: "2" };
+  const cases = {
+    "retargeted successor": (_old, pending, { snapshot }) => {
+      pending.continuation.effectTargetId = snapshot.players[3].id;
+      pending.continuation.effect.targetId = snapshot.players[3].id;
+    },
+    "out-of-scope direct Judgement effect": (old, pending, { root, actorId }) => {
+      old.continuation.resume = "direct";
+      const effect = { kind: "judgement", targetId: actorId, cardId: root.id };
+      old.continuation.effect = effect;
+      pending.continuation.effect = effect;
+    },
+    "copied root in a physical zone": (_old, _pending, { input, root }) => {
+      input.discardJson = JSON.stringify([root]);
+    },
+    "conserved but reordered nonempty deck": (_old, _pending, { input }) => {
+      input.handJson = JSON.stringify([next]);
+      input.deckJson = JSON.stringify([top]);
+    },
+    "preclaimed new window": (_old, pending) => {
+      pending.settlement = { state: "CLAIMED", claimId: "foreign-claim", leaseUntil: 50_000 };
+    },
+    "mismatched causal checkpoint": (_old, _pending, { input }) => {
+      const envelope = JSON.parse(input.causalEnvelopeJson);
+      envelope.frames[0].current.currentTargetIds = ["foreign-target"];
+      input.causalEnvelopeJson = JSON.stringify(envelope);
+    },
+    "unknown persisted card kind": (old) => { old.continuation.effectiveCard.kind = "UnknownStratagem"; },
+  };
+  for (const [name, mutate] of Object.entries(cases)) {
+    const fixture = await d02d1CultivationContinuePlan({ deckCardsBefore: [top, next] });
+    const { snapshot, permit, input } = fixture;
+    const oldPending = JSON.parse(snapshot.room.pending_json);
+    const nextPending = JSON.parse(input.pendingJson);
+    mutate(oldPending, nextPending, fixture);
+    input.expectedPendingJson = snapshot.room.pending_json = JSON.stringify(oldPending);
+    input.pendingJson = JSON.stringify(nextPending);
+    permit.intentDigest = await canonicalIntentDigest(snapshot, permit, input);
+    assert.deepEqual(await compileCanonicalPlan(snapshot, permit, input), { kind: "blocked", reason: "stale_snapshot" }, name);
+  }
+});
+
+test("FND-PORT-02D1 compiler settles a paid Cultivation Harvest with zero drawable cards", async () => {
+  const { snapshot, permit, input, root, actorId } = await d02d1CultivationContinuePlan();
+  const harvest = { ...root, kind: "BumperHarvest", suit: "♥", rank: "3" };
+  const pending = JSON.parse(snapshot.room.pending_json);
+  const orderedPlayers = [...snapshot.players.slice(1), snapshot.players[0]];
+  const rootEventId = "70000000-0000-4000-8000-000000000065";
+  const rootResolutionId = "70000000-0000-4000-8000-000000000066";
+  const rootEvent = `@card:${JSON.stringify({ id: rootEventId, player: snapshot.players[1].name,
+    target: "All living players", card: harvest, action: "play", presentation: true, resolutionId: rootResolutionId,
+    bumperHarvestRoot: { semantics: "PROVEN", sourceId: actorId, cardId: harvest.id } })}`;
+  pending.continuation = { ...pending.continuation, effectiveCard: harvest, effectTargetId: actorId,
+    targetName: "all living players", resume: "direct", effect: { kind: "harvest",
+      chooserIds: orderedPlayers.map((player) => player.id), rootEventId, rootResolutionId, rootCardId: harvest.id } };
+  snapshot.room.log_json = JSON.stringify([rootEvent]);
+  input.expectedPendingJson = snapshot.room.pending_json = JSON.stringify(pending);
+  Object.assign(input, { phase: "play", pendingJson: null, discardJson: JSON.stringify([harvest]),
+    logJson: JSON.stringify([rootEvent, "Cultivation used; no cards drawn. No Harvest reveal."]), causalEnvelopeJson: null });
+  permit.intentDigest = await canonicalIntentDigest(snapshot, permit, input);
+  assert.equal((await compileCanonicalPlan(snapshot, permit, input)).kind, "plan",
+    "the choice closes without a phantom draw and transfers the held root to discard");
+  input.discardJson = "[]";
+  permit.intentDigest = await canonicalIntentDigest(snapshot, permit, input);
+  assert.deepEqual(await compileCanonicalPlan(snapshot, permit, input), { kind: "blocked", reason: "stale_snapshot" },
+    "the protected root cannot disappear when nothing is revealed");
+});
+
+registerProtectedStratagemTest("FND-PORT-02D1 PROTECTED: commits a DrawTwo root and its Negation opening together", { timeout: 30_000 }, async () => {
+  const createdResponse = await fetch(`${baseUrl}/__test/canonical`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action: "create-protected-lobby", hostName: "D1 DrawTwo Root Host" }),
+  });
+  const created = await createdResponse.json();
+  assert.equal(createdResponse.status, 201, "the local protected Worker creates a real isolated lobby");
+  const { code } = created.room;
+  const { token } = created;
+  const roomId = query(`SELECT id FROM rooms WHERE code=${quote(code)}`);
+  assert.ok(roomId, "the protected fixture room exists in local D1");
+
+  const added = await request("add_test_players", { code, token, count: 3, name: "D1 root" });
+  assert.equal(added.status, 200, "the normal protected lobby API adds three controlled seats");
+  const enabled = await request("enable_test_room", { code, token });
+  assert.equal(enabled.status, 200, "the normal protected lobby API enables Test Mode");
+  const configured = await request("configure_test_hands", {
+    code, token, presetId: "custom", handsBySeat: {
+      0: ["DrawTwo"], 1: ["DrawTwo"], 2: ["DrawTwo"], 3: ["DrawTwo"],
+    }, expectedRevision: 0,
+  });
+  assert.equal(configured.status, 200, "the server-owned Test Mode preset fixes a legal DrawTwo hand");
+
+  const started = await request("start", { code, token });
+  assert.equal(started.status, 200, "the protected game starts through the normal API");
+  let view = started.data.room;
+  const selectedHeroes = new Set();
+  for (let seat = 0; seat < 4 && view.status === "heroes"; seat += 1) {
+    const selected = view.myHeroOptions.find((option) => option.id !== "huang-yueying" && !selectedHeroes.has(option.id));
+    assert.ok(selected, "the current controller receives an unselected legal Hero option");
+    const result = await request("choose_hero", { code, token, heroId: selected.id });
+    assert.equal(result.status, 200, "the normal protected Hero route accepts the current legal selection");
+    selectedHeroes.add(selected.id);
+    view = result.data.room;
+  }
+  assert.equal(view.status, "playing", "all four seats complete the protected Hero flow");
+  assert.equal(query(`SELECT write_protocol || ':' || status || ':' || phase FROM rooms WHERE id=${quote(roomId)}`), "1:playing:draw",
+    "the root action starts from a real protected Draw lifecycle");
+  assert.ok(Number(query(`SELECT turn_seat FROM rooms WHERE id=${quote(roomId)}`)) >= 0,
+    "the server-selected initial turn owner is a real seat");
+
+  const drawn = await request("draw", { code, token });
+  assert.equal(drawn.status, 200, "the active controlled player completes the real protected Draw Phase");
+  assert.equal(query(`SELECT phase || ':' || CASE WHEN pending_json IS NULL THEN 'none' ELSE 'pending' END FROM rooms WHERE id=${quote(roomId)}`),
+    "play:none", "the deterministic precondition reaches the card action with no prior response window");
+  const root = drawn.data.room.myHand.find((held) => held.kind === "DrawTwo");
+  assert.ok(root, "the selected physical DrawTwo is in the authenticated actor's hand");
+  const beforeControl = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through
+    FROM canonical_room_control WHERE room_uuid=${quote(roomId)}`);
+
+  const played = await request("play_card", { code, token, cardId: root.id });
+  const afterPlay = query(`SELECT phase || ':' || COALESCE(json_extract(pending_json,'$.kind'),'none') FROM rooms WHERE id=${quote(roomId)}`);
+  assert.equal(played.status, 200, `the protected DrawTwo root opening is accepted by the canonical Worker path (status=${played.status}, error=${played.data?.error ?? "none"}, state=${afterPlay})`);
+
+  const rootLocation = query(`SELECT
+    (SELECT COUNT(*) FROM players p, json_each(p.hand_json) c WHERE p.room_id=${quote(roomId)} AND json_extract(c.value,'$.id')=${quote(root.id)}) || ':' ||
+    (SELECT COUNT(*) FROM json_each((SELECT discard_json FROM rooms WHERE id=${quote(roomId)})) c WHERE json_extract(c.value,'$.id')=${quote(root.id)}) || ':' ||
+    (SELECT COUNT(*) FROM players p, json_each(p.judgement_json) c WHERE p.room_id=${quote(roomId)} AND json_extract(c.value,'$.id')=${quote(root.id)})`);
+  assert.equal(rootLocation, "0:1:0", "the physical root is paid exactly once into its required discard location");
+  assert.equal(query(`SELECT CASE WHEN json_extract(pending_json,'$.kind')='negation_window'
+    AND json_extract(pending_json,'$.continuation.effect.kind')='draw_two'
+    AND json_extract(pending_json,'$.continuation.rootCardId')=${quote(root.id)}
+    AND json_type(pending_json,'$.continuation.heldCards') IS NULL THEN 1 ELSE 0 END FROM rooms WHERE id=${quote(roomId)}`), "1",
+  "the existing typed Negation continuation retains the exact paid root without duplicating it");
+  const before = beforeControl.split(":").map(Number);
+  const after = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through
+    FROM canonical_room_control WHERE room_uuid=${quote(roomId)}`).split(":").map(Number);
+  assert.equal(after.every((value, index) => value === before[index] + 1), true,
+    "one canonical root opening advances and acknowledges exactly one room revision");
+  assert.equal(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(roomId)}`), "0",
+    "the verified root receipt is covered and acknowledged");
+});
+
+registerProtectedStratagemTest("FND-PORT-02D1 PROTECTED: duplicate root requests settle one physical cost and one canonical revision", { timeout: 30_000 }, async () => {
+  const game = await createProtectedStratagemFixture("D1 duplicate root", {
+    handsBySeat: { 0: ["DrawTwo"], 1: ["DrawTwo"], 2: ["DrawTwo"], 3: ["DrawTwo"] },
+  });
+  const viewer = await drawProtectedCurrentActor(game);
+  const root = viewer.myHand.find((held) => held.kind === "DrawTwo");
+  assert.ok(root, "the legal Standard-deck hand contains the current actor physical root");
+  const before = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=${quote(game.roomId)}`)
+    .split(":").map(Number);
+  const results = await Promise.all([0, 1].map(() => request("play_card", { code: game.code, token: game.token, cardId: root.id })));
+  assert.equal(results.filter((result) => result.status === 200).length, 1, "only one duplicate root action commits");
+  assert.equal(results.filter((result) => result.status === 409).length, 1, "the stale duplicate is rejected by the existing action fence");
+  const locations = query(`SELECT
+    (SELECT COUNT(*) FROM players p, json_each(p.hand_json) c WHERE p.room_id=${quote(game.roomId)} AND json_extract(c.value,'$.id')=${quote(root.id)}) || ':' ||
+    (SELECT COUNT(*) FROM json_each((SELECT discard_json FROM rooms WHERE id=${quote(game.roomId)})) c WHERE json_extract(c.value,'$.id')=${quote(root.id)}) || ':' ||
+    (SELECT COUNT(*) FROM players p, json_each(p.judgement_json) c WHERE p.room_id=${quote(game.roomId)} AND json_extract(c.value,'$.id')=${quote(root.id)})`);
+  assert.equal(locations, "0:1:0", "the root is consumed into Discard exactly once");
+  const settledView = await state(game.code, game.token, false, game.view.players.find((player) => player.seat === Number(query(`SELECT turn_seat FROM rooms WHERE id=${quote(game.roomId)}`)))?.id);
+  assert.equal(settledView.data.timeline.filter((event) => event.type === "card" && event.action === "play" && event.card?.id === root.id).length, 1,
+    "the public root-play event exists once after the duplicate request");
+  const after = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=${quote(game.roomId)}`)
+    .split(":").map(Number);
+  assert.equal(after.every((value, index) => value === before[index] + 1), true, "one winner commits and covers one canonical revision");
+  assert.equal(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(game.roomId)}`), "0",
+    "the accepted operation permit is covered after the duplicate race");
+});
+
+registerProtectedStratagemTest("FND-PORT-02D1 PROTECTED: keeps typed single-target Stratagem roots and physical costs exact", { timeout: 90_000 }, async () => {
+  const scenarios = [
+    { kind: "Dismantle", effect: "dismantle", target: true, held: true },
+    { kind: "Steal", effect: "steal", target: true, held: true },
+  ];
+  for (const scenario of scenarios) {
+    const game = await createProtectedStratagemFixture(`D1 ${scenario.kind}`, {
+      handsBySeat: { 0: ["Dismantle", "Steal"], 1: ["Dismantle", "Steal"],
+        2: ["Dismantle", "Steal"], 3: ["Dismantle", "Steal"] },
+    });
+    const turnSeat = Number(query(`SELECT turn_seat FROM rooms WHERE id=${quote(game.roomId)}`));
+    const source = game.view.players.find((player) => player.seat === turnSeat);
+    assert.ok(source, `${scenario.kind}: the protected fixture identifies its actual Lord turn owner`);
+    const target = game.view.players.find((player) => player.seat === (source.seat + 1) % game.view.players.length);
+    assert.ok(target, `${scenario.kind}: the protected fixture has a living target seat`);
+    const viewer = await drawProtectedCurrentActor(game);
+    const root = viewer.myHand.find((held) => held.kind === scenario.kind);
+    assert.ok(root, `${scenario.kind}: the real source Hand contains its configured physical root`);
+    const before = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=${quote(game.roomId)}`)
+      .split(":").map(Number);
+    const action = await request("play_card", {
+      code: game.code, token: game.token, cardId: root.id,
+      ...(scenario.target ? { targetId: target.id } : {}),
+    });
+    assert.equal(action.status, 200, `${scenario.kind}: the existing legal root action commits through the protected Worker`);
+    const row = query(`SELECT pending_json FROM rooms WHERE id=${quote(game.roomId)}`);
+    const pending = JSON.parse(row);
+    assert.equal(pending?.kind, "negation_window", `${scenario.kind}: the existing Negation choice remains pending`);
+    assert.equal(pending.continuation?.kind, "negation", `${scenario.kind}: the existing typed Negation continuation is preserved`);
+    assert.equal(pending.continuation?.effect?.kind, scenario.effect, `${scenario.kind}: its original deferred effect is not resolved early`);
+    assert.equal(pending.continuation?.effectTargetId, scenario.target ? target.id : source.id,
+      `${scenario.kind}: the server-owned target remains bound to the legal actor/target`);
+    const inPending = JSON.stringify(pending).includes(`"id":"${root.id}"`);
+    assert.equal(inPending, scenario.held, `${scenario.kind}: only Dismantle and Steal retain their paid root as a private held card`);
+    const heldRootIds = pending.continuation.heldCards?.map((held) => held.id) ?? [];
+    assert.deepEqual(heldRootIds, scenario.held ? [root.id] : [],
+      `${scenario.kind}: a retained root is held once by the exact private Negation continuation`);
+    assert.equal(protectedCardIdCount(game.roomId, root.id), scenario.held ? "0" : "1",
+      `${scenario.kind}: a held root is absent from physical zones; an ordinary root is in exactly one`);
+    assert.equal(query(`SELECT CASE WHEN phase='response' THEN 1 ELSE 0 END FROM rooms WHERE id=${quote(game.roomId)}`), "1",
+      `${scenario.kind}: the effect remains at its response opening`);
+    const after = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=${quote(game.roomId)}`)
+      .split(":").map(Number);
+    assert.equal(after.every((value, index) => value === before[index] + 1), true,
+      `${scenario.kind}: one root opening creates and covers exactly one canonical revision`);
+    assert.equal(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(game.roomId)}`), "0",
+      `${scenario.kind}: the operation permit is covered after the D1 receipt`);
+  }
+});
+
+registerProtectedStratagemTest("FND-PORT-02D1 PROTECTED: holds a legal Cultivation Dismantle root through its trigger", { timeout: 60_000 }, async () => {
+  const game = await createProtectedStratagemFixture("D1 Cultivation Dismantle", {
+    handsBySeat: { 0: ["Dismantle"], 1: ["Dismantle"], 2: ["Dismantle"], 3: ["Dismantle"] },
+    heroByRole: { Lord: "huang-yueying" },
+  });
+  const turnSeat = Number(query(`SELECT turn_seat FROM rooms WHERE id=${quote(game.roomId)}`));
+  const source = game.view.players.find((player) => player.seat === turnSeat);
+  const target = game.view.players.find((player) => player.seat === (turnSeat + 1) % game.view.players.length);
+  assert.equal(source?.hero, "huang-yueying", "the normal hero endpoint assigns Cultivation to the acting Lord");
+  assert.ok(target, "the ordinary game provides a distinct living target");
+  const viewer = await drawProtectedCurrentActor(game);
+  const root = viewer.myHand.find((held) => held.kind === "Dismantle");
+  assert.ok(root, "the active actor owns a legal physical Dismantle root");
+  const beforeControl = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through
+    FROM canonical_room_control WHERE room_uuid=${quote(game.roomId)}`).split(":").map(Number);
+
+  const beforeInvalidPlay = query(`SELECT json_array(phase,pending_json,deck_json,discard_json,log_json,causal_envelope_json)
+    FROM rooms WHERE id=${quote(game.roomId)}`);
+  const beforeInvalidPlayers = query(`SELECT json_group_array(json_array(id,hand_json,judgement_json,equipment_json))
+    FROM (SELECT * FROM players WHERE room_id=${quote(game.roomId)} ORDER BY seat)`);
+  const rejected = await request("play_card", { code: game.code, token: game.token, cardId: root.id, targetId: source.id });
+  assert.ok([400, 409].includes(rejected.status), "an illegal self-target cannot open a paid Dismantle trigger");
+  assert.equal(query(`SELECT json_array(phase,pending_json,deck_json,discard_json,log_json,causal_envelope_json)
+    FROM rooms WHERE id=${quote(game.roomId)}`), beforeInvalidPlay);
+  assert.equal(query(`SELECT json_group_array(json_array(id,hand_json,judgement_json,equipment_json))
+    FROM (SELECT * FROM players WHERE room_id=${quote(game.roomId)} ORDER BY seat)`), beforeInvalidPlayers);
+  assert.equal(query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through
+    FROM canonical_room_control WHERE room_uuid=${quote(game.roomId)}`), beforeControl.join(":"));
+  assert.equal(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(game.roomId)}`), "0");
+
+  const played = await request("play_card", { code: game.code, token: game.token, cardId: root.id, targetId: target.id });
+  assert.equal(played.status, 200, "the protected Worker accepts the legal root while Cultivation is pending");
+  const pending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(game.roomId)}`));
+  assert.equal(pending?.kind, "trigger", "Cultivation remains the real optional response checkpoint");
+  assert.equal(pending?.continuation?.kind, "stratagem_used_event", "the root remains in its typed trigger continuation");
+  assert.equal(pending?.continuation?.effect?.kind, "dismantle", "the exact Dismantle effect is deferred");
+  assert.equal(pending?.continuation?.effect?.targetId, target.id, "the actual chosen target stays bound");
+  assert.equal(pending?.continuation?.physicalCardWasDiscarded, false, "the paid root is held, not treated as discarded");
+  assert.equal(pending?.continuation?.effectiveCard?.id, root.id, "the held continuation retains the physical root identity");
+  assert.equal(protectedCardIdCount(game.roomId, root.id), "0", "the held root is absent from all physical zones and is not duplicated");
+  assert.equal(query(`SELECT COUNT(*) FROM json_each((SELECT discard_json FROM rooms WHERE id=${quote(game.roomId)})) c WHERE json_extract(c.value,'$.id')=${quote(root.id)}`), "0",
+    "the paid Dismantle root is not prematurely placed in discard");
+  const afterControl = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through
+    FROM canonical_room_control WHERE room_uuid=${quote(game.roomId)}`).split(":").map(Number);
+  assert.equal(afterControl.every((value, index) => value === beforeControl[index] + 1), true,
+    "the real paid root and typed trigger commit under one canonical revision");
+  assert.equal(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(game.roomId)}`), "0",
+    "the root permit is covered by the real Worker/D1 receipt");
+});
+
+async function exerciseProtectedCultivationNegationContinuation(effectKind, decision) {
+  const limitedCopies = effectKind === "Duel" || effectKind === "Overindulgence";
+  let game;
+  for (let attempt = 0; attempt < (limitedCopies ? 16 : 1); attempt += 1) {
+    const candidate = await createProtectedStratagemFixture(`D1 Cultivation ${effectKind} ${decision} ${attempt + 1}`, {
+      handsBySeat: Object.fromEntries([0, 1, 2, 3].map((seat) => [seat, [limitedCopies && seat >= 2 ? "Dodge" : effectKind]])),
+      heroByRole: { Lord: "huang-yueying" },
+    });
+    const seat = Number(query(`SELECT turn_seat FROM rooms WHERE id=${quote(candidate.roomId)}`));
+    if (!limitedCopies || seat < 2) { game = candidate; break; }
+  }
+  assert.ok(game, "a real protected Lord owns one of the Standard copies of the root");
+  const turnSeat = Number(query(`SELECT turn_seat FROM rooms WHERE id=${quote(game.roomId)}`));
+  const source = game.view.players.find((player) => player.seat === turnSeat);
+  const target = game.view.players.find((player) => player.seat === (turnSeat + 1) % game.view.players.length);
+  assert.equal(source?.hero, "huang-yueying", "the normal protected hero flow assigns Cultivation to the current actor");
+  assert.ok(target, "the current actor has a distinct living target");
+  const held = effectKind === "Dismantle" || effectKind === "Steal";
+  const targeted = effectKind !== "DrawTwo";
+  const deferredKind = effectKind === "DrawTwo" ? "draw_two" : effectKind.toLowerCase();
+  const viewer = await drawProtectedCurrentActor(game);
+  const root = viewer.myHand.find((held) => held.kind === effectKind);
+  assert.ok(root, "the actual protected actor owns the configured physical root");
+  const played = await request("play_card", { code: game.code, token: game.token, cardId: root.id,
+    ...(targeted ? { targetId: target.id } : {}) });
+  assert.equal(played.status, 200, "the protected Worker accepts the scoped root and persists its typed Cultivation trigger");
+  const triggerPending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(game.roomId)}`));
+  assert.equal(triggerPending?.kind, "trigger", "the canonical root remains at the explicit Cultivation decision");
+  assert.equal(triggerPending?.continuation?.kind, "stratagem_used_event", "the continuation remains typed before the choice");
+  assert.equal(triggerPending?.continuation?.effect?.kind, deferredKind,
+    "the root effect kind is preserved exactly");
+  const beforeCards = protectedRoomCardIds(game.roomId);
+  const beforeHand = JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(source.id)}`));
+  const beforeControl = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through
+    FROM canonical_room_control WHERE room_uuid=${quote(game.roomId)}`).split(":").map(Number);
+
+  const continued = decision === "apply"
+    ? await request("trigger", { code: game.code, token: game.token, providerId: "huang_yueying_cultivation" })
+    : await request("decline_trigger", { code: game.code, token: game.token });
+  assert.equal(continued.status, 200,
+    `the protected ${decision} continuation must commit through the real Worker/D1/DO/Queue path (status=${continued.status}, error=${continued.data?.error ?? "none"})`);
+
+  const pending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(game.roomId)}`));
+  assert.equal(query(`SELECT phase FROM rooms WHERE id=${quote(game.roomId)}`), "response",
+    "the choice atomically opens the existing next response phase");
+  assert.equal(pending?.kind, "negation_window", "the deferred root opens its normal Negation window");
+  assert.equal(pending?.continuation?.effect?.kind, deferredKind,
+    "the next response remains bound to the exact deferred root");
+  assert.equal(pending?.continuation?.effectTargetId, targeted ? target.id : source.id,
+    "the original legal target remains bound");
+  assert.deepEqual(pending?.continuation?.heldCards?.map((card) => card.id) ?? [], held ? [root.id] : [],
+    "only the target-card roots remain held during Negation");
+  assert.equal(protectedCardIdCount(game.roomId, root.id), held ? "0" : "1",
+    "an externally held root is absent from zones and a discarded root is present exactly once");
+  assert.deepEqual(protectedRoomCardIds(game.roomId).sort(), beforeCards.sort(),
+    "the zone inventory is conserved through the optional draw and response opening");
+
+  const afterHand = JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(source.id)}`));
+  assert.equal(afterHand.length, beforeHand.length + (decision === "apply" ? 1 : 0),
+    "Cultivation draws exactly one card when applied and none when declined");
+  const afterControl = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through
+    FROM canonical_room_control WHERE room_uuid=${quote(game.roomId)}`).split(":").map(Number);
+  assert.equal(afterControl.every((value, index) => value === beforeControl[index] + 1), true,
+    "the choice and next response checkpoint commit as exactly one canonical revision");
+  assert.equal(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(game.roomId)}`), "0",
+    "the canonical continuation receipt is covered and acknowledged");
+}
+
+for (const effectKind of ["Dismantle", "Steal", "DrawTwo"]) {
+  for (const decision of ["apply", "decline"]) {
+    registerProtectedStratagemTest(
+      `FND-PORT-02D1 PROTECTED: Cultivation ${decision} atomically resumes ${effectKind}`,
+      { timeout: 60_000 }, async () => exerciseProtectedCultivationNegationContinuation(effectKind, decision));
+  }
+}
+
+for (const effectKind of ["Duel", "Overindulgence"]) {
+  registerProtectedStratagemTest(`FND-PORT-02D1 PROTECTED: Cultivation apply atomically resumes ${effectKind}`,
+    { timeout: 120_000 }, async () => exerciseProtectedCultivationNegationContinuation(effectKind, "apply"));
+}
+
+for (const decision of ["apply", "decline"]) {
+  registerProtectedStratagemTest(`FND-PORT-02D1 PROTECTED: Cultivation ${decision} atomically resumes a direct Group root`,
+    { timeout: 60_000 }, async () => {
+      const game = await createProtectedStratagemFixture(`D1 direct Group ${decision}`, {
+        handsBySeat: { 0: ["BarbarianInvasion"], 1: ["BarbarianInvasion"],
+          2: ["BarbarianInvasion"], 3: ["RainingArrows"] },
+        heroByRole: { Lord: "huang-yueying" },
+      });
+      const { actor, myHand } = await drawProtectedCurrentActor(game);
+      assert.equal(actor.hero, "huang-yueying");
+      const root = myHand.find((card) => card.kind === "BarbarianInvasion" || card.kind === "RainingArrows");
+      assert.ok(root, "the legal preset gives the Lord an actual Group root");
+      const inventory = protectedRoomCardIds(game.roomId);
+      const played = await request("play_card", { code: game.code, token: game.token, cardId: root.id });
+      assert.equal(played.status, 200, "the protected Group root reaches its paid Cultivation choice");
+      const readPending = () => JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(game.roomId)}`));
+      const readControl = () => query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through
+        FROM canonical_room_control WHERE room_uuid=${quote(game.roomId)}`).split(":").map(Number);
+      const trigger = readPending();
+      assert.equal(trigger?.continuation?.resume, "direct");
+      assert.equal(trigger?.continuation?.effect?.kind, "group");
+      assert.equal(protectedCardIdCount(game.roomId, root.id), "0");
+      const before = readControl();
+      const continued = decision === "apply"
+        ? await request("trigger", { code: game.code, token: game.token, providerId: "huang_yueying_cultivation" })
+        : await request("decline_trigger", { code: game.code, token: game.token });
+      assert.equal(continued.status, 200, `the real Worker commits the direct Group opening (error=${continued.data?.error ?? "none"})`);
+      const pending = readPending();
+      assert.equal(pending?.kind, "negation_window");
+      assert.deepEqual(pending.continuation.effect, trigger.continuation.effect,
+        "the first Group target and deferred response remain the ones selected at root payment");
+      assert.deepEqual(pending.continuation.heldCards.map((card) => card.id), [root.id]);
+      assert.deepEqual([...protectedRoomCardIds(game.roomId), root.id].sort(), inventory);
+      const afterHand = JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(actor.id)}`));
+      assert.equal(afterHand.length, myHand.length - 1 + Number(decision === "apply"));
+      assert.deepEqual(readControl(), before.map((value) => value + 1));
+      assert.equal(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(game.roomId)}`), "0");
+    });
+}
+
+for (const [kind, decision] of [["Lightning", "apply"], ["BumperHarvest", "decline"]]) {
+  registerProtectedStratagemTest(`FND-PORT-02D1 PROTECTED: Cultivation ${decision} atomically resumes direct ${kind}`,
+    { timeout: 120_000 }, async () => {
+      let game;
+      for (let attempt = 0; attempt < 16; attempt += 1) {
+        const candidate = await createProtectedStratagemFixture(`D1 direct ${kind} ${attempt + 1}`, {
+          handsBySeat: { 0: [kind], 1: [kind], 2: ["Dodge"], 3: ["Dodge"] },
+          heroByRole: { Lord: "huang-yueying" },
+        });
+        const seat = Number(query(`SELECT turn_seat FROM rooms WHERE id=${quote(candidate.roomId)}`));
+        if (seat < 2) { game = candidate; break; }
+      }
+      assert.ok(game, "the bounded real fixture assigns the Lord a seat with a Standard copy of the root");
+      const { actor, myHand } = await drawProtectedCurrentActor(game);
+      assert.equal(actor.hero, "huang-yueying");
+      const root = myHand.find((card) => card.kind === kind);
+      assert.ok(root);
+      const inventory = protectedRoomCardIds(game.roomId);
+      const played = await request("play_card", { code: game.code, token: game.token, cardId: root.id });
+      assert.equal(played.status, 200, `the protected paid ${kind} action opens Cultivation`);
+      const readPending = () => JSON.parse(query(`SELECT COALESCE(pending_json, 'null') FROM rooms WHERE id=${quote(game.roomId)}`));
+      const readControl = () => query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through
+        FROM canonical_room_control WHERE room_uuid=${quote(game.roomId)}`).split(":").map(Number);
+      const trigger = readPending();
+      assert.equal(trigger?.continuation?.resume, "direct");
+      assert.equal(trigger?.continuation?.physicalCardId, root.id);
+      assert.equal(protectedCardIdCount(game.roomId, root.id), "0", "the paid direct root is held during the decision");
+      const before = readControl();
+      const continued = decision === "apply"
+        ? await request("trigger", { code: game.code, token: game.token, providerId: "huang_yueying_cultivation" })
+        : await request("decline_trigger", { code: game.code, token: game.token });
+      assert.equal(continued.status, 200, `the real Worker commits direct ${kind} (error=${continued.data?.error ?? "none"})`);
+      const pending = readPending();
+      const afterHand = JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(actor.id)}`));
+      assert.equal(afterHand.length, myHand.length - 1 + Number(decision === "apply"));
+      if (kind === "Lightning") {
+        assert.equal(pending, null, "Lightning places its paid root directly in Judgement");
+        assert.equal(query(`SELECT phase FROM rooms WHERE id=${quote(game.roomId)}`), "play");
+        assert.deepEqual(JSON.parse(query(`SELECT judgement_json FROM players WHERE id=${quote(actor.id)}`)), [root]);
+        assert.deepEqual(protectedRoomCardIds(game.roomId), inventory);
+      } else {
+        assert.equal(pending?.kind, "negation_window");
+        assert.equal(pending?.continuation?.effect?.kind, "harvest_target");
+        const harvest = pending.continuation.effect.pending;
+        assert.equal(harvest.actorId, trigger.continuation.effect.chooserIds[0]);
+        assert.equal(harvest.revealed.length, trigger.continuation.effect.chooserIds.length);
+        assert.deepEqual(harvest.heldCards, [root]);
+        assert.deepEqual(pending.continuation.heldCards, [root]);
+        assert.deepEqual([...protectedRoomCardIds(game.roomId), root.id, ...harvest.revealed.map((card) => card.id)].sort(), inventory);
+      }
+      assert.deepEqual(readControl(), before.map((value) => value + 1));
+      assert.equal(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(game.roomId)}`), "0");
+    });
+}
+
+registerProtectedStratagemTest("FND-PORT-02D1 PROTECTED: commits a real delayed root and keeps Cultivation as a paid trigger", { timeout: 60_000 }, async () => {
+  const delayed = await createProtectedStratagemFixture("D1 delayed Stratagem", { presetId: "lightning_overindulgence" });
+  const delayedSource = delayed.view.players.find((player) => player.seat === Number(query(`SELECT turn_seat FROM rooms WHERE id=${quote(delayed.roomId)}`)));
+  assert.ok(delayedSource, "the protected room identifies the real first-turn actor");
+  const delayedViewer = await drawProtectedCurrentActor(delayed);
+  const delayedCard = delayedViewer.myHand.find((held) => held.kind === "Lightning" || held.kind === "Overindulgence");
+  assert.ok(delayedCard, "the validated Test Mode preset gives every legal Lord seat a delayed Stratagem");
+  const before = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=${quote(delayed.roomId)}`)
+    .split(":").map(Number);
+  const delayedPlayed = await request("play_card", { code: delayed.code, token: delayed.token, cardId: delayedCard.id,
+    ...(delayedCard.kind === "Overindulgence" ? { targetId: delayed.view.players.find((player) => player.seat === (delayedSource.seat + 1) % delayed.view.players.length)?.id } : {}) });
+  assert.equal(delayedPlayed.status, 200, "the protected Worker commits the current Lord's real delayed Stratagem root");
+  if (delayedCard.kind === "Lightning") {
+    const lightningLocation = query(`SELECT
+      (SELECT COUNT(*) FROM players p, json_each(p.hand_json) c WHERE p.room_id=${quote(delayed.roomId)} AND json_extract(c.value,'$.id')=${quote(delayedCard.id)}) || ':' ||
+      (SELECT COUNT(*) FROM players p, json_each(p.judgement_json) c WHERE p.room_id=${quote(delayed.roomId)} AND json_extract(c.value,'$.id')=${quote(delayedCard.id)}) || ':' ||
+      (SELECT COUNT(*) FROM json_each((SELECT discard_json FROM rooms WHERE id=${quote(delayed.roomId)})) c WHERE json_extract(c.value,'$.id')=${quote(delayedCard.id)})`);
+    assert.equal(lightningLocation, "0:1:0", "the same physical Lightning moves from Hand to Judgement exactly once");
+    assert.equal(query(`SELECT pending_json IS NULL FROM rooms WHERE id=${quote(delayed.roomId)}`), "1",
+      "Lightning placement does not create an unrelated Negation window");
+  } else {
+    const pending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(delayed.roomId)}`));
+    assert.equal(pending?.kind, "negation_window", "Overindulgence retains its deferred Negation opening");
+    assert.equal(pending?.continuation?.effect?.kind, "overindulgence", "Overindulgence is not resolved before Negation");
+    assert.equal(protectedCardIdCount(delayed.roomId, delayedCard.id), "1", "the Overindulgence root is paid exactly once");
+  }
+  const delayedAfter = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=${quote(delayed.roomId)}`)
+    .split(":").map(Number);
+  assert.equal(delayedAfter.every((value, index) => value === before[index] + 1), true,
+    "the delayed root commits and covers exactly one canonical revision");
+
+  const cultivation = await createProtectedStratagemFixture("D1 Cultivation trigger", {
+    handsBySeat: Object.fromEntries([0, 1, 2, 3].map((seat) => [seat, ["DrawTwo"]])),
+    heroByRole: { Lord: "huang-yueying" },
+  });
+  const source = cultivation.view.players.find((player) => player.seat === Number(query(`SELECT turn_seat FROM rooms WHERE id=${quote(cultivation.roomId)}`)));
+  assert.equal(source?.hero, "huang-yueying", "the normal hero-selection endpoint assigns the actual Cultivation hero");
+  const cultivationViewer = await drawProtectedCurrentActor(cultivation);
+  const drawTwo = cultivationViewer.myHand.find((held) => held.kind === "DrawTwo");
+  assert.ok(drawTwo, "the active Lord owns the configured physical DrawTwo");
+  const beforeHandCount = cultivationViewer.myHand.length;
+  const opened = await request("play_card", { code: cultivation.code, token: cultivation.token, cardId: drawTwo.id });
+  assert.equal(opened.status, 200, "the protected root records the actual Cultivation trigger first");
+  const pending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(cultivation.roomId)}`));
+  assert.equal(pending?.kind, "trigger", "Cultivation remains an explicit choice before the deferred effect resumes");
+  assert.equal(pending?.event, "stratagem_used", "the existing paid Stratagem-use trigger is preserved");
+  assert.equal(pending?.continuation?.kind, "stratagem_used_event", "the paid continuation remains typed");
+  assert.equal(pending?.continuation?.physicalCardId, drawTwo.id, "the trigger records the exact physical root identity");
+  assert.equal((await state(cultivation.code, cultivation.token, false, source.id)).data.myHand.length, beforeHandCount - 1,
+    "the root is paid but no Cultivation or DrawTwo cards are drawn before the player's choice");
+  assert.equal(protectedCardIdCount(cultivation.roomId, drawTwo.id), "1", "the paid root remains in exactly one physical zone");
+});
+
+registerProtectedStratagemTest("FND-PORT-02D1 PROTECTED: reveals Bumper Harvest while conserving every physical card", { timeout: 120_000 }, async () => {
+  let game = null;
+  let lordSeat = -1;
+  for (let attempt = 0; attempt < 16; attempt += 1) {
+    const candidate = await createProtectedStratagemFixture(`D1 Bumper Harvest ${attempt + 1}`, {
+      handsBySeat: { 0: ["BumperHarvest", "Negation"], 1: ["BumperHarvest", "Negation"],
+        2: ["Negation"], 3: ["Negation"] },
+    });
+    const seat = Number(query(`SELECT turn_seat FROM rooms WHERE id=${quote(candidate.roomId)}`));
+    if (seat === 0 || seat === 1) {
+      game = candidate;
+      lordSeat = seat;
+      break;
+    }
+  }
+  assert.ok(game, "the bounded fresh protected fixtures place the Lord in a seat with one of the two configured Standard Harvest copies");
+  const actor = game.view.players.find((player) => player.seat === lordSeat);
+  assert.ok(actor?.role === "Lord", "the eligible current actor is the actual server-assigned Lord");
+  const viewer = await drawProtectedCurrentActor(game);
+  const root = viewer.myHand.find((held) => held.kind === "BumperHarvest");
+  assert.ok(root, "the protected actor owns a configured physical Bumper Harvest root");
+  const beforeCards = protectedRoomCardIds(game.roomId);
+  const beforeControl = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through
+    FROM canonical_room_control WHERE room_uuid=${quote(game.roomId)}`).split(":").map(Number);
+
+  const played = await request("play_card", { code: game.code, token: game.token, cardId: root.id });
+  assert.equal(played.status, 200, "the legal protected Worker action commits Bumper Harvest");
+  const pending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(game.roomId)}`));
+  const continuation = pending?.continuation;
+  const harvest = continuation?.effect?.pending;
+  assert.equal(pending?.kind, "negation_window", "the protected root remains at its real Harvest response checkpoint");
+  assert.equal(continuation?.effect?.kind, "harvest_target", "the canonical continuation is the real Harvest target effect");
+  assert.equal(Array.isArray(harvest?.revealed) && harvest.revealed.length > 0, true,
+    "the real Worker reveals cards before accepting a participant choice");
+  assert.equal(continuation?.heldCards?.length === 1 && continuation.heldCards[0]?.id === root.id, true,
+    "the exact paid root remains held once by the typed continuation");
+  assert.equal(harvest?.heldCards?.length === 1 && harvest.heldCards[0]?.id === root.id, true,
+    "the Harvest pending state preserves the same held root identity");
+  assert.equal(protectedCardIdCount(game.roomId, root.id), "0",
+    "the held root is not duplicated in a physical player, deck, discard, or Judgement zone");
+
+  const revealedIds = harvest.revealed.map((card) => card.id);
+  assert.equal(new Set(revealedIds).size === revealedIds.length, true, "each revealed physical card is unique");
+  const afterCards = protectedRoomCardIds(game.roomId);
+  const restoredInventory = [...afterCards, root.id, ...revealedIds].sort();
+  assert.equal(JSON.stringify(restoredInventory) === JSON.stringify(beforeCards), true,
+    "player zones, deck, discard, held root, and revealed Harvest cards conserve the complete physical-card inventory");
+  assert.equal(revealedIds.every((id) => !afterCards.includes(id)), true,
+    "every revealed card is held by the pending choice rather than still duplicated in a physical zone");
+
+  const afterControl = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through
+    FROM canonical_room_control WHERE room_uuid=${quote(game.roomId)}`).split(":").map(Number);
+  assert.equal(afterControl.every((value, index) => value === beforeControl[index] + 1), true,
+    "one protected root and reveal produce exactly one canonical revision and receipt");
+  assert.equal(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(game.roomId)}`), "0",
+    "the accepted canonical permit is covered after the Worker/D1 receipt");
+});
+
+registerProtectedStratagemTest("FND-PORT-02D1 PROTECTED: opens the typed Group root without duplicating its physical cost", async () => {
+  const game = await createProtectedStratagemFixture("D1 Group root", {
+    handsBySeat: { 0: ["BarbarianInvasion"], 1: ["BarbarianInvasion"],
+      2: ["BarbarianInvasion"], 3: ["RainingArrows"] },
+  });
+  const viewer = await drawProtectedCurrentActor(game);
+  const root = viewer.myHand.find((held) => held.kind === "BarbarianInvasion" || held.kind === "RainingArrows");
+  assert.ok(root, "the legal Standard-deck assignment gives every possible Lord a physical Group root");
+  const before = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=${quote(game.roomId)}`)
+    .split(":").map(Number);
+  const opened = await request("play_card", { code: game.code, token: game.token, cardId: root.id });
+  assert.equal(opened.status, 200, `the Group root uses the protected Worker path (error=${opened.data?.error ?? "none"})`);
+  const pending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(game.roomId)}`));
+  const continuation = pending?.kind === "negation_window" ? pending.continuation : pending;
+  assert.equal(continuation?.kind, "negation",
+    "the existing Group response or Negation continuation remains typed");
+  assert.equal(continuation?.effect?.kind, "group", "the Negation continuation points to the exact Group response");
+  assert.equal(continuation?.effect?.pending?.continuation?.kind, "group", "the Group pending remains typed");
+  assert.equal(continuation?.effect?.pending?.continuation?.cardKind, root.kind, "the response remains bound to the physical root kind");
+  assert.deepEqual(continuation?.effect?.pending?.continuation?.heldCards?.map((held) => held.id), [root.id],
+    "the physical Group root is held once inside the typed response");
+  assert.equal(protectedCardIdCount(game.roomId, root.id), "0", "the held Group root is absent from physical zones");
+  const after = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || reserved_high || ':' || sealed_through || ':' || acked_through FROM canonical_room_control WHERE room_uuid=${quote(game.roomId)}`)
+    .split(":").map(Number);
+  assert.equal(after.every((value, index) => value === before[index] + 1), true, "one Group root opening commits and covers exactly one canonical revision");
+  assert.equal(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(game.roomId)}`), "0",
+    "the root receipt is covered and leaves no open permit");
+});
+
+registerProtectedStratagemTest("FND-PORT-02D1 PROTECTED: rolls back the root payment when the canonical room statement fails", { timeout: 45_000 }, async () => {
+  const game = await createProtectedStratagemFixture("D1 failed root batch", {
+    handsBySeat: Object.fromEntries([0, 1, 2, 3].map((seat) => [seat, ["DrawTwo", "Negation"]])),
+  });
+  const viewer = await drawProtectedCurrentActor(game);
+  const root = viewer.myHand.find((held) => held.kind === "DrawTwo");
+  assert.ok(root, "the legal current actor owns the exact root before failure injection");
+  const beforeRoom = query(`SELECT json_object('status',status,'phase',phase,'turn_seat',turn_seat,'turn_epoch',turn_epoch,
+    'pending',pending_json,'deck',deck_json,'discard',discard_json,'log',log_json,'skill',skill_state_json,'causal',causal_envelope_json)
+    FROM rooms WHERE id=${quote(game.roomId)}`);
+  const beforePlayers = query(`SELECT json_group_array(json_object('id',id,'hand',hand_json,'equipment',equipment_json,
+    'judgement',judgement_json,'hp',hp,'alive',alive)) FROM (SELECT * FROM players WHERE room_id=${quote(game.roomId)} ORDER BY seat)`);
+  const beforeCounters = query(`SELECT scheduling_revision || ':' || projection_revision || ':' || sealed_through || ':' || acked_through
+    FROM canonical_room_control WHERE room_uuid=${quote(game.roomId)}`);
+  const trigger = `fnd_d01_abort_room_${game.roomId.replaceAll("-", "")}`;
+  sql(`CREATE TRIGGER ${trigger} BEFORE UPDATE OF phase ON rooms WHEN OLD.id=${quote(game.roomId)}
+    BEGIN SELECT RAISE(ABORT, 'fnd_d01_injected_room_statement_failure'); END`);
+  let result;
+  try {
+    result = await request("play_card", { code: game.code, token: game.token, cardId: root.id });
+  } finally {
+    sql(`DROP TRIGGER IF EXISTS ${trigger}`);
+  }
+  assert.notEqual(result.status, 200, "an actual injected D1 statement failure is returned as a rejected root operation");
+  assert.equal(query(`SELECT json_object('status',status,'phase',phase,'turn_seat',turn_seat,'turn_epoch',turn_epoch,
+    'pending',pending_json,'deck',deck_json,'discard',discard_json,'log',log_json,'skill',skill_state_json,'causal',causal_envelope_json)
+    FROM rooms WHERE id=${quote(game.roomId)}`), beforeRoom, "the complete protected room projection remains unchanged after batch rollback");
+  assert.equal(query(`SELECT json_group_array(json_object('id',id,'hand',hand_json,'equipment',equipment_json,
+    'judgement',judgement_json,'hp',hp,'alive',alive)) FROM (SELECT * FROM players WHERE room_id=${quote(game.roomId)} ORDER BY seat)`),
+  beforePlayers, "all players retain their exact physical zones and health after batch rollback");
+  assert.equal(query(`SELECT scheduling_revision || ':' || projection_revision || ':' || sealed_through || ':' || acked_through
+    FROM canonical_room_control WHERE room_uuid=${quote(game.roomId)}`), beforeCounters,
+  "the failed root does not advance the scheduling/projection revision, seal or ACK frontier");
+  assert.equal(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(game.roomId)} AND state='committed'`), "0",
+    "a failed D1 room statement leaves no committed canonical receipt");
+  assert.equal(protectedCardIdCount(game.roomId, root.id), "1", "the physical root remains in its original hand exactly once");
+});
 
 test("shared Duel Negation windows choose by canonical seat order and reopen after the winner", { timeout: 60_000 }, async () => {
   const names = ["Seat One", "Seat Two", "Seat Three", "Seat Four", "Seat Five"];
