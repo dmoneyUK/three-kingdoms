@@ -84,7 +84,7 @@ export async function registerCanonicalOperation(database: D1Database, roomUuid:
                 : input.kind === "w03_start_heroes" ? "f1.w03.start_heroes"
                 : input.kind === "w03_choose_hero" ? "f1.w03.choose_hero"
                   : input.kind === "w03_initial_deal" ? "f1.w03.initial_deal"
-                    : input.kind === "w05_play" ? "f1.w05.play" : "f1.w04.transition",
+                    : input.kind === "w05_play" || input.kind === "w05_stratagem_root" || input.kind === "w05_stratagem_continue" ? "f1.w05.play" : "f1.w04.transition",
   };
   permit.intentDigest = await canonicalIntentDigest(snapshot, permit, input);
   const preflight = await compileCanonicalPlan(snapshot, permit, input);
