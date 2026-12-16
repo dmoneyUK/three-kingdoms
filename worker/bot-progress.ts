@@ -64,6 +64,21 @@ export type BotCanonicalObligation =
   | { kind: "invalid"; code: string }
   | { kind: "missing" };
 
+export type BotNormalAutomaticDrawPhase = "draw" | "draw-skip-play" | "draw-skip-draw" | "draw-skip-play-skip-draw";
+/** Inactive typed descriptor for the bounded CONT-01A normal-Draw classifier slice. */
+export type BotNormalAutomaticDrawObligation = {
+  kind: "server_immediate";
+  operation: "normal_automatic_draw";
+  roomUuid: string;
+  turnEpoch: number;
+  turnSeat: number;
+  actorId: string;
+  actionRevision: string;
+  phase: BotNormalAutomaticDrawPhase;
+  observedS: number;
+  checkpointRef: string;
+};
+
 export type BotSuccessorFence = { mutationVersion: number; generation: number };
 export type BotSuccessorObservation = {
   successorFence: BotSuccessorFence;

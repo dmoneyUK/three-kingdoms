@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { afterEach, test } from "node:test";
+import { classifyNormalAutomaticDrawObligation } from "../../app/api/rooms/canonical/obligations.ts";
 import { FOUR_BOT_SMOKE_HANDS_BY_SEAT, runFourBotHeadless } from "./four-bot-headless-integration.mjs";
 import { advanceBotProgressTracker, createBotProgressTracker } from "../bot-headless-observer.mjs";
 import { advanceNegationWindow, baseUrl, card, query, request, requestForViewer, quote, roomCardCount, seedPlayingGame, sql, state } from "./harness.mjs";
@@ -8,6 +10,163 @@ const ACTIVE_RUNTIME_STATES = new Set(["scheduled", "issued", "running", "retry_
 const roomsCreatedInTest = [];
 let queuePaused = false;
 const localCompletionRooms = [];
+
+function normalDrawClassificationFixture({ phase = "draw", actorKind = "human", actorSeat = 2, testRoom = actorKind === "test" } = {}) {
+  const roomUuid = "11111111-1111-4111-8111-111111111111";
+  const hostId = "22222222-2222-4222-8222-222222222222";
+  const actorId = actorSeat === 0 ? hostId : "44444444-4444-4444-8444-444444444444";
+  const sharedTokenHash = "a".repeat(64);
+  const players = Array.from({ length: 4 }, (_, seat) => {
+    const isHost = seat === 0;
+    const id = isHost ? hostId : seat === actorSeat ? actorId : `33333333-3333-4333-8333-${String(seat).padStart(12, "0")}`;
+    const generatedTestPlayer = testRoom && !isHost;
+    return {
+      id, room_id: roomUuid, name: generatedTestPlayer ? `Test Player ${seat + 1}` : `Player ${seat + 1}`,
+      token_hash: sharedTokenHash, seat, role: ["Lord", "Loyalist", "Rebel", "Renegade"][seat], ready: 1,
+      hero: ["cao-cao", "lu-xun", "xu-chu", "gongsun-zan"][seat], hp: 4, max_hp: 4,
+      hero_options_json: "[]", hand_json: "[]", judgement_json: "[]", equipment_json: "{}", alive: 1,
+      is_test_player: generatedTestPlayer ? 1 : 0,
+      controller_type: generatedTestPlayer ? "test" : isHost || actorKind === "human" ? "human" : "bot",
+      controller_request_id: null, connected_at: 1,
+    };
+  });
+  const control = {
+    room_uuid: roomUuid, protocol: 1, lifecycle: "active", scheduler_initialized: 1,
+    scheduling_revision: 9, projection_revision: 9, reserved_high: 0, sealed_through: 0, acked_through: 0,
+  };
+  const room = {
+    id: roomUuid, code: "ABCDE", host_player_id: hostId, status: "playing", max_players: 6, created_at: 1,
+    turn_seat: actorSeat, turn_epoch: 7, turn_start_public_sequence: 1, phase,
+    deck_json: "[]", discard_json: "[]", log_json: "[]", pending_json: null,
+    shared_response_commit_id: null, skill_state_json: "{}", causal_envelope_json: null,
+    test_room: testRoom ? 1 : 0, test_hand_preset_json: null, test_hand_config_revision: 0, write_protocol: 1,
+  };
+  const actor = players.find((player) => player.seat === actorSeat);
+  const snapshot = {
+    protocol: { kind: "protected", control }, room, players, submissions: [], work: [], scheduler: null, scratchCount: 0,
+  };
+  return {
+    snapshot,
+    currentAction: { actorId: actor.id, kind: "turn", actionRevision: "rev:draw:7", legalActions: ["draw"] },
+    playingStateIssue: null,
+    judgementZoneValid: true,
+    delayedJudgementPresent: false,
+    hiddenCheckpointPresent: false,
+    hiddenWindowPresent: false,
+    heldStatePresent: false,
+    unresolvedContinuation: false,
+    unresolvedUpstreamWrite: false,
+    effectiveDrawPhaseOptions: [],
+  };
+}
+
+test("FND-CONT-01A classifies the current legal protected human Draw with the exact checkpoint identity", async () => {
+  const candidate = normalDrawClassificationFixture();
+  const obligation = await classifyNormalAutomaticDrawObligation(candidate);
+  assert.deepEqual(obligation, {
+    kind: "server_immediate",
+    operation: "normal_automatic_draw",
+    roomUuid: "11111111-1111-4111-8111-111111111111",
+    turnEpoch: 7,
+    turnSeat: 2,
+    actorId: "44444444-4444-4444-8444-444444444444",
+    actionRevision: "rev:draw:7",
+    phase: "draw",
+    observedS: 9,
+    checkpointRef: "9035921b2398e98f3e2c7f6a3b3bd24a7984aad83b8b14f054f08169cea84df7",
+  });
+});
+
+test("FND-CONT-01A accepts only the four exact Draw phases and authorized ordinary Test actors", async (t) => {
+  for (const phase of ["draw", "draw-skip-play", "draw-skip-draw", "draw-skip-play-skip-draw"]) {
+    await t.test(phase, async () => {
+      const candidate = normalDrawClassificationFixture({ phase });
+      const obligation = await classifyNormalAutomaticDrawObligation(candidate);
+      const expectedRef = createHash("sha256").update(JSON.stringify([
+        "normal_automatic_draw", "11111111-1111-4111-8111-111111111111", 7, 2,
+        "44444444-4444-4444-8444-444444444444", "rev:draw:7", phase,
+      ])).digest("hex");
+      assert.equal(obligation?.phase, phase);
+      assert.equal(obligation?.checkpointRef, expectedRef);
+      assert.equal(obligation?.observedS, 9);
+    });
+  }
+  for (const actorSeat of [0, 2]) {
+    await t.test(`host-controlled Test Mode seat ${actorSeat}`, async () => {
+      const candidate = normalDrawClassificationFixture({ phase: "draw", actorSeat, actorKind: actorSeat === 0 ? "human" : "test", testRoom: true });
+      const obligation = await classifyNormalAutomaticDrawObligation(candidate);
+      assert.equal(obligation?.kind, "server_immediate");
+      assert.equal(obligation?.actorId, candidate.currentAction.actorId);
+      assert.equal(obligation?.turnSeat, actorSeat);
+    });
+  }
+});
+
+test("FND-CONT-01A fails closed on malformed canonical snapshot containers", async () => {
+  const missingProtocol = normalDrawClassificationFixture();
+  delete missingProtocol.snapshot.protocol;
+  assert.equal(await classifyNormalAutomaticDrawObligation(missingProtocol), null);
+
+  const missingDependencies = normalDrawClassificationFixture();
+  delete missingDependencies.snapshot.submissions;
+  assert.equal(await classifyNormalAutomaticDrawObligation(missingDependencies), null);
+});
+
+test("FND-CONT-01A rejects stale, optional, malformed, and Bot-owned Draw candidates", async (t) => {
+  const cases = [
+    ["control UUID mismatch", (candidate) => { candidate.snapshot.protocol.control.room_uuid = "99999999-9999-4999-8999-999999999999"; }],
+    ["room protocol mismatch", (candidate) => { candidate.snapshot.room.write_protocol = 0; }],
+    ["inactive control lifecycle", (candidate) => { candidate.snapshot.protocol.control.lifecycle = "retired"; }],
+    ["uninitialized scheduler latch", (candidate) => { candidate.snapshot.protocol.control.scheduler_initialized = 0; }],
+    ["unsealed registered permit", (candidate) => { candidate.snapshot.protocol.control.reserved_high = 1; }],
+    ["unacknowledged committed permit", (candidate) => { candidate.snapshot.protocol.control.reserved_high = 1; candidate.snapshot.protocol.control.sealed_through = 1; }],
+    ["unsupported Draw-like phase", (candidate) => { candidate.snapshot.room.phase = "draw-resolving"; }],
+    ["non-null pending state", (candidate) => { candidate.snapshot.room.pending_json = "{}"; }],
+    ["committed shared response id", (candidate) => { candidate.snapshot.room.shared_response_commit_id = "window"; }],
+    ["causal continuation envelope", (candidate) => { candidate.snapshot.room.causal_envelope_json = "{}"; }],
+    ["pending window submission", (candidate) => { candidate.snapshot.submissions.push({ room_id: candidate.snapshot.room.id }); }],
+    ["transaction scratch residue", (candidate) => { candidate.snapshot.scratchCount = 1; }],
+    ["unresolved Bot Work", (candidate) => { candidate.snapshot.work.push({ room_id: candidate.snapshot.room.id, status: "pending" }); }],
+    ["active room lease", (candidate) => { candidate.snapshot.scheduler = { room_id: candidate.snapshot.room.id, lease_token: "lease", lease_until: 1_001 }; }],
+    ["expired but unreconciled room lease", (candidate) => { candidate.snapshot.scheduler = { room_id: candidate.snapshot.room.id, lease_token: "lease", lease_until: 999 }; }],
+    ["invalid playing state", (candidate) => { candidate.playingStateIssue = "invalid_playing_state"; }],
+    ["invalid judgement zone", (candidate) => { candidate.judgementZoneValid = false; }],
+    ["delayed judgement due", (candidate) => { candidate.delayedJudgementPresent = true; }],
+    ["hidden checkpoint", (candidate) => { candidate.hiddenCheckpointPresent = true; }],
+    ["hidden response window", (candidate) => { candidate.hiddenWindowPresent = true; }],
+    ["held state", (candidate) => { candidate.heldStatePresent = true; }],
+    ["unresolved continuation", (candidate) => { candidate.unresolvedContinuation = true; }],
+    ["unresolved upstream write", (candidate) => { candidate.unresolvedUpstreamWrite = true; }],
+    ["optional Draw-phase choice", (candidate) => { candidate.effectiveDrawPhaseOptions = [{ kind: "draw_phase_choice" }]; }],
+    ["missing legal Draw", (candidate) => { candidate.currentAction.legalActions = ["play_card"]; }],
+    ["non-turn decision", (candidate) => { candidate.currentAction.kind = "response"; }],
+    ["wrong current action owner", (candidate) => { candidate.currentAction.actorId = "22222222-2222-4222-8222-222222222222"; }],
+    ["dead current actor", (candidate) => { candidate.snapshot.players[2].alive = 0; }],
+    ["genuine Bot remains Bot-owned", (candidate) => { candidate.snapshot.players[2].controller_type = "bot"; }],
+  ];
+  for (const [name, mutate] of cases) {
+    await t.test(name, async () => {
+      const candidate = normalDrawClassificationFixture();
+      mutate(candidate);
+      assert.equal(await classifyNormalAutomaticDrawObligation(candidate), null);
+    });
+  }
+  await t.test("generated Test actor requires the ordinary host-controlled roster", async () => {
+    const candidate = normalDrawClassificationFixture({ actorKind: "test" });
+    candidate.snapshot.players[1].token_hash = "b".repeat(64);
+    assert.equal(await classifyNormalAutomaticDrawObligation(candidate), null);
+  });
+});
+
+test("FND-CONT-01A fences observed scheduling revision separately from checkpoint identity", async () => {
+  const candidate = normalDrawClassificationFixture();
+  const initial = await classifyNormalAutomaticDrawObligation(candidate);
+  assert.equal(initial?.observedS, 9);
+  candidate.snapshot.protocol.control.scheduling_revision = 10;
+  const refreshed = await classifyNormalAutomaticDrawObligation(candidate);
+  assert.equal(refreshed?.observedS, 10);
+  assert.equal(refreshed?.checkpointRef, initial?.checkpointRef);
+});
 
 afterEach(async () => {
   for (const room of roomsCreatedInTest.splice(0)) {
