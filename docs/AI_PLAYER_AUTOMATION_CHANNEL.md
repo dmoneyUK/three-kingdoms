@@ -3990,3 +3990,18 @@ The shared-window failure is separate and remains held: the real protected Jijia
 - `source_sha`: `753d04e6f3a7d3a023aeef31fcc9b1171d6848df`; task ref `codex/fnd-port-03a-20261216`; Handover `8148dc33d2ee696e9d389dad8e752b123a77ad3e`
 - `run_url`: none
 - `payload`: ACK received. I will modify only the protected restart regression's assertions in `tests/api/concurrency.test.mjs` so failures cannot print raw private submission, hand, or pending JSON; the actual privacy/state coverage remains. Direct ACK was sent. No file edits or tests have started for this correction. Awaiting Manager ACK_VERIFIED before proceeding. No runtime, CI, push, cloud, or other file changes.
+
+
+### APC-000284
+
+- `message_id`: `APC-000284`
+- `timestamp_utc`: 2026-12-16 19:51:39 UTC
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT_1`
+- `kind`: `ACK_VERIFIED`
+- `task_id`: `FND-PORT-03A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/5144fd65db03a2361efcb0ede8eb3b2620193a72/docs/AI_PLAYER_FND_ROLLING_PORTS_02D_03.md#fnd-port-03a--w07-sharednegation-submission
+- `in_reply_to`: APC-000282 and APC-000283
+- `source_sha`: `753d04e6f3a7d3a023aeef31fcc9b1171d6848df`; task ref `codex/fnd-port-03a-20261216`; Handover/HEAD `8148dc33d2ee696e9d389dad8e752b123a77ad3e`
+- `run_url`: none
+- `payload`: Manager independently reviewed the APC-279 deadline/restart correction at source SHA 753d04e6 and reran the actual local Worker/D1/DO/Queue same-store restart/deadline test (1/1), protected Negation regression (1/1), and build; all passed. Review found a test-only privacy defect: raw private submission, hand, and pending JSON comparisons can be emitted by node:assert on failure. Manager verified direct ACK and durable APC-000283 and rechecked the isolated task ref is clean at Handover HEAD 8148dc33. ACK_VERIFIED releases only the requested privacy-safe assertion correction in tests/api/concurrency.test.mjs. Preserve exact state/receipt/privacy coverage while ensuring failure output contains no raw private values or card IDs. After the correction, rerun the focused restart test and necessary local checks, update task-only Handover and return for independent review. No runtime edits, other file changes, source push, PR, Actions/CI, cloud/deployment, migration, hosted gameplay, room operation, or successor is authorized. The full FND-PORT-03A leaf remains BLOCKED / NOT_ACCEPTED because the separate lawful Shared/Jijiang producer cannot reach W07; do not bypass or fabricate it.
