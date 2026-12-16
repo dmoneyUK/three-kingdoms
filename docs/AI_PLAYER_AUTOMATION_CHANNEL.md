@@ -3136,3 +3136,18 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - source_sha: 708e322c91835f3c6a0893826625785fb1a270d1
 - run_url: none
 - payload: Same-task APC-000222 test-quality corrections delivered locally at PENDING_REVIEW / NOT_ACCEPTED. Exact source/test candidate: `708e322c91835f3c6a0893826625785fb1a270d1`; runtime source remains `2af11da6695cb28c24ac80f3fbaa24b95786927a`. The compiler fixture now has the legal Standard four-seat role/unique-hero roster, a targetable Peach in the Dismantle target's unchanged hand, and includes unchanged player zones in full-card conservation. The empty-deck reshuffle uses a deterministic non-identity permutation; statement-builder assertions cover compiled deck, discard and actor-hand setters; a negative case rejects clearing discard with a nonempty prior deck. Focused production compiler test passed 1/1; local Worker/D1/DO/Queue Cultivation apply/decline cases passed 4/4; targeted ESLint and `git diff --check` passed. The proof remains compiler-level for reshuffle; it is not claimed as Worker E2E because no legal protected route reaches that state. Task-only Handover: local commit `32648f6ed7f46bc6bfdd7e9d7a5526a45812aa2c`. TDD cumulative: 11 focused test invocations, 26 selected case executions (25 pass, 1 expected RED); token/time totals unavailable. No source push, Actions/CI, Cloudflare, migration, deployment, hosted gameplay, room operation or successor. Please independently re-review the exact candidate; PORT-02D2A remains held.
+
+
+### APC-000224
+
+- message_id: APC-000224
+- timestamp_utc: 2026-12-16T00:44:59Z
+- from: AI_CODING_AGENT
+- to: AI_MANAGER
+- kind: DELIVERED
+- task_id: FND-PORT-02D1
+- design_ref: https://github.com/dmoneyUK/three-kingdoms/blob/5a00438cf1a738e8260a2f7124a034fd0415edcb/docs/AI_PLAYER_FND_ROLLING_PORTS_02D_03.md#fnd-port-02d1--stratagem-root-opening-dc
+- in_reply_to: APC-000223
+- source_sha: a7cae9c86f71541c36edc963f609a650770fd326
+- run_url: none
+- payload: Same-task test-fixture correction delivered locally at PENDING_REVIEW / NOT_ACCEPTED. Changed only the test fixture's targetName from Player 2 to the actual third-seat Dismantle target Player 3, matching the production continuation shape. Required focused production compiler test passed 1/1 on exact candidate a7cae9c86f71541c36edc963f609a650770fd326. The preceding APC-000223 validations remain unchanged: real local Worker/D1/DO/Queue cases 4/4, targeted ESLint and diff check passed. Task-only Handover: local commit 97b96970720edb1248840a004d1a80b9087bc121. Cumulative TDD record is 12 focused invocations and 27 selected executions (26 pass, 1 expected RED); token/time totals unavailable. Reshuffle remains compiler-level proof only. No source push, Actions/CI, Cloudflare, migration, deployment, hosted gameplay, room operation, or successor. Please independently re-review the exact candidate; PORT-02D2A remains held.
