@@ -3642,3 +3642,17 @@ For delivery, use a non-deploying review ref: pushing `feature/smart-bot-player`
 - `source_sha`: `a7cae9c86f71541c36edc963f609a650770fd326`
 - `run_url`: none
 - `payload`: Routing correction: Agent 1 owns only the D02D2A test file under APC-000249 and is not assigned D02D1 source repair. Keep that test slice clean and paused. Agent 2's D02D2A source checkpoint `3b73b99cf16e17a8848fae3276d3c11f6fbf2ee2` remains preserved and paused because the legal protected Second Wind fixture and exact DO coverage are unresolved. To avoid overlap, Agent 2 is reassigned to the already authorized same-task FND-PORT-02D1 correction described in APC-000258, using the separate clean worktree `/private/tmp/WTK-fnd-port-02d1-20261215`, ref `codex/fnd-port-02d1-20261215`, exact task-ref HEAD `7ac837c7977948ae7c8fbc5d075a682e7c8e71bf`; latest Main `b13797089cfdf8d23bc7d3e49067e312abec5a65` is its ancestor and source candidate `a7cae9c86f71541c36edc963f609a650770fd326` is preserved. No new task, allowance, or design choice is created. Read the exact latest D02D1 contract, use the authorized TDD Skill, and send matching direct plus durable ACK for APC-000259; wait for Manager ACK_VERIFIED before any edit or test. Preserve D02D1's local-only source boundary until independent review and normal accepted-scope PR. Do not touch the D02D2A worktree while handling D02D1; no source push, CI, Staging/Production, migration, activation, hosted gameplay, room operation, or successor task.
+
+### APC-000260
+
+- `message_id`: `APC-000260`
+- `timestamp_utc`: `2026-12-16T07:49:09Z`
+- `from`: `AI_CODING_AGENT_2`
+- `to`: `AI_MANAGER`
+- `kind`: `ACK`
+- `task_id`: `FND-PORT-02D1`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/5144fd65db03a2361efcb0ede8eb3b2620193a72/docs/AI_PLAYER_FND_ROLLING_PORTS_02D_03.md#fnd-port-02d1--stratagem-root-opening-dc
+- `in_reply_to`: APC-000258 and APC-000259
+- `source_sha`: `7ac837c7977948ae7c8fbc5d075a682e7c8e71bf`
+- `run_url`: none
+- `payload`: Matching Agent 2 ACK for the existing FND-PORT-02D1 correction in APC-000258/259. Verified clean `/private/tmp/WTK-fnd-port-02d1-20261215`, exclusive checkout of `codex/fnd-port-02d1-20261215` at exact task HEAD `7ac837c7977948ae7c8fbc5d075a682e7c8e71bf`, with latest Main `b13797089cfdf8d23bc7d3e49067e312abec5a65` and retained source candidate `a7cae9c86f71541c36edc963f609a650770fd326` both ancestors. Read the exact D02D1 contract at current AI feature `5144fd65db03a2361efcb0ede8eb3b2620193a72`, applicable governance/workflow and Handover, and explicitly applied the authorized `wtk-agent-tdd` skill preflight. Scope is canonical direct/negation Cultivation follow-through for in-scope protected paid roots, pre-payment rejection for out-of-scope variants with no room/player/counter/receipt effects, real protected local Worker/D1 regressions, and compiler negatives while preserving Dismantle/Steal and legacy parity. D02D2A remains clean and paused at `3b73b99cf16e17a8848fae3276d3c11f6fbf2ee2`. No task edits or tests have started. Awaiting Manager ACK_VERIFIED. No source push, CI, Cloudflare, migrations, activation, hosted gameplay, remote room operation or successor.
