@@ -60,9 +60,11 @@ import { bootstrapCanonicalLocalLobby, executeCanonicalLobbyOperation } from "./
 import { executeCanonicalHeroStart, executeCanonicalHeroChoice, executeCanonicalInitialDeal } from "./canonical/hero";
 import { executeCanonicalDrawTransition } from "./canonical/draw";
 import { executeCanonicalPlayTransition } from "./canonical/play";
+import { executeCanonicalStratagemContinueTransition, executeCanonicalStratagemRootTransition } from "./canonical/operations/play-root";
+import { canonicalCultivationHoldsRoot, canonicalCultivationResume } from "./canonical/registry";
 import { executeCanonicalHeartbeat } from "./canonical/heartbeat";
 import { readCanonicalSnapshot } from "./canonical/room-snapshot";
-import type { CanonicalSnapshot, CanonicalW04TransitionInput, CanonicalW05PlayInput } from "./canonical/contracts";
+import type { CanonicalSnapshot, CanonicalW04TransitionInput, CanonicalW05PlayInput, CanonicalW05StratagemContinueInput, CanonicalW05StratagemRootInput } from "./canonical/contracts";
 import { allowsLocalProtectedLobbyTest } from "./canonical/protocol";
 import { shouldLookupAuthenticatedSession } from "../internal-bot-session";
 import { emitBotDiagnostic, emitBotDecisionDiagnostic, emitTargetCardIssueDiagnostic, type BotDecisionCard, type BotDecisionDiagnosticContext,
@@ -3433,6 +3435,121 @@ async function commitCanonicalW05(room: RoomRow, actor: PlayerRow, principal: Bo
   return executeCanonicalPlayTransition(database,
     (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO,
     room.id, room.code, input);
+}
+
+class CanonicalStratagemRootFailure extends Error {
+  constructor(readonly status: 409 | 503) { super("The protected Stratagem root could not be committed."); }
+}
+
+type CanonicalStratagemRootState = {
+  physicalCard: Card;
+  effectiveCard: Card;
+  effect: DeferredStratagem;
+  targetId: string;
+  phase: string;
+  pending: Pending | null;
+  deck: Card[];
+  discard: Card[];
+  log: string[];
+  hand: Card[];
+  judgement: Card[];
+  skillStateJson?: string | null;
+  causalEnvelopeJson?: string | null;
+  destination: CanonicalW05StratagemRootInput["destination"];
+};
+
+type CanonicalStratagemRootContext = {
+  physicalCard: Card;
+  effectiveCard: Card;
+  effect: DeferredStratagem;
+  targetId: string;
+  principal: BotActionPrincipal | null;
+  botContext: BotExecutionContext | null;
+  hand: Card[];
+  deck: Card[];
+};
+
+type CanonicalStratagemContinueContext = {
+  expectedRoom: RoomRow;
+  choice: "apply" | "decline";
+  principal: BotActionPrincipal | null;
+  botContext: BotExecutionContext | null;
+};
+
+type CanonicalStratagemContinueState = {
+  phase: string;
+  pending: Pending | null;
+  deck: Card[];
+  discard: Card[];
+  log: string[];
+  hand: Card[];
+  judgement: Card[];
+  skillStateJson: string | null;
+  causalEnvelopeJson: string | null;
+};
+
+async function commitCanonicalStratagemRoot(room: RoomRow, actor: PlayerRow, players: PlayerRow[],
+  principal: BotActionPrincipal | null, state: CanonicalStratagemRootState, botContext: BotExecutionContext | null) {
+  if (room.turn_seat === null || !Number.isSafeInteger(room.turn_epoch) || !room.phase?.startsWith("play")
+    || room.pending_json !== null) throw new CanonicalStratagemRootFailure(409);
+  const now = Date.now();
+  const actionRevision = principal?.actionRevision ?? await actionRevisionFor(room, players, actor.id);
+  if (principal && (principal.actionRevision !== actionRevision || principal.roomId !== room.id || principal.botId !== actor.id)) {
+    throw new CanonicalStratagemRootFailure(409);
+  }
+  const input: CanonicalW05StratagemRootInput = {
+    kind: "w05_stratagem_root", effectKind: state.effect.kind as CanonicalW05StratagemRootInput["effectKind"],
+    destination: state.destination, actorId: actor.id, tokenHash: actor.token_hash, actionRevision,
+    expectedTurnSeat: room.turn_seat, expectedTurnEpoch: room.turn_epoch, expectedPhase: room.phase,
+    expectedPendingJson: null, physicalCard: state.physicalCard, effectiveCard: state.effectiveCard,
+    targetId: state.targetId, observedAtMs: now, phase: state.phase,
+    pendingJson: state.pending ? serializePending(state.pending) : null,
+    deckJson: JSON.stringify(state.deck), discardJson: JSON.stringify(state.discard),
+    logJson: JSON.stringify(state.log), skillStateJson: state.skillStateJson === undefined ? room.skill_state_json : state.skillStateJson,
+    causalEnvelopeJson: state.causalEnvelopeJson === undefined ? room.causal_envelope_json : state.causalEnvelopeJson,
+    handJson: JSON.stringify(state.hand), judgementJson: JSON.stringify(state.judgement), retiredNegationRows: [],
+    runtimeFence: principal?.runtimeFence ? { decisionId: principal.decisionId, actionRevision,
+      workLeaseToken: principal.runtimeFence.workLeaseToken, roomLeaseToken: principal.runtimeFence.roomLeaseToken, now } : null,
+  };
+  const result = await executeCanonicalStratagemRootTransition(db() as unknown as D1Database,
+    (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO,
+    room.id, room.code, input);
+  if (result.kind !== "committed") throw new CanonicalStratagemRootFailure(result.status);
+  recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: botEventIdFromCanonicalLog(state.log) ?? "" });
+  return result;
+}
+
+async function commitCanonicalStratagemContinue(actor: PlayerRow, players: PlayerRow[],
+  context: CanonicalStratagemContinueContext, state: CanonicalStratagemContinueState) {
+  const room = context.expectedRoom;
+  if (room.status !== "playing" || room.write_protocol !== 1 || room.phase !== "response"
+    || room.turn_seat === null || !Number.isSafeInteger(room.turn_epoch) || !room.pending_json
+    || actor.seat !== room.turn_seat || !actor.alive) throw new CanonicalStratagemRootFailure(409);
+  const now = Date.now();
+  const actionRevision = context.principal?.actionRevision ?? await actionRevisionFor(room, players, actor.id);
+  if (context.principal && (context.principal.actionRevision !== actionRevision
+    || context.principal.roomId !== room.id || context.principal.botId !== actor.id)) {
+    throw new CanonicalStratagemRootFailure(409);
+  }
+  const input: CanonicalW05StratagemContinueInput = {
+    kind: "w05_stratagem_continue", actorId: actor.id, tokenHash: actor.token_hash, actionRevision,
+    expectedTurnSeat: room.turn_seat, expectedTurnEpoch: room.turn_epoch, expectedPhase: "response",
+    expectedPendingJson: room.pending_json, observedAtMs: now, choice: context.choice,
+    phase: state.phase, pendingJson: state.pending ? serializePending(state.pending) : null,
+    deckJson: JSON.stringify(state.deck), discardJson: JSON.stringify(state.discard), logJson: JSON.stringify(state.log),
+    skillStateJson: state.skillStateJson, causalEnvelopeJson: state.causalEnvelopeJson,
+    handJson: JSON.stringify(state.hand), judgementJson: JSON.stringify(state.judgement),
+    runtimeFence: context.principal?.runtimeFence ? { decisionId: context.principal.decisionId, actionRevision,
+      workLeaseToken: context.principal.runtimeFence.workLeaseToken,
+      roomLeaseToken: context.principal.runtimeFence.roomLeaseToken, now } : null,
+  };
+  const result = await executeCanonicalStratagemContinueTransition(db() as unknown as D1Database,
+    (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO,
+    room.id, room.code, input);
+  if (result.kind !== "committed") throw new CanonicalStratagemRootFailure(result.status);
+  recordCanonicalBotCommit(context.botContext, room.id, "transition",
+    { kind: "event", id: botEventIdFromCanonicalLog(state.log) ?? "" });
+  return result;
 }
 
 /** Resolves only the normal Draw Phase draw; card effects use their own paths. */
@@ -8105,7 +8222,7 @@ async function settleNegationWindow(room: RoomRow, window: NegationWindowPending
   }
 }
 
-async function startNegation(room: RoomRow, source: PlayerRow, players: PlayerRow[], card: Card, targetName: string, effectTargetId: string, effect: DeferredStratagem, hand: Card[], deck: Card[], discard: Card[], log: string[], inheritedCausal?: CausalContext, createdEnvelope: CausalEnvelope | null = null): Promise<Card[]> {
+async function startNegation(room: RoomRow, source: PlayerRow, players: PlayerRow[], card: Card, targetName: string, effectTargetId: string, effect: DeferredStratagem, hand: Card[], deck: Card[], discard: Card[], log: string[], inheritedCausal?: CausalContext, createdEnvelope: CausalEnvelope | null = null, canonicalRoot?: CanonicalStratagemRootContext, botContext: BotExecutionContext | null = null, canonicalContinue?: CanonicalStratagemContinueContext): Promise<Card[]> {
   const holdUntilTargetedEffectFinishes = effect.kind === "dismantle" || effect.kind === "steal";
   const sequenceDiscard = holdUntilTargetedEffectFinishes ? discard.filter((discarded) => discarded.id !== card.id) : discard;
   const effectCardName = effect.kind === "dismantle" ? "Burning Bridges" : cardDefinition(card.kind).name;
@@ -8148,6 +8265,28 @@ async function startNegation(room: RoomRow, source: PlayerRow, players: PlayerRo
   const continuation: NegationContinuation = { kind: "negation", ...base, remainingIds: [], causal };
   const readyAfterEventId = latestDecisionPresentationEventId(log, base.resolutionId);
   const pending = createNegationWindow(players, source.seat, continuation, Date.now(), readyAfterEventId ?? undefined);
+  if (room.write_protocol === 1) {
+    if (canonicalContinue) {
+      await commitCanonicalStratagemContinue(source, players, canonicalContinue, {
+        phase: "response", pending, deck, discard: sequenceDiscard, log, hand,
+        judgement: parse<Card[]>(source.judgement_json, []), skillStateJson: room.skill_state_json,
+        causalEnvelopeJson: JSON.stringify(negationWindowEnvelope(envelope, continuation)),
+      });
+      return [];
+    }
+    if (!canonicalRoot) throw new CanonicalStratagemRootFailure(503);
+    await commitCanonicalStratagemRoot(room, source, players, canonicalRoot.principal, {
+      physicalCard: canonicalRoot.physicalCard, effectiveCard: canonicalRoot.effectiveCard,
+      effect: canonicalRoot.effect, targetId: canonicalRoot.targetId, phase: "response", pending,
+      deck, discard: sequenceDiscard, log, hand,
+      judgement: parse<Card[]>(source.judgement_json, []),
+      skillStateJson: room.skill_state_json,
+      causalEnvelopeJson: JSON.stringify(negationWindowEnvelope(envelope, continuation)),
+      destination: holdUntilTargetedEffectFinishes ? "held" : "discard",
+    }, botContext);
+    await advanceNegation(room.id);
+    return [];
+  }
   await db().batch([
     db().prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), source.id),
     db().prepare("DELETE FROM negation_window_submissions WHERE room_id = ?").bind(room.id),
@@ -8158,10 +8297,12 @@ async function startNegation(room: RoomRow, source: PlayerRow, players: PlayerRo
 }
 
 /** Opens the one generic card-use event before the original Stratagem continuation. */
-async function resumeNormalStratagemUse(room: RoomRow, source: PlayerRow, players: PlayerRow[], card: Card, effectTargetId: string, targetName: string, effect: DeferredStratagem, hand: Card[], deck: Card[], discard: Card[], log: string[], createdEnvelope: CausalEnvelope | null = null): Promise<Card[]> {
+async function resumeNormalStratagemUse(room: RoomRow, source: PlayerRow, players: PlayerRow[], card: Card, effectTargetId: string, targetName: string, effect: DeferredStratagem, hand: Card[], deck: Card[], discard: Card[], log: string[], createdEnvelope: CausalEnvelope | null = null, canonicalRoot?: CanonicalStratagemRootContext, botContext: BotExecutionContext | null = null, canonicalContinue?: CanonicalStratagemContinueContext): Promise<Card[]> {
   if (effect.kind === "group") {
     const nextPlayers = players.map((player) => player.id === source.id ? { ...player, hand_json: JSON.stringify(hand) } : player);
-    await beginGroupTarget(room, effect.pending, effect.pending.continuation, nextPlayers, discard, log, [db().prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), source.id), db().prepare("UPDATE rooms SET deck_json = ? WHERE id = ?").bind(JSON.stringify(deck), room.id)], createdEnvelope);
+    const writes = room.write_protocol === 1 ? [] : [db().prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), source.id), db().prepare("UPDATE rooms SET deck_json = ? WHERE id = ?").bind(JSON.stringify(deck), room.id)];
+    await beginGroupTarget(room, effect.pending, effect.pending.continuation, nextPlayers, discard, log, writes,
+      createdEnvelope, undefined, deck, botContext, undefined, canonicalRoot, canonicalContinue);
     return [];
   }
   if (effect.kind === "harvest") {
@@ -8175,14 +8316,33 @@ async function resumeNormalStratagemUse(room: RoomRow, source: PlayerRow, player
     const choosers = choosersInOrder.slice(0, draw.drawn.length);
     nextLog = addHistory(nextLog, `${source.name} reveals ${draw.drawn.length} card${draw.drawn.length === 1 ? "" : "s"} for Bumper Harvest. ${choosers[0]?.name ?? "No player"} resolves first.`);
     if (!choosers.length || !draw.drawn.length) {
-      await db().prepare("UPDATE rooms SET phase = ?, pending_json = NULL, deck_json = ?, discard_json = ?, log_json = ? WHERE id = ?")
-        .bind(room.phase, JSON.stringify(nextDeck), JSON.stringify(nextDiscard), JSON.stringify(nextLog), room.id).run();
+      if (room.write_protocol === 1) {
+        const settledDiscard = draw.drawn.length ? nextDiscard : [...nextDiscard, card];
+        const next = {
+          phase: room.phase ?? "play", pending: null,
+          deck: nextDeck, discard: settledDiscard, log: nextLog, hand,
+          judgement: parse<Card[]>(source.judgement_json, []), skillStateJson: room.skill_state_json,
+          causalEnvelopeJson: room.causal_envelope_json,
+        };
+        if (canonicalContinue) await commitCanonicalStratagemContinue(source, players, canonicalContinue, next);
+        else if (canonicalRoot) await commitCanonicalStratagemRoot(room, source, players, canonicalRoot.principal, {
+          ...next, physicalCard: canonicalRoot.physicalCard, effectiveCard: canonicalRoot.effectiveCard,
+          effect: canonicalRoot.effect, targetId: canonicalRoot.targetId, destination: "discard",
+        }, botContext);
+        else throw new CanonicalStratagemRootFailure(503);
+      } else {
+        await db().prepare("UPDATE rooms SET phase = ?, pending_json = NULL, deck_json = ?, discard_json = ?, log_json = ? WHERE id = ?")
+          .bind(room.phase, JSON.stringify(nextDeck), JSON.stringify(nextDiscard), JSON.stringify(nextLog), room.id).run();
+      }
     } else {
       const participantIds = choosers.map((player) => player.id);
       const progress = initialHarvestProgress(source.id, participantIds, effect.rootEventId, effect.rootResolutionId, effect.rootCardId);
       nextLog = attachBumperHarvestRootFrame(nextLog, effect.rootEventId, source.id, effect.rootCardId, progress.causal.interactionId, progress.causal.frameId);
       const harvest: HarvestPending = { kind: "harvest", sourceId: source.id, actorId: choosers[0].id, remainingIds: participantIds.slice(1), revealed: draw.drawn, revealEventId, availableIds: draw.drawn.map((revealed) => revealed.id), choices: [], resumePhase: room.phase ?? "play", reason: "Choose 1 revealed card from Bumper Harvest", causal: progress.causal, participantProgress: progress.participantProgress, heldCards: [card] };
-      await beginHarvestTarget({ ...room, causal_envelope_json: JSON.stringify(progress.causalEnvelope) }, harvest, players.map((player) => player.id === source.id ? { ...player, hand_json: JSON.stringify(hand) } : player), nextDeck, nextDiscard, nextLog, [db().prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), source.id)], progress.causalEnvelope);
+      const writes = room.write_protocol === 1 ? [] : [db().prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), source.id)];
+      await beginHarvestTarget({ ...room, causal_envelope_json: JSON.stringify(progress.causalEnvelope) }, harvest,
+        players.map((player) => player.id === source.id ? { ...player, hand_json: JSON.stringify(hand) } : player),
+        nextDeck, nextDiscard, nextLog, writes, progress.causalEnvelope, canonicalRoot, canonicalContinue);
     }
     return [];
   }
@@ -8208,24 +8368,49 @@ async function resumeNormalStratagemUse(room: RoomRow, source: PlayerRow, player
       from: { zone: "HAND", ownerId: source.id },
       to: { zone: "JUDGEMENT", ownerId: source.id },
     });
+    if (room.write_protocol === 1) {
+      const next = {
+        phase: room.phase ?? "play", pending: null,
+        deck, discard: discard.filter((candidate) => candidate.id !== card.id), log: nextLog, hand,
+        judgement, skillStateJson: room.skill_state_json,
+        causalEnvelopeJson: JSON.stringify(judgementRoot.envelope),
+      };
+      if (canonicalContinue) await commitCanonicalStratagemContinue(source, players, canonicalContinue, next);
+      else if (canonicalRoot) await commitCanonicalStratagemRoot(room, source, players, canonicalRoot.principal, {
+        ...next, physicalCard: canonicalRoot.physicalCard, effectiveCard: canonicalRoot.effectiveCard,
+        effect: canonicalRoot.effect, targetId: canonicalRoot.targetId, destination: "judgement",
+      }, botContext);
+      else throw new CanonicalStratagemRootFailure(503);
+      return [];
+    }
     await db().batch([
       db().prepare("UPDATE players SET hand_json = ?, judgement_json = ? WHERE id = ?").bind(JSON.stringify(hand), JSON.stringify(judgement), source.id),
       db().prepare("UPDATE rooms SET phase = ?, pending_json = NULL, deck_json = ?, discard_json = ?, log_json = ? WHERE id = ?").bind(room.phase, JSON.stringify(deck), JSON.stringify(discard.filter((candidate) => candidate.id !== card.id)), JSON.stringify(nextLog), room.id),
     ]);
     return [];
   }
-  return startNegation(room, source, players, card, targetName, effectTargetId, effect, hand, deck, discard, log, effect.kind === "duel" ? effect.pending.causal : undefined, createdEnvelope);
+  if (room.write_protocol === 1 && !canonicalRoot) throw new CanonicalStratagemRootFailure(503);
+  return startNegation(room, source, players, card, targetName, effectTargetId, effect, hand, deck, discard, log, effect.kind === "duel" ? effect.pending.causal : undefined, createdEnvelope, canonicalRoot, botContext);
 }
 
-async function beginStratagemUse(room: RoomRow, source: PlayerRow, players: PlayerRow[], physicalCard: Card, effectiveCard: Card, targetName: string, effectTargetId: string, effect: DeferredStratagem, hand: Card[], deck: Card[], discard: Card[], log: string[], createdEnvelope: CausalEnvelope | null = null, botContext: BotExecutionContext | null = null): Promise<Card[]> {
+async function beginStratagemUse(room: RoomRow, source: PlayerRow, players: PlayerRow[], physicalCard: Card, effectiveCard: Card, targetName: string, effectTargetId: string, effect: DeferredStratagem, hand: Card[], deck: Card[], discard: Card[], log: string[], createdEnvelope: CausalEnvelope | null = null, botContext: BotExecutionContext | null = null, principal: BotActionPrincipal | null = null): Promise<Card[]> {
   const context = { event: "stratagem_used" as const, sourceId: source.id, sourceEquipment: equipmentCards(source), sourceHand: hand, playerId: source.id, hero: source.hero, effectiveCard };
   const options = getTriggeredEffects(context);
+  const canonicalRoot: CanonicalStratagemRootContext | undefined = room.write_protocol === 1 ? {
+    physicalCard, effectiveCard, effect, targetId: effectTargetId, principal, botContext, hand, deck,
+  } : undefined;
   if (!options.length) {
-    const result = await resumeNormalStratagemUse(room, source, players, effectiveCard, effectTargetId, targetName, effect, hand, deck, discard, log, createdEnvelope);
-    recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: botEventIdFromCanonicalLog(log) ?? "" });
+    if (room.write_protocol === 1 && !canonicalRoot) throw new CanonicalStratagemRootFailure(503);
+    const result = await resumeNormalStratagemUse(room, source, players, effectiveCard, effectTargetId, targetName,
+      effect, hand, deck, discard, log, createdEnvelope, canonicalRoot, botContext);
+    if (room.write_protocol !== 1) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "event", id: botEventIdFromCanonicalLog(log) ?? "" });
     return result;
   }
-  const physicalCardWasDiscarded = discard.some((card) => card.id === physicalCard.id);
+  const protectedResume = canonicalRoot && canonicalCultivationResume(effect.kind);
+  if (canonicalRoot && !protectedResume) throw new CanonicalStratagemRootFailure(503);
+  const heldCultivationRoot = canonicalRoot && canonicalCultivationHoldsRoot(effect.kind);
+  const triggerDiscard = heldCultivationRoot ? discard.filter((card) => card.id !== physicalCard.id) : discard;
+  const physicalCardWasDiscarded = triggerDiscard.some((card) => card.id === physicalCard.id);
   const continuation: StratagemUsedTriggerContinuation = {
     kind: "stratagem_used_event",
     sourceId: source.id,
@@ -8235,7 +8420,7 @@ async function beginStratagemUse(room: RoomRow, source: PlayerRow, players: Play
     targetName,
     effectTargetId,
     effect,
-    resume: effect.kind === "group" || effect.kind === "harvest" || effect.kind === "lightning" ? "direct" : "negation",
+    resume: protectedResume || (effect.kind === "group" || effect.kind === "harvest" || effect.kind === "lightning" ? "direct" : "negation"),
     resumePhase: room.phase ?? "play",
   };
   const presentation = addLogWithId(log, `${source.name} may use Cultivation after using ${cardDefinition(effectiveCard.kind).name}, or decline.`);
@@ -8247,6 +8432,17 @@ async function beginStratagemUse(room: RoomRow, source: PlayerRow, players: Play
     deadline: nextResponseDeadline(source),
     continuation,
   }, presentation.log, presentation.eventId);
+  if (room.write_protocol === 1) {
+    if (!canonicalRoot) throw new CanonicalStratagemRootFailure(503);
+    await commitCanonicalStratagemRoot(room, source, players, principal, {
+      physicalCard, effectiveCard, effect, targetId: effectTargetId,
+      phase: "response", pending, deck, discard: triggerDiscard, log: presentation.log, hand,
+      judgement: parse<Card[]>(source.judgement_json, []), skillStateJson: room.skill_state_json,
+      causalEnvelopeJson: JSON.stringify(createdEnvelope ?? parseCausalEnvelope(room.causal_envelope_json)),
+      destination: heldCultivationRoot ? "held" : "discard",
+    }, botContext);
+    return [];
+  }
   const committed = await db().batch([
     db().prepare("UPDATE players SET hand_json = ? WHERE id = ?").bind(JSON.stringify(hand), source.id),
     causalRoomStateWrite(room.id, { phase: "response", pending, deck, discard, log: presentation.log, causalEnvelope: createdEnvelope ?? parseCausalEnvelope(room.causal_envelope_json) }),
@@ -8255,21 +8451,36 @@ async function beginStratagemUse(room: RoomRow, source: PlayerRow, players: Play
   return [];
 }
 
-async function resumeStratagemUse(room: RoomRow, continuation: StratagemUsedTriggerContinuation, players: PlayerRow[], deck: Card[], discard: Card[], log: string[]) {
+async function resumeStratagemUse(room: RoomRow, continuation: StratagemUsedTriggerContinuation, players: PlayerRow[], deck: Card[], discard: Card[], log: string[], canonicalContinue?: CanonicalStratagemContinueContext) {
   const source = players.find((player) => player.id === continuation.sourceId && player.alive);
-  if (!source) return [];
+  if (!source) {
+    if (canonicalContinue) throw new CanonicalStratagemRootFailure(409);
+    return [];
+  }
   const hand = parse<Card[]>(source.hand_json, []);
   const needsDiscardCard = continuation.physicalCardWasDiscarded && continuation.effect.kind !== "dismantle" && continuation.effect.kind !== "steal";
-  const resumedDiscard = needsDiscardCard && !discard.some((card) => card.id === continuation.effectiveCard.id) ? [...discard, continuation.effectiveCard] : discard;
+  const resumedDiscard = room.write_protocol !== 1 && needsDiscardCard && !discard.some((card) => card.id === continuation.effectiveCard.id)
+    ? [...discard, continuation.effectiveCard] : discard;
   const resumedRoom = { ...room, phase: continuation.resumePhase, pending_json: null, deck_json: JSON.stringify(deck), discard_json: JSON.stringify(resumedDiscard), log_json: JSON.stringify(log) };
   if (continuation.resume === "direct") {
+    if (room.write_protocol === 1) {
+      if (!canonicalContinue || canonicalCultivationResume(continuation.effect.kind) !== "direct") {
+        throw new CanonicalStratagemRootFailure(503);
+      }
+      return resumeNormalStratagemUse(resumedRoom, source, players, continuation.effectiveCard,
+        continuation.effectTargetId, continuation.targetName, continuation.effect, hand, deck, resumedDiscard, log,
+        null, undefined, canonicalContinue.botContext, canonicalContinue);
+    }
     const heldCards = continuation.effect.kind === "group" || continuation.effect.kind === "harvest" ? [continuation.effectiveCard] : undefined;
     const direct: NegationContinuation = { kind: "negation", sourceId: source.id, remainingIds: [], negated: false, cardName: cardDefinition(continuation.effectiveCard.kind).name, effectTargetId: continuation.effectTargetId, resumePhase: continuation.resumePhase, effect: continuation.effect, ...(heldCards ? { heldCards } : {}) };
     await db().prepare("UPDATE rooms SET phase = 'resolving', pending_json = NULL, deck_json = ?, discard_json = ?, log_json = ? WHERE id = ?")
       .bind(JSON.stringify(deck), JSON.stringify(resumedDiscard), JSON.stringify(log), room.id).run();
     return resolveDeferredStratagem(room.id, direct);
   }
-  return startNegation(resumedRoom, source, players, continuation.effectiveCard, continuation.targetName, continuation.effectTargetId, continuation.effect, hand, deck, resumedDiscard, log);
+  return startNegation(resumedRoom, source, players, continuation.effectiveCard, continuation.targetName,
+    continuation.effectTargetId, continuation.effect, hand, deck, resumedDiscard, log,
+    canonicalContinue && continuation.effect.kind === "duel" ? continuation.effect.pending.causal : undefined,
+    null, undefined, canonicalContinue?.botContext ?? null, canonicalContinue);
 }
 
 /** Reveals one Godess of Luo River card and gives Necromancy its canonical pre-result window. */
@@ -9272,15 +9483,17 @@ function nextGroupResponse(response: ResponsePending, continuation: GroupContinu
   } satisfies ResponsePending;
 }
 
-async function beginGroupTarget(room: RoomRow, response: ResponsePending, continuation: GroupContinuation, players: PlayerRow[], discard: Card[], log: string[], writes: D1PreparedStatement[] = [], createdEnvelope: CausalEnvelope | null = null, expectedCheckpointJson?: string, checkpointDeck?: Card[], botContext: BotExecutionContext | null = null, checkpointEventId?: string) {
+async function beginGroupTarget(room: RoomRow, response: ResponsePending, continuation: GroupContinuation, players: PlayerRow[], discard: Card[], log: string[], writes: D1PreparedStatement[] = [], createdEnvelope: CausalEnvelope | null = null, expectedCheckpointJson?: string, checkpointDeck?: Card[], botContext: BotExecutionContext | null = null, checkpointEventId?: string, canonicalRoot?: CanonicalStratagemRootContext, canonicalContinue?: CanonicalStratagemContinueContext) {
   const actor = players.find((player) => player.id === response.actorId && player.alive);
   const source = players.find((player) => player.id === continuation.sourceId);
   if (!actor || !source) {
+    if (canonicalContinue) throw new CanonicalStratagemRootFailure(409);
     await finishGroupStep(room, response, continuation, players, discard, log, writes, undefined, botContext,
       expectedCheckpointJson, checkpointDeck);
     return;
   }
   const activeContinuation = beginGroupParticipant(continuation, actor.id, players);
+  if (canonicalContinue && continuation.cardKind === "SkyPiercingHalberdAttack") throw new CanonicalStratagemRootFailure(503);
   const activeResponse = { ...response, continuation: activeContinuation } as GroupResponsePending;
   const parentEnvelope = createdEnvelope ?? parseCausalEnvelope(room.causal_envelope_json);
   if (continuation.cardKind === "SkyPiercingHalberdAttack") {
@@ -9369,6 +9582,26 @@ async function beginGroupTarget(room: RoomRow, response: ResponsePending, contin
   const negationEnvelope = negationWindowEnvelope(groupEnvelope, negationContinuation);
   const negationWindow = createNegationWindow(players, startSeat, negationContinuation, Date.now(), activeResponse.readyAfterEventId ?? undefined);
   if (expectedCheckpointJson === undefined) {
+    if (room.write_protocol === 1 && canonicalContinue && checkpointDeck) {
+      await commitCanonicalStratagemContinue(source, players, canonicalContinue, {
+        phase: "response", pending: negationWindow, deck: checkpointDeck, discard, log,
+        hand: parse<Card[]>(source.hand_json, []), judgement: parse<Card[]>(source.judgement_json, []),
+        skillStateJson: room.skill_state_json, causalEnvelopeJson: JSON.stringify(negationEnvelope),
+      });
+      return;
+    }
+    if (room.write_protocol === 1 && canonicalRoot) {
+      await commitCanonicalStratagemRoot(room, source, players, canonicalRoot.principal, {
+        physicalCard: canonicalRoot.physicalCard, effectiveCard: canonicalRoot.effectiveCard,
+        effect: canonicalRoot.effect, targetId: canonicalRoot.targetId, phase: "response", pending: negationWindow,
+        deck: canonicalRoot.deck, discard, log, hand: canonicalRoot.hand,
+        judgement: parse<Card[]>(source.judgement_json, []), skillStateJson: room.skill_state_json,
+        causalEnvelopeJson: JSON.stringify(negationEnvelope), destination: "held",
+      }, botContext);
+      await advanceNegation(room.id);
+      return;
+    }
+    if (room.write_protocol === 1) throw new CanonicalStratagemRootFailure(503);
     writes.push(db().prepare("DELETE FROM negation_window_submissions WHERE room_id = ?").bind(room.id));
     writes.push(causalRoomStateWrite(room.id, { phase: "response", pending: negationWindow, discard, log, causalEnvelope: negationEnvelope }));
   } else {
@@ -9750,14 +9983,16 @@ function bumperHarvestSettlementProofFor(
   return { semantics: "PROVEN", rootEventId, rootResolutionId, interactionId, rootFrameId, sourceId: pending.sourceId, participants: terminalParticipants };
 }
 
-async function beginHarvestTarget(room: RoomRow, pending: HarvestPending, players: PlayerRow[], deck: Card[], discard: Card[], log: string[], writes: D1PreparedStatement[] = [], createdEnvelope: CausalEnvelope | null = null) {
+async function beginHarvestTarget(room: RoomRow, pending: HarvestPending, players: PlayerRow[], deck: Card[], discard: Card[], log: string[], writes: D1PreparedStatement[] = [], createdEnvelope: CausalEnvelope | null = null, canonicalRoot?: CanonicalStratagemRootContext, canonicalContinue?: CanonicalStratagemContinueContext) {
   if (!harvestAvailableIds(pending).length) {
+    if (canonicalContinue) throw new CanonicalStratagemRootFailure(409);
     await queueHarvestCompletion(room, pending, deck, discard, log, writes, createdEnvelope);
     return;
   }
   const actor = players.find((player) => player.id === pending.actorId && player.alive);
   const source = players.find((player) => player.id === pending.sourceId);
   if (!actor || !source) {
+    if (canonicalContinue) throw new CanonicalStratagemRootFailure(409);
     const advanced = advanceHarvestPending(pending, players);
     if (advanced.next) return beginHarvestTarget(room, advanced.next, players, deck, discard, log, writes, createdEnvelope);
     await queueHarvestCompletion(room, advanced.pending, deck, discard, log, writes, createdEnvelope);
@@ -9804,6 +10039,32 @@ async function beginHarvestTarget(room: RoomRow, pending: HarvestPending, player
     ...(negationCausal ? { causal: negationCausal } : {}),
   };
   const negationWindow = createNegationWindow(players, actor.seat, negationContinuation, Date.now(), pending.readyAfterEventId ?? undefined);
+  if (room.write_protocol === 1) {
+    if (canonicalContinue) {
+      await commitCanonicalStratagemContinue(source, players, canonicalContinue, {
+        phase: "response", pending: negationWindow, deck, discard, log,
+        hand: parse<Card[]>(source.hand_json, []), judgement: parse<Card[]>(source.judgement_json, []),
+        skillStateJson: room.skill_state_json,
+        causalEnvelopeJson: JSON.stringify(negationWindowEnvelope(causalEnvelope, negationContinuation)),
+      });
+      return;
+    }
+    if (!canonicalRoot) throw new CanonicalStratagemRootFailure(503);
+    await commitCanonicalStratagemRoot(room, source, players, canonicalRoot.principal, {
+      physicalCard: canonicalRoot.physicalCard, effectiveCard: canonicalRoot.effectiveCard,
+      effect: canonicalRoot.effect, targetId: canonicalRoot.targetId, phase: "response", pending: negationWindow,
+      deck, discard, log, hand: canonicalRoot.hand,
+      judgement: parse<Card[]>(source.judgement_json, []), skillStateJson: room.skill_state_json,
+      causalEnvelopeJson: JSON.stringify(negationWindowEnvelope(causalEnvelope, negationContinuation)),
+      destination: "held",
+    }, canonicalRoot.botContext);
+    const facts = harvestIssueFacts(room, pending, players, actor.seat);
+    await emitBotProgressIssueDiagnostic(botIssueDiagnostics(room.id, room.code), facts, {
+      stage: "harvest_negation_opened", result: "opened", deadlineState: "negation", candidateCount: facts.availableCount,
+    });
+    await advanceNegation(room.id);
+    return;
+  }
   writes.push(db().prepare("DELETE FROM negation_window_submissions WHERE room_id = ?").bind(room.id));
   writes.push(causalRoomStateWrite(room.id, { phase: "response", pending: negationWindow, deck, discard, log, causalEnvelope: negationWindowEnvelope(causalEnvelope, negationContinuation) }));
   if (writes.length) await db().batch(writes);
@@ -14029,7 +14290,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
             }, hostileTargetMeta(liveRoom, [target.id]))
             : addCardEventWithId(log, liveMe.name, physicalCard, target.name, "play", true, hostileTargetMeta(liveRoom, [target.id]));
           log = addLog(presentation.log, `${liveMe.name} uses Captivating to play ${physicalCard.rank}${physicalCard.suit} as Overindulgence on ${target.name}.`);
-          await beginStratagemUse(liveRoom, { ...liveMe, hand_json: JSON.stringify(hand) }, livePlayers, physicalCard, delayed, target.name, target.id, { kind: "overindulgence", targetId: target.id, cardId: delayed.id }, hand, deck, discard, log, null, botContext);
+          await beginStratagemUse(liveRoom, { ...liveMe, hand_json: JSON.stringify(hand) }, livePlayers, physicalCard, delayed, target.name, target.id, { kind: "overindulgence", targetId: target.id, cardId: delayed.id }, hand, deck, discard, log, null, botContext, internalBot);
         }
       } else if (execution.outcome.kind === "give_cards") {
         const target = livePlayers.find((player) => player.id === execution.outcome.targetId && player.alive);
@@ -14102,7 +14363,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
             ? addCardEventWithPublicEffect(log, liveMe.name, card, target.name, "play", proof, pressure)
             : addCardEventWithId(log, liveMe.name, card, target.name, "play", true, pressure);
           const qixiLog = addLog(presentation.log, `${liveMe.name} uses Ambushment as Burning Bridges on ${target.name}.`);
-          await beginStratagemUse(liveRoom, { ...liveMe, hand_json: JSON.stringify(hand) }, livePlayers, card, card, target.name, target.id, { kind: "dismantle", targetId: target.id }, hand, deck, discard, qixiLog, null, botContext);
+          await beginStratagemUse(liveRoom, { ...liveMe, hand_json: JSON.stringify(hand) }, livePlayers, card, card, target.name, target.id, { kind: "dismantle", targetId: target.id }, hand, deck, discard, qixiLog, null, botContext, internalBot);
         }
       } else if (execution.outcome.kind === "fanjian") {
         const target = livePlayers.find((player) => player.id === execution.outcome.targetId && player.alive);
@@ -14340,17 +14601,29 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       if (action === "apply_trigger" && (!triggerExecution || !available.some((option) => option.effectId === triggerExecution.effectId) || triggerExecution.outcome.kind !== "draw_cards" || triggerExecution.outcome.amount !== 1)) {
         return json({ error: "That Cultivation decision is no longer available.", stale: true, room: await roomState(code, token) }, 409);
       }
-      const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
-      if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Cultivation decision has already resolved.", stale: true, room: await roomState(code, token) }, 409);
-      recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
+      if (liveRoom.write_protocol === 1 && canonicalCultivationResume(continuation.effect.kind) !== continuation.resume) {
+        throw new CanonicalStratagemRootFailure(503);
+      }
+      const canonicalContinue = liveRoom.write_protocol === 1
+        ? { expectedRoom: liveRoom, choice: action === "apply_trigger" ? "apply" as const : "decline" as const,
+          principal: internalBot, botContext }
+        : undefined;
+      if (!canonicalContinue) {
+        const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
+        if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Cultivation decision has already resolved.", stale: true, room: await roomState(code, token) }, 409);
+        recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
+      }
       let deck = parse<Card[]>(liveRoom.deck_json, []);
       let discard = parse<Card[]>(liveRoom.discard_json, []);
       let log = parse<string[]>(liveRoom.log_json, []);
       let nextPlayers = players;
       if (action === "apply_trigger") {
-        const draw = drawCards(deck, discard, 1, log);
+        const retained = canonicalContinue && deck.length === 0
+          && (continuation.effect.kind === "overindulgence" || continuation.effect.kind === "rations_depleted")
+          ? discard.filter((card) => card.id === continuation.physicalCardId) : [];
+        const draw = drawCards(deck, retained.length ? discard.filter((card) => card.id !== continuation.physicalCardId) : discard, 1, log);
         deck = draw.deck;
-        discard = draw.discard;
+        discard = [...draw.discard, ...retained];
         log = draw.log;
         let nextHand = parse<Card[]>(source.hand_json, []);
         if (draw.drawn.length) {
@@ -14369,7 +14642,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       } else {
         log = addLog(log, `${source.name} declines Cultivation; the Stratagem continues.`);
       }
-      await resumeStratagemUse({ ...liveRoom, phase: "resolving", pending_json: null }, continuation, nextPlayers, deck, discard, log);
+      await resumeStratagemUse({ ...liveRoom, phase: "resolving", pending_json: null }, continuation, nextPlayers, deck, discard, log, canonicalContinue);
       return json({ room: await roomState(code, token) });
     }
     if (liveRoom && trigger && continuation?.kind === "turn_end_event" && trigger.actorId === me.id) {
@@ -16651,21 +16924,21 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         else await maybeOpenHandLossTrigger(room.id, me.id, beforeHand);
         }
       } else if (card.kind === "DrawTwo" && !playableAttack) {
-        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+        if (liveRoom.write_protocol !== 1 && !await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id); discard.push(card); log = addCardEvent(log, me.name, card);
         const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
-        drawnCards = await beginStratagemUse(liveRoom, me, rows.results ?? [], card, card, me.name, me.id, { kind: "draw_two", cardId: card.id }, hand, deck, discard, log, null, botContext);
+        drawnCards = await beginStratagemUse(liveRoom, me, rows.results ?? [], card, card, me.name, me.id, { kind: "draw_two", cardId: card.id }, hand, deck, discard, log, null, botContext, internalBot);
       } else if (card.kind === "Oath" && !playableAttack) {
         const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
-        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+        if (liveRoom.write_protocol !== 1 && !await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id); discard.push(card);
         log = addCardEvent(log, me.name, card, "All living players"); log = addLog(log, `${me.name} plays Oath of the Peach Garden.`);
-        await beginStratagemUse(liveRoom, me, rows.results ?? [], card, card, "all living players", me.id, { kind: "oath" }, hand, deck, discard, log, null, botContext);
+        await beginStratagemUse(liveRoom, me, rows.results ?? [], card, card, "all living players", me.id, { kind: "oath" }, hand, deck, discard, log, null, botContext, internalBot);
       } else if (card.kind === "BumperHarvest" && !playableAttack) {
         const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
         const players = rows.results ?? []; const choosersInOrder = playersInTurnOrder(players, me.seat);
         if (!choosersInOrder.length) return json({ error: "There are no living characters to take part in Bumper Harvest." }, 409);
-        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+        if (liveRoom.write_protocol !== 1 && !await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id);
         const rootResolutionId = crypto.randomUUID();
         const root = addCardEventWithId(log, me.name, card, "All living players", "play", true, {
@@ -16678,12 +16951,12 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
           rootEventId: root.eventId,
           rootResolutionId,
           rootCardId: card.id,
-        }, hand, deck, discard, root.log, null, botContext);
+        }, hand, deck, discard, root.log, null, botContext, internalBot);
       } else if ((card.kind === "BarbarianInvasion" || card.kind === "RainingArrows") && !playableAttack) {
         const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>(); const players = rows.results ?? [];
         const targets = playersInTurnOrder(players, me.seat).filter((player) => player.id !== me.id);
         if (!targets.length) return json({ error: "There are no other living characters to target." }, 409);
-        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+        if (liveRoom.write_protocol !== 1 && !await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id);
         const requiredKind = card.kind === "BarbarianInvasion" ? "Attack" : "Dodge"; const cardName = card.kind === "BarbarianInvasion" ? "Barbarian Invasion" : "Raining Arrows";
         const orderedTargetIds = targets.map((player) => player.id);
@@ -16691,23 +16964,23 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         log = addLog(presentation.log, `${me.name} plays ${cardName}.`);
         const groupCreation = groupResponseDecision(card.kind, "GROUP", me.id, targets[0].id, orderedTargetIds, orderedTargetIds.slice(1), requiredKind, liveRoom.phase, `Respond to ${cardName}: select ${requiredKind} or take 1 damage`, nextResponseDeadline(targets[0]), [card], latestResolutionId(log), [card], undefined, presentation.eventId);
         const pending = withPresentationBarrier(groupCreation.value, log, presentation.eventId);
-        await beginStratagemUse(liveRoom, me, players, card, card, "all other players", targets[0].id, { kind: "group", pending }, hand, deck, discard, log, groupCreation.createdEnvelope, botContext);
+        await beginStratagemUse(liveRoom, me, players, card, card, "all other players", targets[0].id, { kind: "group", pending }, hand, deck, discard, log, groupCreation.createdEnvelope, botContext, internalBot);
       } else if (card.kind === "Lightning" && !playableAttack) {
         if (parse<Card[]>(me.judgement_json, []).some((delayed) => delayed.kind === "Lightning")) return json({ error: "You already have Lightning in your Judgement Zone." }, 409);
-        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+        if (liveRoom.write_protocol !== 1 && !await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id); discard.push(card);
         log = addCardEvent(log, me.name, card); log = addLog(log, `${me.name} plays Lightning into their own Judgement Zone.`);
-        await beginStratagemUse(liveRoom, me, (await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>()).results ?? [], card, card, me.name, me.id, { kind: "lightning", targetId: me.id, cardId: card.id }, hand, deck, discard, log, null, botContext);
+        await beginStratagemUse(liveRoom, me, (await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>()).results ?? [], card, card, me.name, me.id, { kind: "lightning", targetId: me.id, cardId: card.id }, hand, deck, discard, log, null, botContext, internalBot);
       } else if (card.kind === "Overindulgence" && !playableAttack) {
         const targetId = String(body.targetId ?? ""); const target = await db.prepare("SELECT * FROM players WHERE room_id = ? AND id = ?").bind(room.id, targetId).first<PlayerRow>();
         if (!target || !target.alive || target.id === me.id) return json({ error: "Choose another living character for Overindulgence." }, 400);
         const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>(); const players = rows.results ?? [];
         const targetEvaluation = evaluatePlayTarget(playTargetPlayers(players), me.id, target.id, { mode: "card", cardId: card.id, effectiveKind: card.kind });
         if (!targetEvaluation.eligible) return json({ error: playTargetFailureFor(targetEvaluation.rejection, card.kind, target) }, 409);
-        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+        if (liveRoom.write_protocol !== 1 && !await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id); discard.push(card);
         log = addCardEvent(log, me.name, card, target.name, "play", true, hostileTargetMeta(liveRoom, [target.id])); log = addLog(log, `${me.name} plays Overindulgence on ${target.name}.`);
-        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "overindulgence", targetId: target.id, cardId: card.id }, hand, deck, discard, log, null, botContext);
+        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "overindulgence", targetId: target.id, cardId: card.id }, hand, deck, discard, log, null, botContext, internalBot);
       } else if (card.kind === "RationsDepleted" && !playableAttack) {
         const targetId = String(body.targetId ?? ""); const target = await db.prepare("SELECT * FROM players WHERE room_id = ? AND id = ?").bind(room.id, targetId).first<PlayerRow>();
         if (!target || !target.alive || target.id === me.id) return json({ error: "Choose another living character for Rations Depleted." }, 400);
@@ -16715,27 +16988,27 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         const players = rows.results ?? [];
         const targetEvaluation = evaluatePlayTarget(playTargetPlayers(players), me.id, target.id, { mode: "card", cardId: card.id, effectiveKind: card.kind });
         if (!targetEvaluation.eligible) return json({ error: playTargetFailureFor(targetEvaluation.rejection, card.kind, target) }, 409);
-        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+        if (liveRoom.write_protocol !== 1 && !await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id); discard.push(card); log = addCardEvent(log, me.name, card, target.name, "play", true, hostileTargetMeta(liveRoom, [target.id]));
-        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "rations_depleted", targetId: target.id, cardId: card.id }, hand, deck, discard, log, null, botContext);
+        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "rations_depleted", targetId: target.id, cardId: card.id }, hand, deck, discard, log, null, botContext, internalBot);
       } else if (card.kind === "BorrowedSword" && !playableAttack) {
         const targetId = String(body.targetId ?? ""); const target = await db.prepare("SELECT * FROM players WHERE room_id = ? AND id = ?").bind(room.id, targetId).first<PlayerRow>();
         if (!target || !target.alive || target.id === me.id || !weaponCard(target)) return json({ error: "Choose another living character who has a Weapon for Borrowed Sword." }, 400);
         const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>(); const players = rows.results ?? [];
         const targetEvaluation = evaluatePlayTarget(playTargetPlayers(players), me.id, target.id, { mode: "card", cardId: card.id, effectiveKind: card.kind });
         if (!targetEvaluation.eligible) return json({ error: playTargetFailureFor(targetEvaluation.rejection, card.kind, target) }, 409);
-        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+        if (liveRoom.write_protocol !== 1 && !await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id); discard.push(card); log = addCardEvent(log, me.name, card, target.name, "play", true, { ...hostileTargetMeta(liveRoom, [target.id]), actorId: me.id }); log = addLog(log, `${me.name} plays Borrowed Sword on ${target.name}.`);
-        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "borrowed_sword", targetId: target.id }, hand, deck, discard, log, null, botContext);
+        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "borrowed_sword", targetId: target.id }, hand, deck, discard, log, null, botContext, internalBot);
       } else if (card.kind === "Dismantle" && !playableAttack) {
         const targetId = String(body.targetId ?? ""); const target = await db.prepare("SELECT * FROM players WHERE room_id = ? AND id = ?").bind(room.id, targetId).first<PlayerRow>();
         if (!target || !target.alive || target.id === me.id) return json({ error: "Choose a living opponent for Burning Bridges." }, 400);
         const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>(); const players = rows.results ?? [];
         const targetEvaluation = evaluatePlayTarget(playTargetPlayers(players), me.id, target.id, { mode: "card", cardId: card.id, effectiveKind: card.kind });
         if (!targetEvaluation.eligible) return json({ error: playTargetFailureFor(targetEvaluation.rejection, card.kind, target) }, 400);
-        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+        if (liveRoom.write_protocol !== 1 && !await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id); discard.push(card); log = addCardEvent(log, me.name, card, target.name, "play", true, hostileTargetMeta(liveRoom, [target.id]));
-        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "dismantle", targetId: target.id }, hand, deck, discard, log, null, botContext);
+        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "dismantle", targetId: target.id }, hand, deck, discard, log, null, botContext, internalBot);
       } else if (card.kind === "Steal" && !playableAttack) {
         const targetId = String(body.targetId ?? ""); const target = await db.prepare("SELECT * FROM players WHERE room_id = ? AND id = ?").bind(room.id, targetId).first<PlayerRow>();
         if (!target || !target.alive || target.id === me.id) return json({ error: "Choose a living opponent for Steal." }, 400);
@@ -16743,23 +17016,23 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         const players = rows.results ?? [];
         const targetEvaluation = evaluatePlayTarget(playTargetPlayers(players), me.id, target.id, { mode: "card", cardId: card.id, effectiveKind: card.kind });
         if (!targetEvaluation.eligible) return json({ error: playTargetFailureFor(targetEvaluation.rejection, card.kind, target) }, targetEvaluation.rejection.code === "NO_TARGETABLE_CARDS" ? 400 : 409);
-        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+        if (liveRoom.write_protocol !== 1 && !await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id); discard.push(card); log = addCardEvent(log, me.name, card, target.name, "play", true, hostileTargetMeta(liveRoom, [target.id]));
-        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "steal", targetId: target.id }, hand, deck, discard, log, null, botContext);
+        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "steal", targetId: target.id }, hand, deck, discard, log, null, botContext, internalBot);
       } else if (card.kind === "Duel" && !playableAttack) {
         const targetId = String(body.targetId ?? ""); const target = await db.prepare("SELECT * FROM players WHERE room_id = ? AND id = ?").bind(room.id, targetId).first<PlayerRow>();
         if (!target || !target.alive || target.id === me.id) return json({ error: "Choose a living opponent for Duel." }, 400);
         const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>(); const players = rows.results ?? [];
         const targetEvaluation = evaluatePlayTarget(playTargetPlayers(players), me.id, target.id, { mode: "card", cardId: card.id, effectiveKind: card.kind });
         if (!targetEvaluation.eligible) return json({ error: playTargetFailureFor(targetEvaluation.rejection, card.kind, target) }, 409);
-        if (!await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
+        if (liveRoom.write_protocol !== 1 && !await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id); discard.push(card);
         const presentation = addCardEventWithId(log, me.name, card, target.name, "play", true, hostileTargetMeta(liveRoom, [target.id]));
         log = addLog(presentation.log, `${me.name} starts a Duel with ${target.name}.`);
         const wushuangPlayerId = me.hero === "lü-bu" ? me.id : target.hero === "lü-bu" ? target.id : undefined;
         const duelCreation = duelResponseDecision(me.id, target.id, me.id, liveRoom.phase, "Respond to Duel: select Attack or take 1 damage", nextResponseDeadline(target), [card], wushuangPlayerId, undefined, undefined, presentation.eventId);
         const pending = withPresentationBarrier(duelCreation.value, log, presentation.eventId);
-        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "duel", pending }, hand, deck, discard, log, duelCreation.createdEnvelope, botContext);
+        await beginStratagemUse(liveRoom, me, players, card, card, target.name, target.id, { kind: "duel", pending }, hand, deck, discard, log, duelCreation.createdEnvelope, botContext, internalBot);
       } else if (playableAttack) {
         if (!canDeclareAttackFor({ ...me, ...attackUseLimitContext(me) }, liveRoom.phase)) return json({ error: "You may play only one Attack per turn." }, 409);
         const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>(); const players = rows.results ?? [];
@@ -17160,6 +17433,7 @@ export async function POST(request: Request, routeContext?: unknown) {
     const recovery = namespace ? createBotProgressRecovery(namespace) : null;
     return await withBotMutationGuard(identity, recovery, () => postRoomCore(request, routeContext));
   } catch (error) {
+    if (error instanceof CanonicalStratagemRootFailure) return json({ error: "The Stratagem effect could not be safely confirmed." }, error.status);
     if (error instanceof BotMutationPrepareError) return json({ error: "Bot progression could not be durably prepared. Retry the action." }, 503);
     throw error;
   }
