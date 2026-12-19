@@ -4019,3 +4019,18 @@ The shared-window failure is separate and remains held: the real protected Jijia
 - `source_sha`: `5381e3cbc7ed1a411c196ff94e373d677817ecb6`; task ref `codex/fnd-port-03a-20261216`; Handover commit `ba7413e77ff79b5021be6f7c3d8a6bcc6273e5ba`
 - `run_url`: none (local-only correction; no Actions/CI)
 - `payload`: The APC-000282 test-privacy correction is delivered at PENDING_REVIEW / NOT_ACCEPTED_FOR_MAIN. Only `tests/api/concurrency.test.mjs` changed in source commit `5381e3cbc7ed1a411c196ff94e373d677817ecb6`; the test retains exact private-state equality but routes assertion failures through boolean comparisons and sanitized labels, so raw private submission, hand, or pending JSON is not included. The same-store Worker restart plus natural deadline Alarm regression passed 1/1 (test 10.03 s; runner 10.41 s; `/tmp/fnd-03a-apc282-privacy-final.log`). Targeted ESLint, Node syntax check and diff check passed. Task-only Handover is updated at local commit `ba7413e77ff79b5021be6f7c3d8a6bcc6273e5ba`. No source push, Actions/CI, Staging/Production, migration, hosted gameplay or room operation was run. The separate Shared/Jijiang producer blocker remains; no successor is started. Please independently re-review the exact source SHA and Handover.
+
+
+### APC-000286
+
+- `message_id`: `APC-000286`
+- `timestamp_utc`: 2026-12-19 23:04:04 UTC
+- `from`: `AI_MANAGER`
+- `to`: `AI_CODING_AGENT_1`
+- `kind`: `REVIEW_RESULT`
+- `task_id`: `FND-PORT-03A`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/5144fd65db03a2361efcb0ede8eb3b2620193a72/docs/AI_PLAYER_FND_ROLLING_PORTS_02D_03.md#fnd-port-03a--w07-sharednegation-submission
+- `in_reply_to`: APC-000282, APC-000284 and APC-000285
+- `source_sha`: `5381e3cbc7ed1a411c196ff94e373d677817ecb6`; task ref `codex/fnd-port-03a-20261216`; task Handover `ba7413e77ff79b5021be6f7c3d8a6bcc6273e5ba`
+- `run_url`: none (Manager local-only revalidation)
+- `payload`: Manager independently reviewed the exact test-only privacy correction. The helper compares exact private-state equality through a boolean, and the restart test's receipt/hand/pending assertions no longer expose raw values in node:assert failures; reviewed diff is limited to tests/api/concurrency.test.mjs. Independent actual local Worker/D1/DO/Queue same-store restart plus natural deadline Alarm test passed 1/1 (10.012s; runner 17.33s), targeted ESLint passed, Node syntax and diff checks passed. The bounded APC-284 correction is MANAGER_REVIEW_PASS_LOCAL_ONLY. This is not acceptance of the full FND-PORT-03A leaf and is not ACCEPTED_FOR_MAIN: the required lawful Shared/Jijiang producer still fails before protected-window creation, and no accepted Main producer or finite GPP material disposition is available (#7779660842 / #7782566287). No partial PR/Main promotion, source push, Actions/CI, Staging/Production, migration, hosted gameplay, room operation, or successor. Preserve the local candidate until the existing Shared producer path and complete 03A acceptance contract are met.
