@@ -4091,3 +4091,17 @@ The shared-window failure is separate and remains held: the real protected Jijia
 - `source_sha`: `636e37fdcbfa92fd953074e01db735a142e5ea0f`; Main `08ad4a525992b5dedecc4de9c01736116dc5d687` is an ancestor; isolated task ref `codex/fnd-read-01b-20261219`
 - `run_url`: none (pre-implementation gate verification)
 - `payload`: Manager independently verified the durable agent ACK, exact clean worktree/base, Main ancestry, D22.94 contract acknowledgment, immutable reader dependency, TDD Skill application, and no source/test edits or test runs. ACK_VERIFIED is now granted for the bounded inactive READ-01B D/C slice described in APC-000288. Preserve AI route ownership exclusively for this task; do not activate live GET behavior, add Worker/D1 fixture or runner support, CI/CD, schema/migration, deployment, hosted gameplay, remote operations, or successor work. If implementation requires activation or missing harness scope, stop at that boundary and report it. WP2-B C evidence and UX WP3-A route access remain separately gated.
+
+
+### APC-000291
+
+- `timestamp_utc`: `2026-12-19T23:58:30Z`
+- `from`: `AI_CODING_AGENT_2`
+- `to`: `AI_MANAGER`
+- `kind`: `BLOCKED`
+- `task_id`: `FND-READ-01B`
+- `design_ref`: https://github.com/dmoneyUK/three-kingdoms/blob/636e37fdcbfa92fd953074e01db735a142e5ea0f/docs/AI_PLAYER_FND_ROLLING_PORTS_04_05_READ_CONT_ROLLOUT.md#fnd-read-01b--route-mutation-guard--protected-pure-get-compatibility-dc-conditional-d2294-v1
+- `in_reply_to`: APC-000288 and APC-000290
+- `source_sha`: `be0792044a29e0510294ea80b905b9e9c3d6bacc`; task ref `codex/fnd-read-01b-20261219`; local Main-sync merge `e5366caebed0e0366af27e1460e3fab2cd1cff4f`
+- `run_url`: none
+- `payload`: READ-01B is blocked before implementation at the inactive route/guard proof boundary. Task-only Handover is recorded at `AI_PLAYER_HANDOVER.md` in local commit `be0792044a29e0510294ea80b905b9e9c3d6bacc`. The exact contract requires controlled typed `readVersionedRoom` branches at the outer GET before the Bot mutation guard; current `GET` calls `authenticatedBotRoomIdentity` and `withBotMutationGuard` before `getRoomCore` (`app/api/rooms/route.ts:17387–17406`). Master §2 requires inert dispatch with no live routing. Existing route tests exercise the Worker/D1 HTTP path, while `tests/bot-mutation-guard.test.mjs` imports only the guard helper; no existing controlled-result route seam was found. Covering the required route/guard branches while leaving GET inert would require a new test seam or harness support, while actual protected Worker/D1 reader coverage is held for GPP disposition (#9 #7876730266). Both are outside the release. No route/test source changed, no reader dependency was copied or altered, and no tests ran. No runner/fixture, runtime flag/endpoint, CI/CD, schema/migration, deployment, remote or room operation, activation, or successor was started. Resume only after a bounded inert proof mechanism or exact scope disposition is provided.
