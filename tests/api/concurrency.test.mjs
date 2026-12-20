@@ -2272,6 +2272,48 @@ if (process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL) {
     assert.equal(permitBeforeRestart.data.alarmAt, windowDeadline,
       "the exact W07 deadline Alarm is armed immediately after ACK");
 
+    const sharedFixture = await openProtectedCanonicalResponseWindow("shared");
+    const sharedRoomBeforeContinuation = query(`SELECT json_object('deck',deck_json,'discard',discard_json)
+      FROM rooms WHERE id=${quote(sharedFixture.roomUuid)}`);
+    const sharedPlayersBeforeContinuation = query(`SELECT json_group_array(json_object('id',id,'hand',hand_json,
+      'equipment',equipment_json,'judgement',judgement_json)) FROM (SELECT id,hand_json,equipment_json,judgement_json
+        FROM players WHERE room_id=${quote(sharedFixture.roomUuid)} ORDER BY seat,id)`);
+    const sharedControlBefore = JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+      'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through) FROM canonical_room_control
+      WHERE room_uuid=${quote(sharedFixture.roomUuid)}`));
+    const sharedFirstPass = await protectedRoomActAs("decline_response", sharedFixture, sharedFixture.first.actorId,
+      { windowId: sharedFixture.windowId });
+    assert.equal(sharedFirstPass.status, 200, "the first lawful H pass is acknowledged before Worker restart");
+    const sharedPendingBeforeRestart = query(`SELECT phase || ':' || pending_json FROM rooms
+      WHERE id=${quote(sharedFixture.roomUuid)}`);
+    const sharedPending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(sharedFixture.roomUuid)}`));
+    assert.equal(sharedPending.kind === "shared_response_window" && sharedPending.windowId === sharedFixture.windowId
+      && sharedPending.settlement == null, true, "the H window remains in flight after its first ACK");
+    const sharedSubmissionBeforeRestart = query(`SELECT submission_json FROM shared_response_window_submissions
+      WHERE room_id=${quote(sharedFixture.roomUuid)} AND window_id=${quote(sharedFixture.windowId)}
+        AND player_id=${quote(sharedFixture.first.actorId)}`);
+    assertPrivateStateEqual(sharedSubmissionBeforeRestart, JSON.stringify({ kind: "pass" }),
+      "the exact first H pass is durably stored before Worker restart");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM shared_response_window_submissions
+      WHERE room_id=${quote(sharedFixture.roomUuid)} AND window_id=${quote(sharedFixture.windowId)}`)), 1,
+    "only the first H seat has submitted before Worker restart");
+    const sharedControlAfterFirst = JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+      'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through) FROM canonical_room_control
+      WHERE room_uuid=${quote(sharedFixture.roomUuid)}`));
+    for (const field of ["s", "p", "reserved", "sealed", "acked"]) {
+      assert.equal(sharedControlAfterFirst[field], sharedControlBefore[field] + 1,
+        `the first H response advances ${field} exactly once before restart`);
+    }
+    const sharedDeadline = sharedPending.deadline;
+    assert.equal(Number.isSafeInteger(sharedDeadline), true, "the H window has an exact persisted deadline");
+    assert.ok(windowDeadline - Date.now() > 2_000 && sharedDeadline - Date.now() > 2_000,
+      "both lawful windows retain time for same-store restart and real continuation");
+    const sharedPermitBeforeRestart = await localCanonicalPermitCall("init", sharedFixture);
+    assert.equal(sharedPermitBeforeRestart.status, 200, "the H DO owner is readable before Worker restart");
+    assert.equal(sharedPermitBeforeRestart.data.state, "ready");
+    assert.equal(sharedPermitBeforeRestart.data.alarmAt, sharedDeadline,
+      "the H W07 deadline Alarm is durably armed before Worker restart");
+
     const restarted = await restartLocalWorker();
     assert.equal(restarted.previousGeneration, runner.generation);
     assert.equal(restarted.generation, runner.generation + 1, "the runner starts a new Worker process generation");
@@ -2279,6 +2321,86 @@ if (process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL) {
     assert.notEqual(restarted.identity, runner.identity, "the new Wrangler process has a distinct identity");
     assert.notEqual(restarted.pid, restarted.previousPid, "the restart uses a distinct Wrangler process ID");
     assert.equal(restarted.persistPathStable, true, "Wrangler reused the exact original --persist-to directory");
+
+    const sharedPendingAfterRestart = query(`SELECT phase || ':' || pending_json FROM rooms
+      WHERE id=${quote(sharedFixture.roomUuid)}`);
+    const sharedSubmissionAfterRestart = query(`SELECT submission_json FROM shared_response_window_submissions
+      WHERE room_id=${quote(sharedFixture.roomUuid)} AND window_id=${quote(sharedFixture.windowId)}
+        AND player_id=${quote(sharedFixture.first.actorId)}`);
+    const sharedControlAfterRestart = JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+      'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through) FROM canonical_room_control
+      WHERE room_uuid=${quote(sharedFixture.roomUuid)}`));
+    assertPrivateStateEqual(sharedPendingAfterRestart, sharedPendingBeforeRestart,
+      "the same in-flight H window survives the same-store Worker restart");
+    assertPrivateStateEqual(sharedSubmissionAfterRestart, sharedSubmissionBeforeRestart,
+      "the exact H W07 pass receipt survives the same-store Worker restart");
+    assert.deepEqual(sharedControlAfterRestart, sharedControlAfterFirst,
+      "Worker restart does not duplicate or advance H S/P/ACK state");
+    const sharedPermitAfterRestart = await localCanonicalPermitCall("init", sharedFixture);
+    assert.equal(sharedPermitAfterRestart.status, 200, "the same H DO owner is recovered after Worker restart");
+    assert.equal(sharedPermitAfterRestart.data.generation, sharedPermitBeforeRestart.data.generation,
+      "the H DO generation is retained across Worker restart");
+    for (const field of ["allocatedHigh", "coveredThrough", "confirmedAckThrough", "coveredS", "entryCount"]) {
+      assert.equal(sharedPermitAfterRestart.data[field], sharedPermitBeforeRestart.data[field],
+        `same-store restart preserves H canonical ${field}`);
+    }
+    assert.equal(sharedPermitAfterRestart.data.alarmAt, sharedDeadline,
+      "the H deadline Alarm survives same-store Worker restart");
+
+    for (const actorId of sharedFixture.participants) {
+      if (actorId === sharedFixture.first.actorId) continue;
+      const pass = await protectedRoomActAs("decline_response", sharedFixture, actorId,
+        { windowId: sharedFixture.windowId });
+      assert.equal(pass.status, 200, "each remaining eligible H seat records its legal pass after restart");
+    }
+    let sharedSettled = false;
+    const sharedStopAt = Date.now() + 2_000;
+    while (Date.now() < sharedStopAt) {
+      sharedSettled = query(`SELECT phase='play' AND pending_json IS NULL FROM rooms
+        WHERE id=${quote(sharedFixture.roomUuid)}`) === "1";
+      if (sharedSettled) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(sharedSettled, true,
+      "W08/W09 autonomously settle the H no-winner continuation after restart without another client nudge");
+    assert.equal(query(`SELECT json_object('deck',deck_json,'discard',discard_json) FROM rooms
+      WHERE id=${quote(sharedFixture.roomUuid)}`) === sharedRoomBeforeContinuation, true,
+    "the restarted H no-winner continuation preserves deck and discard exactly");
+    assert.equal(query(`SELECT json_group_array(json_object('id',id,'hand',hand_json,'equipment',equipment_json,'judgement',judgement_json))
+      FROM (SELECT id,hand_json,equipment_json,judgement_json FROM players
+        WHERE room_id=${quote(sharedFixture.roomUuid)} ORDER BY seat,id)`) === sharedPlayersBeforeContinuation, true,
+    "the restarted H no-winner continuation preserves every physical player card zone");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM shared_response_window_submissions
+      WHERE room_id=${quote(sharedFixture.roomUuid)} AND window_id=${quote(sharedFixture.windowId)}`)), 0,
+    "the exact H submission rows are retired by W09 after restart");
+    const sharedControlAfterSettlement = JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+      'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through) FROM canonical_room_control
+      WHERE room_uuid=${quote(sharedFixture.roomUuid)}`));
+    const sharedExpectedCommits = sharedFixture.participants.length + 2;
+    assert.equal(sharedControlAfterSettlement.reserved === sharedControlAfterSettlement.sealed
+      && sharedControlAfterSettlement.sealed === sharedControlAfterSettlement.acked, true,
+    "the restarted H W07/W08/W09 receipts are all sealed and ACKed");
+    assert.equal(sharedControlAfterSettlement.reserved === sharedControlBefore.reserved + sharedExpectedCommits, true,
+      "each H submission plus W08 and W09 commits exactly once after restart");
+    assert.equal(sharedControlAfterSettlement.s === sharedControlBefore.s + sharedExpectedCommits, true,
+      "the restarted H continuation advances scheduling revision exactly once per commit");
+    assert.equal(sharedControlAfterSettlement.p === sharedControlBefore.p + sharedExpectedCommits, true,
+      "the restarted H continuation advances projection revision exactly once per commit");
+    const sharedLastLog = query(`SELECT json_extract(log_json,'$[#-1]') FROM rooms WHERE id=${quote(sharedFixture.roomUuid)}`);
+    const sharedLastEvent = typeof sharedLastLog === "string" && sharedLastLog.startsWith("@event:")
+      ? JSON.parse(sharedLastLog.slice("@event:".length)) : null;
+    assert.equal(sharedLastEvent?.message === "No Attack was provided with Influencing.", true,
+      "the restarted H continuation records its exact no-winner outcome");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(sharedFixture.roomUuid)}`)), 0,
+      "the restarted H continuation leaves no canonical scratch");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(sharedFixture.roomUuid)}`)), 0,
+      "the restarted H receipts are reclaimed after ACK");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(sharedFixture.roomUuid)}`)), 0,
+      "the restarted Human/Test H continuation creates no Bot Work");
+    const sharedPermitAfterSettlement = await localCanonicalPermitCall("init", sharedFixture);
+    assert.equal(sharedPermitAfterSettlement.status, 200);
+    assert.equal(sharedPermitAfterSettlement.data.confirmedAckThrough, sharedControlAfterSettlement.acked,
+      "the same H DO owner durably confirms the final W09 ACK watermark");
 
     const pendingAfterRestart = query(`SELECT phase || ':' || pending_json FROM rooms WHERE id=${quote(fixture.roomUuid)}`);
     const submissionAfterRestart = query(`SELECT submission_json FROM negation_window_submissions
