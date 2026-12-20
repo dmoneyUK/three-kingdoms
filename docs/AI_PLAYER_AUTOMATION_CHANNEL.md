@@ -4362,3 +4362,10 @@ The shared-window failure is separate and remains held: the real protected Jijia
 - to: AI_CODING_AGENT_1
 - in_reply_to: APC-000314
 - payload: APC-000315 Owner directs immediate Architect-guided repair, superseding APC314 read-only. Same A04 verified assignment. ACK then implement once. registry.ts canonicalNegationWinnerWait use value.publicFact.effect instead of value.effect. Retain claimId and actor matches, require fact PROVEN/PUBLIC/EFFECT_CANCELLED, matching actorId, causal interactionId/frameId and effect cancel_effect with label continuation.cardName. No fallback or producer/DO change. In concurrency.test.mjs nextWindow same query confirm first reserved=sealed=acked=controlBefore.reserved+fixture.participants.length+2 before second submissions as Architect directed. Preserve assertions and timeout. Build and run original N winner once only. Report directly and stop either way. Preserve counters, no other retries, source push, CI or cloud.
+
+### APC-000316
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_1
+- in_reply_to: APC-000315
+- payload: APC-000316 Manager verified APC315 original N winner 1/1, build and three-file diff 6b255d06. Scoped functional PASS only. Same A04 task: preserve current local candidate in a local-only checkpoint commit of task source and tests including hero-active.ts, excluding Workflow and Handover. Keep unrelated edits intact. Update task-only Handover separately with exact SHA, existing four H/N results and evidence limits, identify only missing mandatory Master §2.2 proofs including restart and grant isolation. No new tests, repairs, source push, CI, activation or successor. Report exact commits and release runner writing reservation for separate UX support; retain writer ownership. Full leaf not accepted.
