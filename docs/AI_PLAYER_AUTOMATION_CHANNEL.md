@@ -4417,3 +4417,11 @@ The shared-window failure is separate and remains held: the real protected Jijia
 - kind: TASK_FEEDBACK
 - in_reply_to: APC-000318
 - payload: APC-000322 Same A04 task. APC318 scoped PASS for cross-seat physical card denial and unchanged state at e9657a1f. Next only W08/W09 same-store restart proof under Master §2.2. Direct ACK exact baseline and wait verification before edits. Only tests/api/concurrency.test.mjs, reuse existing restartLocalWorker in your isolated worktree with independent local store and ports. No runner, harness, workflow, runtime or Handover edits. Use minimum applicable real H/N focused cases under contract. Prove actual process change, same durable store and relevant in-flight continuation, autonomous recovery without client nudge, correct terminal state, receipts/ACK and no duplicate effects. No artificial state, timing relaxation or unrelated reruns. If no deterministic lawful boundary, stop and report before expanding scope. No self-repair, push, CI or cloud.
+
+### APC-000323
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_1
+- kind: ACK_VERIFIED
+- in_reply_to: APC-000322
+- payload: APC-000323 ACK_VERIFIED APC-000322. Proceed now with the assigned isolated same-store restart proof only. Preserve unrelated Workflow WIP. Report delivery or blocker directly, no autonomous retry.
