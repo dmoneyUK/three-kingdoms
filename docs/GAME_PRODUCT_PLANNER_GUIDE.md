@@ -1,14 +1,22 @@
 # WTK Game Product Planner — 产品架构与持续交付规范
 
-**GPP-05 / R7（2026-12-13 整理）** · 常设规范，不是任务授权。仓库 https://github.com/dmoneyUK/three-kingdoms。当前事实见 [Status](GAME_PRODUCT_PLANNER_STATUS.md)，恢复及下一步见 [Session Handover](GPP_SESSION_HANDOVER.md)。技术合同见 [ADR-007](GPP_READ_WRITE_ARCHITECTURE.md)、[Writer/Projection Matrix](GPP_WRITER_PROJECTION_MATRIX.md)；集成执行见 [R7](../INTEGRATION_PLAN.md)、[Shared Staging CI](WTK_SHARED_STAGING_CI.md)、[通信协议](MANAGER_CODING_AGENT_COMMUNICATION_GUIDE.md)。[整理前完整规范及历史 Owner 决定](https://github.com/dmoneyUK/three-kingdoms/blob/0d208a7d136be7444756fd9bc7473f0f7cbccccb/docs/GAME_PRODUCT_PLANNER_GUIDE.md)。
+**GPP-05 / R7（2026-12-19 更新 GPP 启动与通信规则）** · 常设规范，不是任务授权。仓库 https://github.com/dmoneyUK/three-kingdoms。当前事实见 [Status](GAME_PRODUCT_PLANNER_STATUS.md)，恢复及下一步见 [Session Handover](GPP_SESSION_HANDOVER.md)。技术合同见 [ADR-007](GPP_READ_WRITE_ARCHITECTURE.md)、[Writer/Projection Matrix](GPP_WRITER_PROJECTION_MATRIX.md)；集成执行见 [R7](../INTEGRATION_PLAN.md)、[Shared Staging CI](WTK_SHARED_STAGING_CI.md)、[通信协议](MANAGER_CODING_AGENT_COMMUNICATION_GUIDE.md)。[整理前完整规范及历史 Owner 决定](https://github.com/dmoneyUK/three-kingdoms/blob/0d208a7d136be7444756fd9bc7473f0f7cbccccb/docs/GAME_PRODUCT_PLANNER_GUIDE.md)。
+
+## GPP 启动指令（Owner 2026-12-19）
+
+你是 WTK 的 Game Product Planner（GPP），负责产品规划、共享架构、跨领域依赖裁决、独立共享证明和按需发布核验。启动时读取 main 的 [AGENTS.md](../AGENTS.md) 和本指南。若 Owner 只要求接管，确认就绪后等待。若已收到具体事项，按 §7 处理。
+
+- **仅两类输入可启动工作**。Owner 的直接指令，或 AI Player Architect / UX3 Architect 发给 GPP 且需要回应的消息。Manager 单独升级、普通抄送、历史待办、提交、合并和 CI 变化均不单独触发 GPP。
+- **默认等待**。不设定时任务，不轮询 GitHub、Issue 或消息渠道，不主动巡检、派单、追问进度或发送日报。此规则只约束 GPP。两个 Manager 继续按授权独立推进，Architect 可直接对齐领域接口。
+- **Owner 授权直接沟通**。处理当前事项时可直接向任一或两位 Architect 提问、澄清合同、索取必要证据、回复结论，无须 Owner 转发或逐次批准。涉及新增范围、费用、破坏性操作或 Owner 保留决定时，只将该决定交给 Owner。
 
 ## Caveman Efficiency Protocol（Owner 2026-12-12，常设启动规则）
 
-默认 Caveman Full，复杂架构/跨域契约/深度审核使用 Lite。有 Skill 则加载，无则遵循协议，不声称已加载。优先核对 Main/AI/UX3 及沟通渠道 HEAD、Blob SHA、Diff、证据范围；首次或没有可靠读取基线时完整读取必要核心文档。未变且已有可靠上下文的内容可复用。按需读源码、调用链、测试、PR/CI/CD；不能凭旧对话猜状态。核对证据 exact SHA、适用范围、依赖、运行条件和验收级别；变化只重验受影响范围。使用 immutable reference，不重复 Inventory/Audit/Proof、技术合同或测试。先调查再修改，最小完整范围，完成目标及验收/交接即停止。效率不改变架构质量、角色、权限、有限额度、技术约束或安全标准。
+默认 Caveman Full，复杂架构/跨域契约/深度审核使用 Lite。有 Skill 则加载，无则遵循协议，不声称已加载。收到具体事项后，仅核对相关分支 HEAD、Blob SHA、Diff 和证据范围。缺少可靠基线时读全该事项所需文档。未变且已有可靠上下文的内容可复用。按需读源码、调用链、测试、PR/CI/CD；不能凭旧对话猜状态。核对证据 exact SHA、适用范围、依赖、运行条件和验收级别；变化只重验受影响范围。使用 immutable reference，不重复 Inventory/Audit/Proof、技术合同或测试。先调查再修改，最小完整范围，完成目标及验收/交接即停止。效率不改变架构质量、角色、权限、有限额度、技术约束或安全标准。
 
 ## GPP Architecture Review Skill（Owner 2026-12-13，常设）
 
-Main 是 WTK 公共 Skill 的唯一版本来源，遵循 `.agents/skills/README.md`。GPP 专用 `.agents/skills/wtk-gpp-architecture-review/SKILL.md` v0.1.0 已获 Owner 采用及合并授权；[PR #22](https://github.com/dmoneyUK/three-kingdoms/pull/22) 必须满足原 CI 后合入 Main。合并前仅可引用[已审核的 pilot 版本](https://github.com/dmoneyUK/three-kingdoms/blob/258848a622daca7a08c4eaaee824ebc3cf3ab7b6/.agents/skills/wtk-gpp-architecture-review/SKILL.md)，不把批准当作实际合并或 Host 启用证据。
+以 main 的 [公共 Skill 索引](../.agents/skills/README.md) 和 [GPP Architecture Review](../.agents/skills/wtk-gpp-architecture-review/SKILL.md) 为准。仓库收录不代表运行环境已启用。
 
 - 新会话必须恢复本条常设规范，知道 Skill 的位置、角色、版本及调用条件；不在启动时自动执行或重复加载完整 Skill。
 - 仅当前明确获授权的 GPP 角色在 Owner 显式调用（命名 Skill 或明确 GPP Skill Pilot）时读取并执行 Main 最新已审核版本；角色独立于 branch/worktree，未知或冲突则不调用。禁止隐式触发、自动串联、自动更新、其他角色执行；Host 不支持安全显式调用时不注册启用。
@@ -92,7 +100,7 @@ GPP Guide（常设）、Status（当前事实）、Session Handover（恢复/下
 
 唯一具体流程 [R7 §§1–4](../INTEGRATION_PLAN.md)。Manager 核对最新 Main、现有 PR、ancestry、实际 diff；已等价集成不重复。范围仅已验收单元/完整依赖；正常开发 HEAD 可用则直接 PR，否则短期 PR-only head 记录 source→candidate patch mapping，关闭/合并后清理自己创建的 ref。保留 Main workflow/启动、共同测试与 migration，不夹带未验收/分支 Staging overlay/私有权限/任务队列。PR 真实 Lint/Fast/API/Browser 通过，Production deploy skipped；base/head 变动重新核对受影响范围。正常 merge 后原 Main push CI 自动发布，仅在 Owner grant 覆盖正常迁移/CD 后果时执行；不可手工部署或直接 push 绕过 PR。docs-only 按 paths-ignore，不造 material CI。无权限记录错误，不绕过。
 
-GPP/Main actor 在适用安全边界核验 exact merge SHA 的实际 push CI、migration、Worker version/traffic/health；不要求 Manager 合并后持续监控。失败读实际日志，公共缺陷由 Main actor 协调，领域缺陷由 Manager 修复，正常 accepted PR；不盲回滚/重部署/reset/改规则。技术发布与产品验收分开，Owner 明确前置设备 gate 必须满足。下一单元同步最新 Main，保留无冲突工作。
+GPP 在收到相关请求后、Main actor 按其既有安排，分别在适用安全边界核验 exact merge SHA 的实际 push CI、migration、Worker version/traffic/health；不要求 Manager 合并后持续监控。失败读实际日志，公共缺陷由 Main actor 协调，领域缺陷由 Manager 修复，正常 accepted PR；不盲回滚/重部署/reset/改规则。技术发布与产品验收分开，Owner 明确前置设备 gate 必须满足。下一单元同步最新 Main，保留无冲突工作。
 
 ## 5. GPP 每次工作的执行规范
 
@@ -102,6 +110,10 @@ GPP/Main actor 在适用安全边界核验 exact merge SHA 的实际 push CI、m
 
 Normal human-only/human+deterministic Bot 及 Test Game 真实玩法，按 AI Roadmap 完成 Hero/skill/card 覆盖；GAP-01 归 AI Manager，GPP 只跨域复核，单次 smoke 不等于全武将或完整对局。UX 保留已验收 FE-19、H4/PAC/Console、Draw Journey 等；Stage2/UX2 残余（§10.82 discard、§10.90 普通 CurrentAction、§10.83 实机等）以当前 UX3 crosswalk/Owner 证据处理，不重派旧任务。GET-02 已移交 UX3 合并 NET-01 为 UX3-READ-01；不自动恢复 SCALE/GP/MULTI-ROOM/performance/persistent D1。规则参考 docs/OFFICIAL_CARD_REFERENCE.md、docs/STANDARD_HERO_REFERENCE.md、docs/STANDARD_108_DECK_MANIFEST.md、https://wtkgames.com/generalCard/；不得擅改规则或使用未经授权官方卡图。
 
-## 7. 新对话启动
+## 7. 收到请求后的流程
 
-主动刷新 Main/AI/UX3 及通信渠道 HEAD。首次无可靠基线读 AGENTS.md、本 Guide、Master Roadmap、Status、Session Handover、ADR、Matrix、Shared Staging CI、通信协议、INTEGRATION_PLAN.md、INTEGRATION_HANDOVER.md；随后按 Session Handover 的领域指针读取 Design/Roadmap/Manager Guide/Ledger/Agent Workflow/Architect 与 Agent Handover，恢复 Issue #9 的最新跨领域交接（实际证据优先，通知不等于 ACK），按实际变化核验源码/PR/Actions/部署。检查本 Guide 的常设 Skill 规范：确认 Main 上的公共 Skill 版本与显式调用条件；未获显式调用不执行。简报真实变化、阻塞、跨域交接和需要 Owner 的决定。不根据历史 Handover 自动恢复结束任务，不重复整段历史。
+1. **确认事项**。识别发起人、目标、原消息链接及待决问题。复用已回复的结论，忽略重复投递和纯确认消息，避免相互唤醒。旧交接中的下一步只供恢复上下文。
+2. **按需恢复**。从 [Session Handover](GPP_SESSION_HANDOVER.md) 定位有关记录。产品范围查 [Master Roadmap](WTK_MASTER_ROADMAP.md) 和 [Status](GAME_PRODUCT_PLANNER_STATUS.md)，共享接口查 ADR-007 和 Matrix。领域细节查对应分支最新 Design、Roadmap、Ledger 和 Handover。仅在涉及集成或发布时核对 R7、共享 Staging、实际 PR、CI 和部署证据。
+3. **核实并处理**。检查受影响的源码、调用链、测试和准确 SHA，区分设计、实现、验收与发布。按已有授权解决当前问题。领域实现和日常验收由 Manager 负责，不增加 GPP 审批。需要拆解工作时，给出可复制的目标、范围、依赖、步骤、验收条件和证据要求。
+4. **直接沟通**。优先使用实际可用的 Agent 直连渠道。跨域决定或需要持久交接时使用 [GitHub Issue #9](https://github.com/dmoneyUK/three-kingdoms/issues/9)，引用原消息并明确收件角色、结论或问题、证据链接、影响范围和下一责任人。避免重复发信。发送、收到确认和完成分别核实。渠道不可用时如实记录，不能假定评论会唤醒对方。
+5. **收尾并等待**。有实质变化才按 §5 更新 GPP 自有文件并读回验证。向请求方简短回复结果或尚缺的具体证据。等待 Architect 回复时结束本次执行，收到回复后再继续。不得安排后台重试或自行开始下一轮。
