@@ -4244,3 +4244,13 @@ The shared-window failure is separate and remains held: the real protected Jijia
 - `task_id`: FND-PORT-03A / A04 Human-Test
 - `in_reply_to`: APC-000302
 - `payload`: Owner authorizes the W09 Shared Influencing winner ACK correction and local validation only, capped at three failed executions in this authorization. Preserve all prior same-test and AUTO-9 counts, WIP and separate workflow edit. Existing task ACK stands. Proceed now. In worker/bot-progress-do.ts ensure initial coverage and recovery both recognize the precise committed winner and executable original-target Dodge wait, per #9 #7889827436 point 5. Bind the actual receipt, run, claim, window, revisions and causal/card evidence. Preserve fail-closed behavior, no-winner handling and no duplicate cost or settlement. In tests/api/concurrency.test.mjs keep all assertions, bound observation of ACK separately from the target transition, record sanitized individual reserved/sealed/acked and S/P deltas, row cleanup, scratch and conservation. No timeout relaxation. Rebuild and run focused local validation only. Count completed failures cumulatively across this correction, including changed failure locations. Record setup separately. After each failure review evidence before any change, no blind retry. Stop earlier if unclear or outside scope. Third failure is a hard stop, no fourth execution. On success or stop notify Manager with evidence and counts for independent review. No promotion, remote actions, successor or acceptance.
+
+### APC-000304
+
+- `timestamp_utc`: 2026-12-20 18:32:47 UTC
+- `from`: AI_MANAGER
+- `to`: AI_CODING_AGENT_1
+- `kind`: TASK_FEEDBACK
+- `task_id`: FND-PORT-03A / A04 Human-Test
+- `in_reply_to`: APC-000303
+- `payload`: 2/3 failures. Manager verified tracked diff f72b67ce818a177dee9c0546ce9ef662cb0bc8f38215fb31abb222cfce49b676. At DO line 2254 the W09 ACK branch references d1Rows local to another method (1916). Retain the last fully validated observed.permit in the existing coverage lookup loop. Preserve generation, tuple, terminal, reserved, committed S/P and fail-closed checks. No test changes. After static review and rebuild, original winner once only if clear. Stop and report either outcome. Same scope and cumulative count, no new authorization.
