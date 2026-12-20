@@ -1,18 +1,18 @@
 # WTK Game Product Planner — 当前项目状态
 
-**2026-12-16 16:58 UTC 核验 snapshot**，非实时执行台账、非授权。规划/有限授权见 [Master R1](WTK_MASTER_ROADMAP.md) §§2/2.1；常设 [Guide](GAME_PRODUCT_PLANNER_GUIDE.md)；恢复及后续 [Session Handover](GPP_SESSION_HANDOVER.md)；共享技术 [ADR-007](GPP_READ_WRITE_ARCHITECTURE.md) §§16.7–16.8 / [Matrix §13](GPP_WRITER_PROJECTION_MATRIX.md)。[上一版 Status](https://github.com/dmoneyUK/three-kingdoms/blob/f107eed95b138e4cd42c61e795056a896e665e24/docs/GAME_PRODUCT_PLANNER_STATUS.md)。
+**2026-12-20 授权更新**。Owner 已批准 [Master R1 §2.2](WTK_MASTER_ROADMAP.md#22-owner-approval-2026-12-20-for-two-local-proof-paths) 两项本地开发与验证。此前[裁决](https://github.com/dmoneyUK/three-kingdoms/issues/9#issuecomment-7876976488)中两项待批准状态解除。现有额度、独立验收和完整合入条件不变。本次未新增实现或验收证据。
 
-Observed material Main `1f4db8a03299546e437312d94fc14977de4b082f`, AI `5144fd65db03a2361efcb0ede8eb3b2620193a72`, UX `b13797089cfdf8d23bc7d3e49067e312abec5a65`, APC `ab058be33589d199a21e5212503b49fe08d96490`. Complete accepted Main leaves: **14/72 (19.4%); AI 11/53 (20.8%); UX 3/19 (15.8%)**. Task count, not weighted work or live activation.
+| 范围 | 已有证据与边界 |
+|---|---|
+| A04 / 03A | [APC286–287](https://github.com/dmoneyUK/three-kingdoms/blob/bdd5ba3bb1e0a29fa56a5ef3cf417c8f9c0349c3/docs/AI_PLAYER_AUTOMATION_CHANNEL.md#apc-000286) 记录 5381e3cb 局部重启证明。激将与无中生有可按 §2.2 本地组合。完整 03A、A04 和 WP2-A C 仍需实际证据。 |
+| 02D2A | 3b73b99c / 6493adea 仍未验收。AI Manager 解决文件占用后可按 §2.2 安排陆逊验证。普通 Test 无法证明真实 Bot。 |
+| Reader | [双方已对齐 D22.94 v1](https://github.com/dmoneyUK/three-kingdoms/issues/9#issuecomment-7779590257)。[UX 记录](https://github.com/dmoneyUK/three-kingdoms/blob/65ae945108a0f2b2219f4d4158e3f41c43f41dde/docs/UX3_DESIGN.md#L845-L854) 中 WP2-A/B 仅本地 D 验收。WP2-B C 本地测试支持沿用原裁决，与 APC290 的 READ-01B 分配分开。 |
 
-| 范围 | 实际观察状态 / 证据 |
+以下保留 [12 月 16 日快照](https://github.com/dmoneyUK/three-kingdoms/blob/ed757c05f6036820a81c3de04d91ee38850c49c8/docs/GAME_PRODUCT_PLANNER_STATUS.md) 的已核验证据。本次未复查部署或实时进度。
+
+| 范围 | 历史证据 |
 |---|---|
 | AI Main | BASE/READ-A/PORT01A/B/C/02A/B/C and now 02D1 [PR73](https://github.com/dmoneyUK/three-kingdoms/pull/73), independent Standards/Spec 0, local Runtime 31/31, Legacy 20/20, exact PR CI and Main CD PASS. Proof separately closed. CONT-01A normal Draw inactive slice [PR70](https://github.com/dmoneyUK/three-kingdoms/pull/70) merged; full CONT leaf remains open. |
-| AI execution | [APC265–267](https://github.com/dmoneyUK/three-kingdoms/blob/ab058be33589d199a21e5212503b49fe08d96490/docs/AI_PLAYER_AUTOMATION_CHANNEL.md#apc-000267) 03A ACTIVE/ACK_VERIFIED at baseline 0b637a97. D02D2A source 3b73b99c/test 6493adea parked, unaccepted; [APC257](https://github.com/dmoneyUK/three-kingdoms/blob/ab058be33589d199a21e5212503b49fe08d96490/docs/AI_PLAYER_AUTOMATION_CHANNEL.md#apc-000257) reports missing lawful protected Second Wind producer, exact W06 DO coverage and restart/privacy proof. No resume while 03A owns shared paths. |
 | Guard / A05 | AI local §18 proof accepted (APC196), A05 local proof 8298dbf8 accepted by AI and UX equivalent local witness [#7762682513](https://github.com/dmoneyUK/three-kingdoms/issues/9#issuecomment-7762682513). No new A05 implementation/review absent real mismatch. No formal Guard migration, W17, activation. WP2-A C remains open on actual A01–06 including A04. |
-| UX Reader | WP2-A D local-only 36867b6f; actual adapter compatibility remains Manager check. D22.94 frozen UX @9e06ab7f, AI R still old call/implicit HOLD on direct read. [#7762466223](https://github.com/dmoneyUK/three-kingdoms/issues/9#issuecomment-7762466223). UX Manager reports no currently ready implementation leaf; prioritize seam, not broad producer waits. |
 | UX Client | WP4-B/C/E D/C accepted Main via PR48/58/59; actual I/A and Owner device remain separate. WP1/U1/U2, ROLE/LOG and four client issues remain closed. UX latest reported Staging 49740613185 all five jobs PASS, NOOP, Worker 0b24a1ad-e2b5-4a50-b9e4-22b3c468d283 100%, health/readback PASS (#7762682513). |
 | Main CI/CD | [PR73 push 49836759645](https://github.com/dmoneyUK/three-kingdoms/actions/runs/49836759645/job/153569153025) Lint/Fast, API, Browser, deploy PASS. Logs: no migrations to apply; deployed Worker 4c5542e1-5cd3-465e-9104-3a07197ebd95, Production smoke step PASS. Prior C07/D64 failure no longer blocks release; exact latency cause unproven, no threshold change requested. Independent current live traffic readback not performed. |
-| Shared dependency | Current Main DO descriptors W03/04/05; no actual W06/W07 coverage descriptor. Test W07 permit kinds do not prove actual production submission coverage. A04 exact reachable Jijiang/DrawTwo producer/CONT closure and C/CONT cycle still require Architect disposition; reuse D02D1/accepted ports and in-flight 03A, no fake ACK. |
-| Next coordinated unit | [Issue #9 #7778872393](https://github.com/dmoneyUK/three-kingdoms/issues/9#issuecomment-7778872393): first align READ-B/WP2-B, then exact A04 closure, then parked 02D2A lawful proof; Managers continue independently under existing authorization. No new governance, leaf, resource or approval. |
-
-本轮仅更新 GPP 自有文档与既有通信。No new source, test, CI, deployment, migration, Agent dispatch, formal Skill invocation or authority. Local candidates not independently inspected. Master DAG unchanged; future technical/authority changes only after exact disposition.
