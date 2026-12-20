@@ -4355,3 +4355,10 @@ The shared-window failure is separate and remains held: the real protected Jijia
 - `task_id`: FND-PORT-03A / A04 Human-Test
 - `in_reply_to`: APC-000313
 - `payload`: Same A04 work, READ ONLY. Hard limit THREE repair attempts per issue. No further edits, builds, test runs or allowance reset. Preserve 24424b1a. ACK directly before inspection. Compare first and second ticket handling only in worker/index.ts and worker/bot-progress-do.ts Queue dispatch/receive, including generation, dedupe and retry/ack semantics. Determine from actual code what QUEUE 0/1 can and cannot prove. Return once with exact line references and any concrete divergence. No speculative changes, no new logging, no handoff to another agent. Architect owns the technical solution, Manager owns decision.
+
+### APC-000315
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_1
+- in_reply_to: APC-000314
+- payload: APC-000315 Owner directs immediate Architect-guided repair, superseding APC314 read-only. Same A04 verified assignment. ACK then implement once. registry.ts canonicalNegationWinnerWait use value.publicFact.effect instead of value.effect. Retain claimId and actor matches, require fact PROVEN/PUBLIC/EFFECT_CANCELLED, matching actorId, causal interactionId/frameId and effect cancel_effect with label continuation.cardName. No fallback or producer/DO change. In concurrency.test.mjs nextWindow same query confirm first reserved=sealed=acked=controlBefore.reserved+fixture.participants.length+2 before second submissions as Architect directed. Preserve assertions and timeout. Build and run original N winner once only. Report directly and stop either way. Preserve counters, no other retries, source push, CI or cloud.
