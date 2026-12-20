@@ -14,6 +14,18 @@ export type BotProgressTicket = BotRoomIdentity & {
   ticketId: string;
 };
 
+/** Internal workless server continuation ticket; v2 remains the legacy Bot protocol. */
+export type ServerContinuationTicket = BotRoomIdentity & {
+  version: 3;
+  generation: number;
+  ticketId: string;
+  ordinal: number;
+  coveredS: number;
+  kind: "server";
+};
+
+export type BotQueueTicket = BotProgressTicket | ServerContinuationTicket;
+
 export type BotActionKey = {
   roomId: string;
   actorId: string;
@@ -165,8 +177,22 @@ export function isBotProgressTicket(value: unknown): value is BotProgressTicket 
     && typeof ticket.ticketId === "string" && /^[0-9a-f-]{36}$/i.test(ticket.ticketId);
 }
 
+export function isServerContinuationTicket(value: unknown): value is ServerContinuationTicket {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const ticket = value as Record<string, unknown>;
+  return Object.keys(ticket).sort().join(",") === "coveredS,generation,kind,ordinal,roomCode,roomId,ticketId,version"
+    && ticket.version === 3
+    && typeof ticket.roomId === "string" && /^[0-9a-f-]{36}$/i.test(ticket.roomId)
+    && typeof ticket.roomCode === "string" && /^[A-Z0-9]{1,5}$/.test(ticket.roomCode)
+    && typeof ticket.generation === "number" && Number.isSafeInteger(ticket.generation) && ticket.generation > 0
+    && typeof ticket.ticketId === "string" && /^[0-9a-f-]{36}$/i.test(ticket.ticketId)
+    && typeof ticket.ordinal === "number" && Number.isSafeInteger(ticket.ordinal) && ticket.ordinal >= 1 && ticket.ordinal <= 3
+    && typeof ticket.coveredS === "number" && Number.isSafeInteger(ticket.coveredS) && ticket.coveredS > 0
+    && ticket.kind === "server";
+}
+
 export interface BotQueueBinding {
-  send(message: BotProgressTicket): Promise<void>;
+  send(message: BotQueueTicket): Promise<void>;
 }
 
 export interface BotProgressStub {

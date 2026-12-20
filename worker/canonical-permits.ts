@@ -2,11 +2,13 @@ import {
   BotProgressHttpError,
   type BotProgressNamespace,
   type BotRoomIdentity,
+  type ServerContinuationTicket,
   type CanonicalPermitRuntimeSummary,
   type CanonicalPermitTransportBinding,
 } from "./bot-progress";
 import type { CanonicalOperationInput, CanonicalPermit, CanonicalPermitRow } from "../app/api/rooms/canonical/contracts";
 import type { Card } from "../game/model";
+import { SHARED_RESPONSE_SETTLEMENT_LEASE_MS } from "../game/shared-response-window";
 import { isTestHandPresetId, STANDARD_PRESET_CARD_KINDS } from "../game/test-hand-presets";
 import { IMPLEMENTED_STANDARD_HEROES } from "../game/heroes";
 
@@ -19,6 +21,7 @@ const CANONICAL_OPERATION_KINDS: ReadonlySet<CanonicalPermit["operationKind"]> =
   "f1.w02.add_bot", "f1.w02.remove_bot", "f1.test.w02.enable_test_room", "f1.test.w02.configure_test_hands",
   "f1.test.w07.shared_submission", "f1.test.w07.negation_submission", "f1.w03.start_heroes",
   "f1.w03.choose_hero", "f1.w03.initial_deal", "f1.w04.transition", "f1.w05.play",
+  "f1.w08.window_claim", "f1.w09.window_settle",
 ]);
 
 export type CanonicalPermitEntry = {
@@ -29,12 +32,39 @@ export type CanonicalPermitEntry = {
 
 export type CanonicalPermitDescriptor = {
   kind: "no_obligation_lobby" | "w03_hero_selection" | "w03_initial_deal" | "w04_turn_progress" | "w05_play"
-    | "w07_response_window";
+    | "w07_response_window" | "w08_window_claim" | "w09_window_settle";
   schedulingRevision: number;
   projectionRevision: number;
   /** Public W07 identity used only to arm and consume its bounded deadline wake. */
   windowId?: string;
   deadlineAt?: number | null;
+  /** Public exact lease identity for a committed W08 claim or W09 result. */
+  claimId?: string;
+  leaseUntil?: number;
+};
+
+export type CanonicalContinuationWake =
+  | { kind: "shared_window_claim" | "negation_window_claim"; windowId: string; claimId: string;
+      dueAt: number; coveredS: number; operationNow: number }
+  | { kind: "shared_window_settle" | "negation_window_settle"; windowId: string; claimId: string;
+      dueAt: number; coveredS: number; operationNow: number };
+
+export type CanonicalContinuationAttempt = {
+  ordinal: number;
+  startedAt: number;
+  completedAt: number | null;
+  outcome: "pending" | "accepted" | "rejected" | "unknown";
+};
+
+export type CanonicalContinuationRun = {
+  token: string;
+  claimedAt: number;
+  watchdogAt: number;
+  claimedOrdinal: number;
+  descriptor: CanonicalContinuationWake;
+  issuedS: number;
+  claimId: string;
+  operationNow: number;
 };
 
 export type CanonicalPermitGrant = {
@@ -55,6 +85,19 @@ export type StoredCanonicalPermitState = {
   coveredS: number;
   entries: CanonicalPermitEntry[];
   descriptor: CanonicalPermitDescriptor;
+  /** Durable workless server continuation transport; stored with the F1 permit owner. */
+  transportGeneration: number;
+  retiredGeneration: number;
+  transportState: "idle" | "scheduled" | "issued" | "running" | "blocked";
+  ticketId: string | null;
+  issuedCoveredS: number | null;
+  ticketKind: "server" | null;
+  nextWake: CanonicalContinuationWake | null;
+  run: CanonicalContinuationRun | null;
+  sendAttempts: CanonicalContinuationAttempt[];
+  retryDue: number | null;
+  issuedAt: number | null;
+  finalGraceUntil: number | null;
   ackPending: { through: number; coveredS: number } | null;
   recoveryDue: number | null;
   failures: number;
@@ -74,21 +117,42 @@ function validCanonicalPermitDescriptor(value: unknown): value is CanonicalPermi
   const descriptor = value as Record<string, unknown>;
   const baseKeys = ["kind", "schedulingRevision", "projectionRevision"];
   const hasW07Deadline = exactKeys(descriptor, [...baseKeys, "windowId", "deadlineAt"]);
-  if (!exactKeys(descriptor, baseKeys) && !hasW07Deadline) return false;
+  const hasW08Claim = exactKeys(descriptor, [...baseKeys, "windowId", "claimId", "leaseUntil"]);
+  const hasW09Settle = exactKeys(descriptor, [...baseKeys, "windowId", "claimId"]);
+  if (!exactKeys(descriptor, baseKeys) && !hasW07Deadline && !hasW08Claim && !hasW09Settle) return false;
   if (!["no_obligation_lobby", "w03_hero_selection", "w03_initial_deal", "w04_turn_progress", "w05_play",
-    "w07_response_window"].includes(String(descriptor.kind))
+    "w07_response_window", "w08_window_claim", "w09_window_settle"].includes(String(descriptor.kind))
     || !safeCounter(descriptor.schedulingRevision) || !safeCounter(descriptor.projectionRevision)) return false;
-  if (!hasW07Deadline) return true; // Accept the prior v1 descriptor shape during rolling restarts.
-  return descriptor.kind === "w07_response_window"
+  if (hasW07Deadline) return descriptor.kind === "w07_response_window"
     && typeof descriptor.windowId === "string" && descriptor.windowId.length > 0 && descriptor.windowId.length <= 128
     && (descriptor.deadlineAt === null || safeCounter(descriptor.deadlineAt));
+  if (hasW08Claim) return descriptor.kind === "w08_window_claim"
+    && typeof descriptor.windowId === "string" && /^[0-9a-f-]{36}$/i.test(descriptor.windowId)
+    && typeof descriptor.claimId === "string" && /^[0-9a-f-]{36}$/i.test(descriptor.claimId)
+    && safeCounter(descriptor.leaseUntil);
+  if (hasW09Settle) return descriptor.kind === "w09_window_settle"
+    && typeof descriptor.windowId === "string" && /^[0-9a-f-]{36}$/i.test(descriptor.windowId)
+    && typeof descriptor.claimId === "string" && /^[0-9a-f-]{36}$/i.test(descriptor.claimId);
+  return true; // Accept the prior v1 descriptor shape during rolling restarts.
 }
 
 export function canonicalPermitRecord(value: unknown, identity: BotRoomIdentity): StoredCanonicalPermitState | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const record = value as Record<string, unknown>;
-  if (!exactKeys(record, ["version", "roomUuid", "roomCode", "initState", "generation", "allocatedHigh",
-    "coveredThrough", "confirmedAckThrough", "coveredS", "entries", "descriptor", "ackPending", "recoveryDue", "failures", "blocked"])
+  const rawRecord = value as Record<string, unknown>;
+  const legacyKeys = ["version", "roomUuid", "roomCode", "initState", "generation", "allocatedHigh",
+    "coveredThrough", "confirmedAckThrough", "coveredS", "entries", "descriptor", "ackPending", "recoveryDue", "failures", "blocked"];
+  const recordKeys = ["version", "roomUuid", "roomCode", "initState", "generation", "allocatedHigh",
+    "coveredThrough", "confirmedAckThrough", "coveredS", "entries", "descriptor", "transportGeneration",
+    "retiredGeneration", "transportState", "ticketId", "issuedCoveredS", "ticketKind", "nextWake", "run",
+    "sendAttempts", "retryDue", "issuedAt", "finalGraceUntil", "ackPending", "recoveryDue", "failures", "blocked"];
+  // Existing F1 owners predate the additive transport fields. Preserve their
+  // exact v1 shape and hydrate only the inert idle defaults on read.
+  const record = exactKeys(rawRecord, legacyKeys) ? { ...rawRecord,
+    transportGeneration: 0, retiredGeneration: 0, transportState: "idle", ticketId: null,
+    issuedCoveredS: null, ticketKind: null, nextWake: null, run: null, sendAttempts: [],
+    retryDue: null, issuedAt: null, finalGraceUntil: null,
+  } : rawRecord;
+  if (!exactKeys(record, recordKeys)
     || record.version !== 1 || record.roomUuid !== identity.roomId || record.roomCode !== identity.roomCode
     || !["awaiting_latch", "ready", "blocked"].includes(String(record.initState))
     || record.blocked !== (record.initState === "blocked")
@@ -98,10 +162,40 @@ export function canonicalPermitRecord(value: unknown, identity: BotRoomIdentity)
     || record.confirmedAckThrough > record.coveredThrough || record.coveredThrough > record.allocatedHigh
     || !Array.isArray(record.entries) || record.entries.length > 32
     || !validCanonicalPermitDescriptor(record.descriptor)
+    || !safeCounter(record.transportGeneration) || !safeCounter(record.retiredGeneration)
+    || record.retiredGeneration > record.transportGeneration
+    || !["idle", "scheduled", "issued", "running", "blocked"].includes(String(record.transportState))
+    || record.ticketId !== null && (typeof record.ticketId !== "string" || !/^[0-9a-f-]{36}$/i.test(record.ticketId))
+    || record.issuedCoveredS !== null && !safeCounter(record.issuedCoveredS)
+    || record.ticketKind !== null && record.ticketKind !== "server"
+    || !validContinuationWake(record.nextWake)
+    || !validContinuationRun(record.run)
+    || !validContinuationAttempts(record.sendAttempts)
+    || record.retryDue !== null && !safeCounter(record.retryDue)
+    || record.issuedAt !== null && !safeCounter(record.issuedAt)
+    || record.finalGraceUntil !== null && !safeCounter(record.finalGraceUntil)
     || record.ackPending !== null && (!record.ackPending || typeof record.ackPending !== "object" || Array.isArray(record.ackPending))
     || record.recoveryDue !== null && !safeCounter(record.recoveryDue)
     || !safeCounter(record.failures) || record.failures > CANONICAL_PERMIT_MAX_ATTEMPTS
     || typeof record.blocked !== "boolean") return null;
+
+  const transportState = record.transportState;
+  if (transportState === "idle" && (record.ticketId !== null || record.issuedCoveredS !== null || record.ticketKind !== null
+    || record.nextWake !== null || record.run !== null || (record.sendAttempts as unknown[]).length !== 0
+    || record.retryDue !== null || record.issuedAt !== null || record.finalGraceUntil !== null)) return null;
+  if (transportState === "scheduled" && (record.ticketId !== null || record.issuedCoveredS !== null || record.ticketKind !== null
+    || record.nextWake === null || record.run !== null || (record.sendAttempts as unknown[]).length !== 0
+    || record.retryDue !== null || record.issuedAt !== null || record.finalGraceUntil !== null)) return null;
+  if (transportState === "issued"
+    && (record.ticketId === null || record.issuedCoveredS === null || record.ticketKind !== "server" || record.nextWake === null
+      || record.retryDue !== null && record.finalGraceUntil !== null
+      || (record.sendAttempts as unknown[]).length < 1 || record.issuedAt === null)) return null;
+  if (transportState === "running"
+    && (record.ticketId === null || record.issuedCoveredS === null || record.ticketKind !== "server" || record.nextWake !== null
+      || record.retryDue !== null || record.finalGraceUntil !== null
+      || (record.sendAttempts as unknown[]).length < 1 || record.issuedAt === null)) return null;
+  if (transportState === "issued" && record.run !== null || transportState === "running" && record.run === null) return null;
+  if (transportState === "blocked" && record.blocked !== true) return null;
 
   const entries = record.entries as unknown[];
   if (entries.length !== record.allocatedHigh - record.confirmedAckThrough) return null;
@@ -137,9 +231,67 @@ export function canonicalPermitNextAlarmAt(record: StoredCanonicalPermitState, n
     .filter((entry) => entry.expiresAt > now || record.recoveryDue === null)
     .map((entry) => Math.max(now, entry.expiresAt));
   if (record.recoveryDue !== null) deadlines.push(record.recoveryDue);
+  // A wake is an Alarm input only until it is durably issued. Once Queue
+  // owns the ticket, retry/grace/run deadlines become the sole watchdogs; the
+  // original dueAt must not create a zero-delay Alarm loop.
+  if (record.transportState === "scheduled" && record.nextWake) deadlines.push(record.nextWake.dueAt);
+  if (record.retryDue !== null) deadlines.push(record.retryDue);
+  if (record.finalGraceUntil !== null) deadlines.push(record.finalGraceUntil);
+  if (record.run) deadlines.push(record.run.watchdogAt);
   const w07Deadline = record.descriptor.kind === "w07_response_window" ? record.descriptor.deadlineAt : null;
   if (typeof w07Deadline === "number" && w07Deadline > now) deadlines.push(w07Deadline);
   return deadlines.length ? Math.min(...deadlines) : null;
+}
+
+function validContinuationWake(value: unknown): value is CanonicalContinuationWake | null {
+  if (value === null) return true;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const wake = value as Record<string, unknown>;
+  return exactKeys(wake, ["kind", "windowId", "claimId", "dueAt", "coveredS", "operationNow"])
+    && ["shared_window_claim", "negation_window_claim", "shared_window_settle", "negation_window_settle"].includes(String(wake.kind))
+    && typeof wake.windowId === "string" && /^[0-9a-f-]{36}$/i.test(wake.windowId)
+    && typeof wake.claimId === "string" && /^[0-9a-f-]{36}$/i.test(wake.claimId)
+    && safeCounter(wake.dueAt) && safeCounter(wake.coveredS) && wake.coveredS > 0
+    && safeCounter(wake.operationNow);
+}
+
+function validContinuationRun(value: unknown): value is CanonicalContinuationRun | null {
+  if (value === null) return true;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const run = value as Record<string, unknown>;
+  return exactKeys(run, ["token", "claimedAt", "watchdogAt", "claimedOrdinal", "descriptor", "issuedS", "claimId", "operationNow"])
+    && typeof run.token === "string" && /^[0-9a-f-]{36}$/i.test(run.token)
+    && safeCounter(run.claimedAt) && safeCounter(run.watchdogAt) && run.watchdogAt >= run.claimedAt
+    && Number.isSafeInteger(run.claimedOrdinal) && (run.claimedOrdinal as number) >= 1 && (run.claimedOrdinal as number) <= 3
+    && validContinuationWake(run.descriptor) && run.descriptor !== null
+    && safeCounter(run.issuedS) && run.issuedS > 0
+    && typeof run.claimId === "string" && /^[0-9a-f-]{36}$/i.test(run.claimId)
+    && safeCounter(run.operationNow);
+}
+
+function validContinuationAttempts(value: unknown): value is CanonicalContinuationAttempt[] {
+  if (!Array.isArray(value) || value.length > 3) return false;
+  return value.every((entry, index) => Boolean(entry && typeof entry === "object" && !Array.isArray(entry)
+    && exactKeys(entry as Record<string, unknown>, ["ordinal", "startedAt", "completedAt", "outcome"])
+    && (entry as CanonicalContinuationAttempt).ordinal === index + 1
+    && safeCounter((entry as CanonicalContinuationAttempt).startedAt)
+    && ((entry as CanonicalContinuationAttempt).completedAt === null
+      || safeCounter((entry as CanonicalContinuationAttempt).completedAt)
+        && (entry as CanonicalContinuationAttempt).completedAt! >= (entry as CanonicalContinuationAttempt).startedAt)
+    && ["pending", "accepted", "rejected", "unknown"].includes((entry as CanonicalContinuationAttempt).outcome)));
+}
+
+export function isCanonicalServerContinuationTicket(value: unknown): value is ServerContinuationTicket {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const ticket = value as Record<string, unknown>;
+  return exactKeys(ticket, ["version", "roomId", "roomCode", "generation", "ticketId", "ordinal", "coveredS", "kind"])
+    && ticket.version === 3 && ticket.kind === "server"
+    && typeof ticket.roomId === "string" && /^[0-9a-f-]{36}$/i.test(ticket.roomId)
+    && typeof ticket.roomCode === "string" && /^[A-Z0-9]{1,5}$/.test(ticket.roomCode)
+    && Number.isSafeInteger(ticket.generation) && (ticket.generation as number) > 0
+    && typeof ticket.ticketId === "string" && /^[0-9a-f-]{36}$/i.test(ticket.ticketId)
+    && Number.isSafeInteger(ticket.ordinal) && (ticket.ordinal as number) >= 1 && (ticket.ordinal as number) <= 3
+    && Number.isSafeInteger(ticket.coveredS) && (ticket.coveredS as number) > 0;
 }
 
 export function canonicalPermitRuntimeSummary(record: StoredCanonicalPermitState,
@@ -171,6 +323,9 @@ export function canonicalPermitOperationKind(operation: CanonicalOperationInput)
     w03_initial_deal: "f1.w03.initial_deal",
     w04_transition: "f1.w04.transition",
     w05_play: "f1.w05.play",
+    w05_influencing_attack: "f1.w05.play",
+    w08_window_claim: "f1.w08.window_claim",
+    w09_window_settle: "f1.w09.window_settle",
     w05_stratagem_root: "f1.w05.play",
     w05_stratagem_continue: "f1.w05.play",
   };
@@ -384,6 +539,36 @@ function parseCanonicalW05Play(value: Record<string, unknown>): Extract<Canonica
     equipmentJson: value.equipmentJson, hp: value.hp as number | null, runtimeFence };
 }
 
+function parseCanonicalW05InfluencingAttack(value: Record<string, unknown>):
+  Extract<CanonicalOperationInput, { kind: "w05_influencing_attack" }> | null {
+  const fields = ["kind", "actorId", "tokenHash", "actionRevision", "expectedTurnSeat", "expectedTurnEpoch",
+    "expectedPhase", "expectedPendingJson", "observedAtMs", "targetId", "phase", "pendingJson", "logJson",
+    "skillStateJson", "causalEnvelopeJson"] as const;
+  if (!exactRecord(value, fields) || value.kind !== "w05_influencing_attack"
+    || typeof value.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(value.actorId)
+    || !validCredentialHash(value.tokenHash)
+    || typeof value.actionRevision !== "string" || value.actionRevision.length < 1 || value.actionRevision.length > 512
+    || !Number.isSafeInteger(value.expectedTurnSeat) || (value.expectedTurnSeat as number) < 0
+    || (value.expectedTurnSeat as number) >= 6
+    || !Number.isSafeInteger(value.expectedTurnEpoch) || (value.expectedTurnEpoch as number) < 0
+    || typeof value.expectedPhase !== "string" || value.expectedPhase.length < 1 || value.expectedPhase.length > 80
+    || !value.expectedPhase.startsWith("play") || value.expectedPendingJson !== null
+    || !Number.isSafeInteger(value.observedAtMs) || (value.observedAtMs as number) < 0
+    || typeof value.targetId !== "string" || !/^[0-9a-f-]{36}$/i.test(value.targetId)
+    || value.targetId === value.actorId || value.phase !== "response"
+    || typeof value.pendingJson !== "string" || value.pendingJson.length < 1 || value.pendingJson.length > 100_000
+    || typeof value.logJson !== "string" || value.logJson.length > 100_000
+    || value.skillStateJson !== null && (typeof value.skillStateJson !== "string" || value.skillStateJson.length > 100_000)
+    || typeof value.causalEnvelopeJson !== "string" || value.causalEnvelopeJson.length < 1
+    || value.causalEnvelopeJson.length > 100_000) return null;
+  return { kind: "w05_influencing_attack", actorId: value.actorId, tokenHash: value.tokenHash as string,
+    actionRevision: value.actionRevision, expectedTurnSeat: value.expectedTurnSeat as number,
+    expectedTurnEpoch: value.expectedTurnEpoch as number, expectedPhase: value.expectedPhase,
+    expectedPendingJson: null, observedAtMs: value.observedAtMs as number, targetId: value.targetId,
+    phase: "response", pendingJson: value.pendingJson, logJson: value.logJson,
+    skillStateJson: value.skillStateJson as string | null, causalEnvelopeJson: value.causalEnvelopeJson };
+}
+
 function parseCanonicalW05RootCard(value: unknown, allowRationsDepleted: boolean): Card | null {
   const standard = parsePhysicalCard(value);
   if (standard || !allowRationsDepleted || !value || typeof value !== "object" || Array.isArray(value)) return standard;
@@ -556,6 +741,84 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
   const operation = value as Record<string, unknown>;
   if (operation.kind === "w04_transition") return parseCanonicalW04Transition(operation);
   if (operation.kind === "w05_play") return parseCanonicalW05Play(operation);
+  if (operation.kind === "w05_influencing_attack") return parseCanonicalW05InfluencingAttack(operation);
+  if (operation.kind === "w08_window_claim") {
+    if (!exactRecord(operation, ["kind", "windowId", "claimId", "now", "leaseUntil", "claimedPendingJson"])
+      || typeof operation.windowId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.windowId)
+      || typeof operation.claimId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.claimId)
+      || !Number.isSafeInteger(operation.now) || (operation.now as number) < 0
+      || !Number.isSafeInteger(operation.leaseUntil)
+      || operation.leaseUntil !== (operation.now as number) + SHARED_RESPONSE_SETTLEMENT_LEASE_MS
+      || typeof operation.claimedPendingJson !== "string" || operation.claimedPendingJson.length > 100_000) return null;
+    let pending: unknown;
+    try { pending = JSON.parse(operation.claimedPendingJson); } catch { return null; }
+    if (!pending || typeof pending !== "object" || Array.isArray(pending)
+      || (pending as Record<string, unknown>).windowId !== operation.windowId) return null;
+    const settlement = (pending as Record<string, unknown>).settlement;
+    if (!settlement || typeof settlement !== "object" || Array.isArray(settlement)
+      || !exactRecord(settlement as Record<string, unknown>, ["state", "claimId", "leaseUntil"])
+      || (settlement as Record<string, unknown>).state !== "CLAIMED"
+      || (settlement as Record<string, unknown>).claimId !== operation.claimId
+      || (settlement as Record<string, unknown>).leaseUntil !== operation.leaseUntil) return null;
+    return { kind: "w08_window_claim", windowId: operation.windowId, claimId: operation.claimId,
+      now: operation.now as number, leaseUntil: operation.leaseUntil as number,
+      claimedPendingJson: operation.claimedPendingJson };
+  }
+  if (operation.kind === "w09_window_settle") {
+    if (!exactRecord(operation, ["kind", "windowId", "claimId", "now", "transitionKind", "phase", "pendingJson",
+      "deckJson", "discardJson", "logJson", "skillStateJson", "causalEnvelopeJson", "playerChanges"])
+      || typeof operation.windowId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.windowId)
+      || typeof operation.claimId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.claimId)
+      || !Number.isSafeInteger(operation.now) || (operation.now as number) < 0
+      || !["shared_no_winner", "shared_attack_winner", "negation_no_winner", "negation_winner"].includes(String(operation.transitionKind))
+      || (operation.phase !== "play" && operation.phase !== "response")
+      || operation.pendingJson !== null && (typeof operation.pendingJson !== "string" || operation.pendingJson.length > 100_000)
+      || operation.deckJson !== null && (typeof operation.deckJson !== "string" || operation.deckJson.length > 100_000)
+      || operation.discardJson !== null && (typeof operation.discardJson !== "string" || operation.discardJson.length > 100_000)
+      || typeof operation.logJson !== "string" || operation.logJson.length > 100_000
+      || operation.skillStateJson !== null && (typeof operation.skillStateJson !== "string" || operation.skillStateJson.length > 100_000)
+      || operation.causalEnvelopeJson !== null && (typeof operation.causalEnvelopeJson !== "string"
+        || operation.causalEnvelopeJson.length > 100_000)
+      || !Array.isArray(operation.playerChanges) || operation.playerChanges.length > 6) return null;
+    const parseCardsJson = (raw: unknown) => {
+      if (raw === null) return true;
+      try {
+        const parsed: unknown = JSON.parse(raw as string);
+        return Array.isArray(parsed) && parsed.length <= 108 && parsed.every((card) => parsePhysicalCard(card));
+      } catch { return false; }
+    };
+    try {
+      const log: unknown = JSON.parse(operation.logJson);
+      if (!Array.isArray(log) || log.length > 200 || log.some((entry) => typeof entry !== "string")) return null;
+      if (operation.pendingJson !== null) {
+        const pending: unknown = JSON.parse(operation.pendingJson);
+        if (!pending || typeof pending !== "object" || Array.isArray(pending)) return null;
+      }
+      if (!parseCardsJson(operation.deckJson) || !parseCardsJson(operation.discardJson)) return null;
+      if (operation.skillStateJson !== null) {
+        const skillState: unknown = JSON.parse(operation.skillStateJson as string);
+        if (!skillState || typeof skillState !== "object" || Array.isArray(skillState)) return null;
+      }
+    } catch { return null; }
+    const playerChanges: Extract<CanonicalOperationInput, { kind: "w09_window_settle" }> ["playerChanges"][number][] = [];
+    const ids = new Set<string>();
+    for (const raw of operation.playerChanges) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+      const change = raw as Record<string, unknown>;
+      if (!exactRecord(change, ["playerId", "handJson"]) || typeof change.playerId !== "string"
+        || !/^[0-9a-f-]{36}$/i.test(change.playerId) || ids.has(change.playerId)
+        || typeof change.handJson !== "string" || change.handJson.length > 100_000 || !parseCardsJson(change.handJson)) return null;
+      ids.add(change.playerId);
+      playerChanges.push({ playerId: change.playerId, handJson: change.handJson });
+    }
+    return { kind: "w09_window_settle", windowId: operation.windowId, claimId: operation.claimId,
+      now: operation.now as number, transitionKind: operation.transitionKind as Extract<CanonicalOperationInput,
+        { kind: "w09_window_settle" }> ["transitionKind"], phase: operation.phase,
+      pendingJson: operation.pendingJson as string | null, deckJson: operation.deckJson as string | null,
+      discardJson: operation.discardJson as string | null, logJson: operation.logJson,
+      skillStateJson: operation.skillStateJson as string | null,
+      causalEnvelopeJson: operation.causalEnvelopeJson as string | null, playerChanges };
+  }
   if (operation.kind === "w05_stratagem_root") return parseCanonicalW05StratagemRoot(operation);
   if (operation.kind === "w05_stratagem_continue") return parseCanonicalW05StratagemContinue(operation);
   if (operation.kind === "w03_start_heroes") {
@@ -839,7 +1102,8 @@ export function createCanonicalPermitTransport(namespace: BotProgressNamespace):
         || !new RegExp(`^${permit.sequence}:[0-9a-f]{32}$`).test(permit.mutationId)
         || !/^[0-9a-f]{64}$/.test(permit.intentDigest)
         || !["f1.w01.join", "f1.test.w19.ready", "f1.test.w02.enable_all_bot", "f1.test.w02.add_test_seats", "f1.w02.add_bot", "f1.w02.remove_bot",
-          "f1.test.w02.enable_test_room", "f1.test.w02.configure_test_hands", "f1.test.w07.shared_submission", "f1.test.w07.negation_submission", "f1.w03.start_heroes", "f1.w03.choose_hero", "f1.w03.initial_deal", "f1.w04.transition", "f1.w05.play"]
+          "f1.test.w02.enable_test_room", "f1.test.w02.configure_test_hands", "f1.test.w07.shared_submission", "f1.test.w07.negation_submission", "f1.w03.start_heroes", "f1.w03.choose_hero", "f1.w03.initial_deal", "f1.w04.transition", "f1.w05.play",
+          "f1.w08.window_claim", "f1.w09.window_settle"]
           .includes(permit.operationKind)) throw new Error("canonical_permit_invalid_grant");
       return { kind: "registered", permit, summary };
     },

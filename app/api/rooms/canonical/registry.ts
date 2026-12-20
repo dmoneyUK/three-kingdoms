@@ -1,23 +1,28 @@
-import { parsePrivateWindowSubmission } from "../../../../game/shared-response-window";
+import { parsePrivateWindowSubmission, SHARED_RESPONSE_SETTLEMENT_LEASE_MS, SHARED_RESPONSE_WINDOW_MS } from "../../../../game/shared-response-window";
 import { responseDecisionFor, resolveResponseDecision } from "../../../../game/response-decision";
 import { cardDefinition, isAttackCard } from "../../../../game/cards";
 import { getTriggeredEffects } from "../../../../game/capabilities/triggers";
+import { resolvePassiveAttackModifiers } from "../../../../game/capabilities/passive";
+import { appendSequencedLogRecord } from "../../../../game/public-log-sequence";
 import type { Card, EquipmentZone } from "../../../../game/model";
 import { evaluatePlayTarget, type PlayTargetEligibilityPlayer } from "../../../../game/capabilities/play-target-eligibility";
 import { getAttackCardProvider } from "../../../../game/responses";
 import { canDeclareAttack, playPhaseAfterAttack } from "../../../../game/rules";
 import { canUseUnlimitedAttacks } from "../../../../game/capabilities/attack-use-limit";
 import { attackWasUsed, recordAttackForTurn, type TurnHistoryState } from "../../../../game/turn-history";
-import type { NegationContinuation, Pending, ResponsePending, SharedResponseWindowPending } from "../../../../game/pending";
-import { playersInTurnOrder } from "../../../../game/rules";
+import type { NegationContinuation, NegationWindowPending, Pending, ResponsePending, SharedResponseWindowPending } from "../../../../game/pending";
+import { nextAliveSeat, playersInTurnOrder } from "../../../../game/rules";
 import { parseCausalEnvelope } from "../../../../game/presentation-causality";
+import { applySuccessfulNegation } from "../../../../game/decisions/negation";
+import { PRIVATE_HAND_REVEAL_DURATION_MS } from "../../../../game/private-hand.js";
 import type { ResponseContext } from "../../../../game/responses";
-import { sharedResponseForPlayer } from "../../../../game/shared-response-strategies";
+import { sharedResponseForPlayer, sharedResponsePriority } from "../../../../game/shared-response-strategies";
 import { MAX_AVAILABLE_CLASSIC_PLAYERS, MAX_BOT_SEATS_PER_ROOM, MAX_TEST_BOT_SEATS_PER_ROOM } from "../../../../game/room-availability";
 import { STANDARD_ROLE_SETS } from "../../../../game/role-sets";
 import { IMPLEMENTED_STANDARD_HEROES } from "../../../../game/heroes";
 import { STANDARD_108_DECK } from "../../../../game/standard-deck";
 import { testHandPresetCompatibilityError, testHandPresetFor, validateStoredTestHandPreset, validateTestHandPreset } from "../../../../game/test-hand-presets";
+import { advanceCausalSemanticCheckpoint } from "../../causal-envelope";
 import {
   CANONICAL_MAX_COUNTER,
   CANONICAL_MAX_OUTSTANDING,
@@ -29,6 +34,9 @@ import {
   type CanonicalSubmissionRow,
   type CanonicalInitialDealPlayer,
   type CanonicalW05PlayInput,
+  type CanonicalW05InfluencingAttackInput,
+  type CanonicalW08WindowClaimInput,
+  type CanonicalW09WindowSettleInput,
   type CanonicalW05StratagemContinueInput,
   type CanonicalW05StratagemRootInput,
   type CanonicalW04TransitionInput,
@@ -51,6 +59,9 @@ const OPERATION_KIND: Record<CanonicalOperationInput["kind"], CanonicalOperation
   w03_initial_deal: "f1.w03.initial_deal",
   w04_transition: "f1.w04.transition",
   w05_play: "f1.w05.play",
+  w05_influencing_attack: "f1.w05.play",
+  w08_window_claim: "f1.w08.window_claim",
+  w09_window_settle: "f1.w09.window_settle",
   w05_stratagem_root: "f1.w05.play",
   w05_stratagem_continue: "f1.w05.play",
 };
@@ -534,6 +545,113 @@ function w05PlayAllowed(snapshot: CanonicalSnapshot,
   return input.discardJson === JSON.stringify(expectedDiscard)
     && sameOrderedCards(nextDiscard, expectedDiscard)
     && typeof input.phase === "string" && input.phase.length > 0;
+}
+
+function w05InfluencingAttackAllowed(snapshot: CanonicalSnapshot,
+  input: CanonicalW05InfluencingAttackInput): boolean {
+  const { room, players, work, scheduler } = snapshot;
+  const actor = players.find((player) => player.id === input.actorId);
+  const target = players.find((player) => player.id === input.targetId && player.alive === 1);
+  const ordered = actor ? playersInTurnOrder(players, actor.seat) : [];
+  const priority = actor ? sharedResponsePriority(players, actor.id, "INFLUENCING_ATTACK") : [];
+  if (!actor || actor.hero !== "liu-bei" || actor.role !== "Lord" || !target
+    || room.status !== "playing" || room.write_protocol !== 1
+    || room.phase !== input.expectedPhase || !room.phase.startsWith("play") || room.pending_json !== null
+    || input.expectedPendingJson !== null || room.turn_seat !== input.expectedTurnSeat || actor.seat !== room.turn_seat
+    || actor.alive !== 1 || room.turn_epoch !== input.expectedTurnEpoch || !Number.isSafeInteger(input.expectedTurnEpoch)
+    || input.expectedTurnEpoch < 0 || actor.token_hash !== input.tokenHash || !/^[0-9a-f]{64}$/.test(input.tokenHash)
+    || !Number.isSafeInteger(input.observedAtMs) || input.observedAtMs < 0
+    || typeof input.actionRevision !== "string" || input.actionRevision.length < 1 || input.actionRevision.length > 512
+    || !/^[0-9a-f-]{36}$/i.test(input.targetId) || actor.id === target.id
+    || input.phase !== "response" || input.skillStateJson !== room.skill_state_json
+    || snapshot.submissions.length !== 0 || snapshot.scratchCount !== 0
+    || work.some((row) => row.status === "claimed")
+    || scheduler !== null && scheduler.lease_until > input.observedAtMs
+    || !["human", "test"].includes(actor.controller_type)
+    || actor.is_test_player !== (actor.controller_type === "test" ? 1 : 0)
+    || priority.length === 0 || priority.some((id) => !ordered.some((player) => player.id === id))) return false;
+
+  const targetPlayers = playTargetPlayersFor(snapshot);
+  const equipment = equipmentZoneFor(actor);
+  let skillState: TurnHistoryState;
+  try {
+    const parsed: unknown = room.skill_state_json === null ? {} : JSON.parse(room.skill_state_json);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    skillState = parsed as TurnHistoryState;
+  } catch { return false; }
+  const attackEquipment = equipment ? Object.values(equipment).filter((card): card is Card => Boolean(card)) : null;
+  if (!targetPlayers || !equipment || !attackEquipment
+    || !canDeclareAttack({ hero: actor.hero, alive: actor.alive, equipment: attackEquipment }, room.phase)
+    || attackWasUsed(skillState, actor.id) && !canUseUnlimitedAttacks({ hero: actor.hero, equipment: attackEquipment })
+    || !evaluatePlayTarget(targetPlayers, actor.id, target.id,
+      { mode: "card", cardId: "influencing_attack", effectiveKind: "Attack" }).eligible) return false;
+
+  const envelope = parseCausalEnvelope(input.causalEnvelopeJson);
+  const frame = envelope?.frames.find((candidate) => candidate.frameId === envelope.activeFrameId);
+  if (!envelope || !frame || envelope.frames.length !== 1 || envelope.presentationRevision !== 0
+    || envelope.checkpoint.frameId !== frame.frameId || envelope.checkpoint.stage !== "FORCED_ACTION"
+    || frame.stage !== "FORCED_ACTION" || frame.parentFrameId !== null
+    || frame.origin.originSourceId !== actor.id || frame.origin.originEffect !== "influencing_attack"
+    || canonicalJson(frame.origin.originalTargetIds) !== canonicalJson([target.id])
+    || frame.current.currentSourceId !== actor.id || frame.current.currentEffect !== "influencing_attack"
+    || canonicalJson(frame.current.currentTargetIds) !== canonicalJson([target.id])
+    || frame.current.resolvingPlayerId !== null) return false;
+  const causal = { interactionId: envelope.interactionId, frameId: frame.frameId };
+
+  const pending = parsePending(input.pendingJson);
+  const continuation = pending?.continuation as Record<string, unknown> | undefined;
+  const response = continuation?.response as Record<string, unknown> | undefined;
+  const requirement = response?.requirement as Record<string, unknown> | undefined;
+  const responseContinuation = response?.continuation as Record<string, unknown> | undefined;
+  if (pending?.kind !== "shared_response_window" || pending.version !== 1 || pending.requesterId !== actor.id
+    || pending.targetId !== target.id || pending.round !== 1 || pending.settlement !== undefined
+    || pending.openedAt !== input.observedAtMs || pending.deadline !== input.observedAtMs + SHARED_RESPONSE_WINDOW_MS
+    || !/^[0-9a-f-]{36}$/i.test(pending.windowId)
+    || canonicalJson(pending.eligiblePlayerIds) !== canonicalJson(priority)
+    || canonicalJson(pending.priorityPlayerIds) !== canonicalJson(priority)
+    || continuation?.mode !== "INFLUENCING_ATTACK"
+    || canonicalJson(pending.causal ?? null) !== canonicalJson(causal)
+    || response?.kind !== "response" || response.actorId !== actor.id || response.reason !== "Influencing Attack"
+    || requirement?.kind !== "attack" || requirement.sourceId !== actor.id || requirement.actorId !== actor.id
+    || responseContinuation?.kind !== "influencing_attack" || responseContinuation.sourceId !== actor.id
+    || responseContinuation.targetId !== target.id || responseContinuation.resumePhase !== "play"
+    || responseContinuation.sequenceStartCardId !== `influencing-${actor.id}-${target.id}`
+    || responseContinuation.origin !== "triggered"
+    || canonicalJson(response.causal ?? null) !== canonicalJson(causal)
+    || canonicalJson(responseContinuation.causal ?? null) !== canonicalJson(causal)) return false;
+
+  let oldLog: unknown;
+  let nextLog: unknown;
+  try {
+    oldLog = room.log_json === null ? [] : JSON.parse(room.log_json);
+    nextLog = JSON.parse(input.logJson);
+  } catch { return false; }
+  if (!Array.isArray(oldLog) || !Array.isArray(nextLog) || nextLog.length !== Math.min(oldLog.length + 1, 200)
+    || canonicalJson(nextLog.slice(0, -1)) !== canonicalJson(oldLog.slice(-199))) return false;
+  const entry = nextLog.at(-1);
+  if (typeof entry !== "string" || !entry.startsWith("@event:")) return false;
+  let event: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(entry.slice(7));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    event = parsed as Record<string, unknown>;
+  } catch { return false; }
+  const fact = event.publicFact as Record<string, unknown> | undefined;
+  const factEffect = fact?.effect as Record<string, unknown> | undefined;
+  const privateFields = new Set(["token", "tokenHash", "privateHandTransfer", "privateToPlayerId", "cardId", "cardIds"]);
+  const containsPrivateField = (value: unknown): boolean => {
+    if (!value || typeof value !== "object") return false;
+    if (Array.isArray(value)) return value.some(containsPrivateField);
+    return Object.entries(value).some(([key, nested]) => privateFields.has(key) || containsPrivateField(nested));
+  };
+  return typeof event.id === "string" && /^[0-9a-f-]{36}$/i.test(event.id)
+    && event.message === `${actor.name} (Liu Bei) used Influencing.` && event.actorId === actor.id
+    && event.importance === "essential" && !containsPrivateField(event)
+    && fact?.semantics === "PROVEN" && fact.visibility === "PUBLIC"
+    && fact.interactionId === envelope.interactionId && fact.frameId === frame.frameId
+    && fact.category === "SKILL_USED" && fact.actorId === actor.id
+    && canonicalJson(fact.affectedPlayerIds) === canonicalJson([target.id])
+    && fact.label === "Influencing" && factEffect?.kind === "influencing_invocation";
 }
 
 function w05StratagemRootAllowed(snapshot: CanonicalSnapshot, input: CanonicalW05StratagemRootInput): boolean {
@@ -1248,6 +1366,569 @@ function submissionAllowed(snapshot: CanonicalSnapshot, input: Extract<Canonical
   return true;
 }
 
+type CanonicalWindowPending = Record<string, unknown> & {
+  kind: "shared_response_window" | "negation_window";
+  windowId: string;
+  openedAt: number;
+  deadline: number;
+  settlement?: unknown;
+};
+
+function canonicalWindowForClaim(snapshot: CanonicalSnapshot, input: CanonicalW08WindowClaimInput): {
+  pending: CanonicalWindowPending;
+  tableKind: CanonicalSubmissionRow["table_kind"];
+  participantIds: string[];
+  order: string[];
+  rows: CanonicalSubmissionRow[];
+} | null {
+  if (!Number.isSafeInteger(input.now) || input.now < 0
+    || input.now > Number.MAX_SAFE_INTEGER - SHARED_RESPONSE_SETTLEMENT_LEASE_MS
+    || input.leaseUntil !== input.now + SHARED_RESPONSE_SETTLEMENT_LEASE_MS
+    || !/^[0-9a-f-]{36}$/i.test(input.claimId) || !/^[0-9a-f-]{36}$/i.test(input.windowId)) return null;
+  const raw = parsePending(snapshot.room.pending_json);
+  const pending = raw as CanonicalWindowPending | null;
+  const shared = pending?.kind === "shared_response_window";
+  const negation = pending?.kind === "negation_window";
+  if (!pending || (!shared && !negation) || pending.windowId !== input.windowId || pending.settlement != null
+    || snapshot.room.status !== "playing" || snapshot.room.write_protocol !== 1
+    || !(shared ? ["response", "dying"].includes(snapshot.room.phase ?? "") : snapshot.room.phase === "response")
+    || !Number.isSafeInteger(pending.openedAt) || !Number.isSafeInteger(pending.deadline)
+    || pending.openedAt > input.now || pending.deadline <= pending.openedAt
+    || !Array.isArray(shared ? pending.eligiblePlayerIds : pending.seatOrderPlayerIds)) return null;
+  const declared = (shared ? pending.eligiblePlayerIds : pending.seatOrderPlayerIds) as unknown[];
+  if (!declared.length || declared.length > snapshot.players.length || declared.some((id) => typeof id !== "string" || !id)
+    || new Set(declared).size !== declared.length) return null;
+  const participantIds = declared as string[];
+  if (participantIds.some((id) => !snapshot.players.some((player) => player.id === id && player.seat >= 0 && player.alive === 1))) return null;
+  const rows = snapshot.submissions.filter((row) => row.table_kind === (shared ? "shared" : "negation")
+    && row.room_id === snapshot.room.id && row.window_id === input.windowId);
+  if (snapshot.submissions.some((row) => row.table_kind !== (shared ? "shared" : "negation")
+    || row.room_id !== snapshot.room.id || row.window_id !== input.windowId)) return null;
+  const byPlayer = new Map<string, CanonicalSubmissionRow>();
+  for (const row of rows) {
+    if (!participantIds.includes(row.player_id) || byPlayer.has(row.player_id)
+      || !Number.isSafeInteger(row.created_at) || row.created_at < pending.openedAt
+      || row.created_at >= pending.deadline || row.created_at > input.now
+      || !parsePrivateWindowSubmission(row.submission_json)) return null;
+    byPlayer.set(row.player_id, row);
+  }
+  // The shared policy checks the living participant set; Negation requires a
+  // nonempty captured order and every captured participant to have submitted.
+  const readyIds = shared ? participantIds.filter((id) => snapshot.players.some((player) => player.id === id && player.alive === 1))
+    : participantIds;
+  if (pending.deadline > input.now && (readyIds.length === 0 || readyIds.some((id) => !byPlayer.has(id)))) return null;
+  const workActive = snapshot.work.some((row) => row.status === "claimed" || row.status === "pending"
+    || row.status === "running");
+  if (workActive || snapshot.scheduler?.lease_token !== null && snapshot.scheduler !== null
+    && snapshot.scheduler.lease_until > input.now) return null;
+  return { pending, tableKind: shared ? "shared" : "negation", participantIds,
+    order: (shared ? pending.priorityPlayerIds : pending.seatOrderPlayerIds) as string[], rows };
+}
+
+function canonicalWindowWinner(snapshot: CanonicalSnapshot, window: NonNullable<ReturnType<typeof canonicalWindowForClaim>>) {
+  for (const playerId of window.order) {
+    const row = window.rows.find((candidate) => candidate.player_id === playerId);
+    const saved = row ? parsePrivateWindowSubmission(row.submission_json) : null;
+    if (!saved || saved.kind !== "intent") continue;
+    const actor = snapshot.players.find((candidate) => candidate.id === playerId && candidate.alive === 1);
+    const response = actor ? responseForCanonicalSubmission(window.pending, actor) : null;
+    const context = actor ? responseContextFor(snapshot, actor.id) : null;
+    if (!actor || !response || !context) continue;
+    const decision = responseDecisionFor(response, context);
+    const option = decision?.options.find((candidate) => candidate.providerId === saved.providerId
+      && (candidate.selection === null ? saved.cardIds.length === 0
+        : saved.cardIds.length >= candidate.selection.min && saved.cardIds.length <= candidate.selection.max
+          && saved.cardIds.every((id) => candidate.selection?.eligibleCardIds.includes(id))));
+    if (!option) continue;
+    const execution = resolveResponseDecision(response, context, saved.providerId, { cardIds: saved.cardIds });
+    if (execution?.status !== "satisfied" || !execution.consumeCardIds?.length
+      || execution.consumeCardIds.length !== saved.cardIds.length
+      || execution.consumeCardIds.some((id, index) => id !== saved.cardIds[index])) continue;
+    return { playerId: actor.id, providerId: saved.providerId, cardIds: [...saved.cardIds], pending: response, execution };
+  }
+  return null;
+}
+
+function derivedWindowEventId(claimId: string, mask: number): string {
+  const last = Number.parseInt(claimId.at(-1) ?? "0", 16);
+  return `${claimId.slice(0, -1)}${(last ^ mask).toString(16)}`;
+}
+
+function claimedW09Window(snapshot: CanonicalSnapshot, windowId: string, claimId: string, now: number) {
+  if (!Number.isSafeInteger(now) || now < 0 || now > Number.MAX_SAFE_INTEGER - SHARED_RESPONSE_SETTLEMENT_LEASE_MS
+    || !/^[0-9a-f-]{36}$/i.test(windowId) || !/^[0-9a-f-]{36}$/i.test(claimId)
+    || snapshot.scratchCount !== 0 || snapshot.room.status !== "playing" || snapshot.room.phase !== "resolving") return null;
+  const pending = parsePending(snapshot.room.pending_json) as CanonicalWindowPending | null;
+  const settlement = pending?.settlement as Record<string, unknown> | undefined;
+  if (!pending || pending.windowId !== windowId || settlement?.state !== "CLAIMED"
+    || settlement.claimId !== claimId || !Number.isSafeInteger(settlement.leaseUntil)
+    || (settlement.leaseUntil as number) <= now || Object.keys(settlement).sort().join(",") !== "claimId,leaseUntil,state") return null;
+  const openPending = { ...pending };
+  delete openPending.settlement;
+  const openSnapshot: CanonicalSnapshot = { ...snapshot,
+    room: { ...snapshot.room, phase: "response", pending_json: JSON.stringify(openPending) } };
+  const claimProbe: CanonicalW08WindowClaimInput = { kind: "w08_window_claim", windowId, claimId, now,
+    leaseUntil: now + SHARED_RESPONSE_SETTLEMENT_LEASE_MS, claimedPendingJson: "" };
+  const window = canonicalWindowForClaim(openSnapshot, claimProbe);
+  return window ? { pending, openSnapshot, window } : null;
+}
+
+function sharedInfluencingWinnerOperation(snapshot: CanonicalSnapshot, context: NonNullable<ReturnType<typeof claimedW09Window>>,
+  windowId: string, claimId: string, now: number): CanonicalW09WindowSettleInput | null {
+  const { pending, openSnapshot, window } = context;
+  if (pending.kind !== "shared_response_window") return null;
+  const domain = pending.continuation as Record<string, unknown> | undefined;
+  const domainResponse = domain?.response as Record<string, unknown> | undefined;
+  const domainAttack = domainResponse?.continuation as Record<string, unknown> | undefined;
+  if (domain?.mode !== "INFLUENCING_ATTACK" || domainResponse?.kind !== "response"
+    || domainAttack?.kind !== "influencing_attack" || domainAttack.sourceId !== pending.requesterId
+    || domainAttack.targetId !== pending.targetId) return null;
+
+  const winner = canonicalWindowWinner(openSnapshot, window);
+  if (!winner) return null;
+  // Keep this first canonical settlement slice deliberately narrow. The real
+  // response resolver has already selected the exact legal intent; only a
+  // single physical Attack is lowered here. Other response providers remain
+  // fail-closed until their own typed effect proofs are in this contract.
+  if (winner.providerId !== "card" || winner.execution.providerId !== "card"
+    || winner.execution.satisfies !== "attack" || winner.execution.playedAs !== undefined
+    || winner.cardIds.length !== 1 || winner.execution.consumeCardIds?.length !== 1
+    || winner.execution.consumeCardIds[0] !== winner.cardIds[0]) return null;
+  const actor = openSnapshot.players.find((player) => player.id === winner.playerId && player.alive === 1);
+  const source = openSnapshot.players.find((player) => player.id === pending.requesterId && player.alive === 1);
+  const target = openSnapshot.players.find((player) => player.id === pending.targetId && player.alive === 1);
+  const hand = actor ? cardsFromJson(actor.hand_json) : null;
+  const oldDiscard = cardsFromJson(snapshot.room.discard_json);
+  const deck = cardsFromJson(snapshot.room.deck_json);
+  const sourceEquipment = source ? equipmentZoneFor(source) : null;
+  const targetEquipment = target ? equipmentZoneFor(target) : null;
+  const selected = hand?.find((card) => card.id === winner.cardIds[0]);
+  if (!actor || !source || !target || !hand || !oldDiscard || !deck || !sourceEquipment || !targetEquipment
+    || !selected || !isAttackCard(selected)) return null;
+
+  // These are the only registered attack_targeted trigger capabilities. The
+  // canonical W09 leaf does not yet carry their nested user choices, so refuse
+  // to consume a paid Attack when one would open that additional obligation.
+  const sourceEquipmentCards = Object.values(sourceEquipment).filter((card): card is Card => Boolean(card));
+  const targetEquipmentCards = Object.values(targetEquipment).filter((card): card is Card => Boolean(card));
+  if (source.hero === "ma-chao" || target.hero === "daqiao"
+    || sourceEquipmentCards.some((card) => card.kind === "YinYangSwords")
+    || resolvePassiveAttackModifiers({ targetEquipment: targetEquipmentCards,
+      sourceEquipment: sourceEquipmentCards, attack: selected })?.prevented) return null;
+  const currentTriggers = getTriggeredEffects({ event: "attack_targeted", sourceId: source.id,
+    hero: source.hero, sourceEquipment: sourceEquipmentCards, sourceHand: cardsFromJson(source.hand_json) ?? [],
+    targetId: target.id, targetHero: target.hero, targetHand: cardsFromJson(target.hand_json) ?? [],
+    targetEquipment: targetEquipmentCards });
+  if (currentTriggers.length > 0) return null;
+
+  let priorSkillState: TurnHistoryState;
+  try {
+    const parsed: unknown = snapshot.room.skill_state_json === null ? {} : JSON.parse(snapshot.room.skill_state_json);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    priorSkillState = parsed as TurnHistoryState;
+  } catch { return null; }
+  const skillState = snapshot.room.turn_seat === source.seat
+    ? JSON.stringify(recordAttackForTurn(priorSkillState, source.id, source.id))
+    : snapshot.room.skill_state_json;
+
+  const barrierEventId = derivedWindowEventId(claimId, 1);
+  const interactionId = derivedWindowEventId(claimId, 2);
+  const frameId = derivedWindowEventId(claimId, 3);
+  const checkpointId = derivedWindowEventId(claimId, 4);
+  let oldLog: unknown;
+  try { oldLog = snapshot.room.log_json === null ? [] : JSON.parse(snapshot.room.log_json); } catch { return null; }
+  if (!Array.isArray(oldLog) || oldLog.some((entry) => typeof entry !== "string")) return null;
+  for (const entry of oldLog as string[]) {
+    if (!/^@(event|card|cards|history):/.test(entry)) continue;
+    try {
+      const record: unknown = JSON.parse(entry.slice(entry.indexOf(":") + 1));
+      if (record && typeof record === "object" && !Array.isArray(record)
+        && [(record as Record<string, unknown>).id].some((id) => id === claimId || id === barrierEventId)) return null;
+    } catch { return null; }
+  }
+  const causal = { interactionId, frameId };
+  const causalEnvelope = { version: 1 as const, interactionId,
+    frames: [{ frameId, parentFrameId: null, stage: "ATTACK_RESPONSE" as const,
+      origin: { originSourceId: source.id, originEffect: "triggered", originalTargetIds: [target.id] },
+      current: { currentSourceId: source.id, currentEffect: "triggered", currentTargetIds: [target.id], resolvingPlayerId: target.id } }],
+    activeFrameId: frameId, checkpoint: { checkpointId, frameId, stage: "ATTACK_RESPONSE" as const },
+    presentationRevision: 0 };
+  const resumePhase = playPhaseAfterAttack({ hero: source.hero, equipment: sourceEquipmentCards });
+  const ignoresArmor = sourceEquipmentCards.some((card) => card.kind === "BlueSteelSword");
+  const dodgeCount = source.hero === "lü-bu" ? 2 : 1;
+  const message = `${actor.name} provided Attack for ${source.name} using Influencing against ${target.name}.`;
+  const contribution = { semantics: "PROVEN" as const, eventId: claimId, windowId,
+    mode: "INFLUENCING_ATTACK" as const, actorId: actor.id, requesterId: source.id, targetId: target.id,
+    cardIds: [selected.id], effectiveKind: "Attack" as const, message };
+  const committedIdentity = { interactionId, rootFrameId: frameId, checkpointId, presentationRevision: 0 };
+  const publicFact = { semantics: "PROVEN" as const, visibility: "PUBLIC" as const, interactionId, frameId,
+    category: "CARD_PLAYED" as const, rootEventId: claimId, actorId: actor.id, affectedPlayerIds: [target.id],
+    label: "Attack", outcomeLabel: message, effect: { kind: "card_play", label: "Attack" }, committedIdentity };
+  const playedEvent = { id: claimId, player: actor.name, target: target.name, card: selected, action: "play",
+    presentation: true, resolutionId: claimId, importance: "essential", actorId: actor.id,
+    sharedResponseContribution: contribution, publicFact };
+  const withAttack = appendSequencedLogRecord(oldLog as string[], "@card:", playedEvent);
+  const nextLog = appendSequencedLogRecord(withAttack, "@event:", { id: barrierEventId,
+    message: `${target.name} must respond to ${source.name}'s Influencing Attack.`, resolutionId: claimId,
+    importance: "informational" });
+  const responsePending: ResponsePending = { kind: "response", actorId: target.id,
+    requirement: { kind: "dodge", sourceId: source.id, targetId: target.id, count: dodgeCount,
+      attack: { cardId: selected.id, suit: selected.suit, ignoresArmor } },
+    reason: "Respond to Attack: play Dodge or use an eligible Dodge alternative, or skip and take 1 damage",
+    deadline: 0, readyAfterEventId: barrierEventId, causal,
+    continuation: { kind: "attack", sourceId: source.id, targetId: target.id, resumePhase,
+      resumePlayerId: source.id, sequenceStartCardId: selected.id, rootEventId: claimId, origin: "triggered",
+      damageCards: [selected], requiredDodgeCount: dodgeCount, causal,
+      ...(ignoresArmor ? { ignoresArmor: true } : {}), physicalCardId: selected.id, physicalSuit: selected.suit } };
+  return { kind: "w09_window_settle", windowId, claimId, now, transitionKind: "shared_attack_winner",
+    phase: "response", pendingJson: JSON.stringify(responsePending), deckJson: snapshot.room.deck_json,
+    discardJson: JSON.stringify([...oldDiscard, selected]), logJson: JSON.stringify(nextLog),
+    skillStateJson: skillState, causalEnvelopeJson: JSON.stringify(causalEnvelope),
+    playerChanges: [{ playerId: actor.id, handJson: JSON.stringify(hand.filter((card) => card.id !== selected.id)) }] };
+}
+
+export function buildCanonicalW09SharedWindowSettleInput(snapshot: CanonicalSnapshot, windowId: string,
+  claimId: string, now: number): CanonicalW09WindowSettleInput | null {
+  const context = claimedW09Window(snapshot, windowId, claimId, now);
+  if (!context || context.pending.kind !== "shared_response_window") return null;
+  const domain = context.pending.continuation as Record<string, unknown> | undefined;
+  const response = domain?.response as Record<string, unknown> | undefined;
+  const attack = response?.continuation as Record<string, unknown> | undefined;
+  if (domain?.mode !== "INFLUENCING_ATTACK" || response?.kind !== "response"
+    || attack?.kind !== "influencing_attack" || attack.sourceId !== context.pending.requesterId
+    || attack.targetId !== context.pending.targetId) return null;
+  const winner = canonicalWindowWinner(context.openSnapshot, context.window);
+  if (winner) return sharedInfluencingWinnerOperation(snapshot, context, windowId, claimId, now);
+  const currentLog = snapshot.room.log_json === null ? [] : (() => {
+    try { return JSON.parse(snapshot.room.log_json) as unknown; } catch { return null; }
+  })();
+  if (!Array.isArray(currentLog) || currentLog.some((entry) => typeof entry !== "string")) return null;
+  const barrier = derivedWindowEventId(claimId, 1);
+  if ((currentLog as string[]).some((entry) => {
+    if (!/^@(event|card|cards|history):/.test(entry)) return false;
+    try { const value: unknown = JSON.parse(entry.slice(entry.indexOf(":") + 1));
+      return Boolean(value && typeof value === "object" && !Array.isArray(value)
+        && [(value as Record<string, unknown>).id].some((id) => id === claimId || id === barrier));
+    } catch { return true; }
+  })) return null;
+  const noWinnerLog = appendSequencedLogRecord(currentLog as string[], "@event:", {
+    id: claimId, message: "No Attack was provided with Influencing.", importance: "informational",
+  });
+  return { kind: "w09_window_settle", windowId, claimId, now, transitionKind: "shared_no_winner",
+    phase: "play", pendingJson: null, deckJson: snapshot.room.deck_json, discardJson: snapshot.room.discard_json,
+    logJson: JSON.stringify(noWinnerLog), skillStateJson: snapshot.room.skill_state_json,
+    causalEnvelopeJson: snapshot.room.causal_envelope_json, playerChanges: [] };
+}
+
+const CANONICAL_NEGATION_WINDOW_MS = 8_000;
+
+function negationEffectLabel(continuation: NegationContinuation): string {
+  return continuation.effect.kind === "harvest" || continuation.effect.kind === "harvest_target"
+    ? "BumperHarvest" : continuation.cardName;
+}
+
+function canonicalNegationWindowEnvelope(envelope: ReturnType<typeof parseCausalEnvelope>, continuation: NegationContinuation,
+  resolvingPlayerId: string | null, checkpointId: string) {
+  const causal = continuation.causal;
+  if (!envelope || !causal || envelope.interactionId !== causal.interactionId || envelope.activeFrameId !== causal.frameId
+    || !envelope.frames.some((frame) => frame.frameId === causal.frameId)) return null;
+  const advanced = advanceCausalSemanticCheckpoint(envelope, causal.frameId, { stage: "NEGATION",
+    current: { currentSourceId: continuation.sourceId, currentEffect: negationEffectLabel(continuation),
+      currentTargetIds: [continuation.effectTargetId], resolvingPlayerId } });
+  return advanced ? { ...advanced, checkpoint: { ...advanced.checkpoint, checkpointId } } : null;
+}
+
+export function canonicalNegationWinnerWait(snapshot: CanonicalSnapshot, windowId: string, claimId: string, now: number): boolean {
+  if (snapshot.protocol.kind !== "protected" || snapshot.room.status !== "playing" || snapshot.room.phase !== "response"
+    || !Number.isSafeInteger(now) || now < 0) return false;
+  const pending = parsePending(snapshot.room.pending_json) as NegationWindowPending | null;
+  const continuation = pending?.continuation;
+  const actor = continuation?.latestNegationPlayerId
+    ? snapshot.players.find((player) => player.id === continuation.latestNegationPlayerId && player.alive === 1) : null;
+  const hand = actor ? cardsFromJson(actor.hand_json) : null;
+  const discard = cardsFromJson(snapshot.room.discard_json);
+  const envelope = parseCausalEnvelope(snapshot.room.causal_envelope_json);
+  const causal = continuation?.causal;
+  if (!pending || pending.kind !== "negation_window" || pending.windowId !== derivedWindowEventId(claimId, 3)
+    || pending.openedAt > now || pending.deadline !== pending.openedAt + CANONICAL_NEGATION_WINDOW_MS
+    || pending.settlement !== undefined || !continuation || continuation.kind !== "negation"
+    || continuation.effect.kind !== "draw_two" || continuation.negated !== true
+    || continuation.cardName !== cardDefinition("DrawTwo").name || continuation.chainDepth !== undefined && continuation.chainDepth < 1
+    || !actor || !hand || !discard || typeof continuation.latestNegationCardId !== "string"
+    || hand.some((card) => card.id === continuation.latestNegationCardId)
+    || discard.filter((card) => card.id === continuation.latestNegationCardId).length !== 1
+    || !causal || !envelope || envelope.interactionId !== causal.interactionId || envelope.activeFrameId !== causal.frameId
+    || envelope.checkpoint.frameId !== causal.frameId || envelope.checkpoint.stage !== "NEGATION") return false;
+  const frame = envelope.frames.find((candidate) => candidate.frameId === causal.frameId);
+  if (!frame || frame.stage !== "NEGATION" || frame.current.resolvingPlayerId !== null
+    || frame.current.currentSourceId !== continuation.sourceId
+    || canonicalJson(frame.current.currentTargetIds) !== canonicalJson([continuation.effectTargetId])) return false;
+  const alive = snapshot.players.filter((player) => player.seat >= 0 && player.alive === 1);
+  if (!alive.some((player) => player.seat === pending.startSeat)) return false;
+  const expectedOrder = playersInTurnOrder(alive, pending.startSeat).map((player) => player.id);
+  if (canonicalJson(pending.seatOrderPlayerIds) !== canonicalJson(expectedOrder)) return false;
+  const log = snapshot.room.log_json === null ? [] : (() => {
+    try { return JSON.parse(snapshot.room.log_json) as unknown; } catch { return null; }
+  })();
+  if (!Array.isArray(log)) return false;
+  return log.some((entry) => {
+    if (typeof entry !== "string" || !entry.startsWith("@event:")) return false;
+    try {
+      const event: unknown = JSON.parse(entry.slice(7));
+      if (!event || typeof event !== "object" || Array.isArray(event)) return false;
+      const value = event as Record<string, unknown>;
+      const factValue = value.publicFact;
+      const fact = factValue && typeof factValue === "object" && !Array.isArray(factValue)
+        ? factValue as Record<string, unknown> : null;
+      const effectValue = fact?.effect;
+      const effect = effectValue && typeof effectValue === "object" && !Array.isArray(effectValue)
+        ? effectValue as Record<string, unknown> : null;
+      return value.id === claimId && value.actorId === actor.id
+        && fact !== null && fact.semantics === "PROVEN" && fact.visibility === "PUBLIC"
+        && fact.category === "EFFECT_CANCELLED" && fact.actorId === actor.id
+        && fact.interactionId === causal.interactionId && fact.frameId === causal.frameId
+        && effect !== null && effect.kind === "cancel_effect" && effect.label === continuation.cardName;
+    } catch { return false; }
+  });
+}
+
+function buildCanonicalW09NegationWinnerSettleInput(snapshot: CanonicalSnapshot,
+  context: NonNullable<ReturnType<typeof claimedW09Window>>, windowId: string, claimId: string, now: number): CanonicalW09WindowSettleInput | null {
+  if (context.pending.kind !== "negation_window") return null;
+  const continuation = context.pending.continuation as NegationContinuation | undefined;
+  const winner = canonicalWindowWinner(context.openSnapshot, context.window);
+  if (!continuation || continuation.kind !== "negation" || continuation.effect.kind !== "draw_two"
+    || continuation.cardName !== cardDefinition("DrawTwo").name || typeof continuation.sourceId !== "string"
+    || continuation.effectTargetId !== continuation.sourceId || typeof continuation.effect.cardId !== "string"
+    || continuation.negated !== false && continuation.negated !== true || !winner || winner.providerId !== "negation_card"
+    || winner.execution.providerId !== "negation_card" || winner.execution.satisfies !== "negate"
+    || winner.cardIds.length !== 1 || winner.execution.consumeCardIds?.length !== 1
+    || winner.execution.consumeCardIds[0] !== winner.cardIds[0] || continuation.heldCards?.length) return null;
+  const actor = context.openSnapshot.players.find((player) => player.id === winner.playerId && player.alive === 1);
+  const hand = actor ? cardsFromJson(actor.hand_json) : null;
+  const deck = cardsFromJson(snapshot.room.deck_json);
+  const discard = cardsFromJson(snapshot.room.discard_json);
+  const selected = hand?.find((card) => card.id === winner.cardIds[0]);
+  if (!actor || !hand || !deck || !discard || !selected || selected.kind !== "Negation"
+    || hand.filter((card) => card.id === selected.id).length !== 1
+    || deck.some((card) => card.id === selected.id) || discard.some((card) => card.id === selected.id)
+    || discard.filter((card) => card.id === continuation.effect.cardId).length !== 1) return null;
+  const oldLog = snapshot.room.log_json === null ? [] : (() => {
+    try { return JSON.parse(snapshot.room.log_json) as unknown; } catch { return null; }
+  })();
+  const cardEventId = derivedWindowEventId(claimId, 1);
+  const historyEventId = derivedWindowEventId(claimId, 2);
+  const nextWindowId = derivedWindowEventId(claimId, 3);
+  const winnerCheckpointId = derivedWindowEventId(claimId, 4);
+  const reopenedCheckpointId = derivedWindowEventId(claimId, 5);
+  const eventIds = [claimId, cardEventId, historyEventId];
+  if (!Array.isArray(oldLog) || oldLog.some((entry) => typeof entry !== "string")
+    || new Set([...eventIds, nextWindowId, winnerCheckpointId, reopenedCheckpointId]).size !== eventIds.length + 3
+    || nextWindowId === windowId
+    || (oldLog as string[]).some((entry) => {
+      if (!/^@(event|card|cards|history):/.test(entry)) return false;
+      try {
+        const value: unknown = JSON.parse(entry.slice(entry.indexOf(":") + 1));
+        return Boolean(value && typeof value === "object" && !Array.isArray(value)
+          && eventIds.includes(String((value as Record<string, unknown>).id ?? "")));
+      } catch { return true; }
+    })) return null;
+
+  const envelope = parseCausalEnvelope(snapshot.room.causal_envelope_json);
+  const winnerEnvelope = canonicalNegationWindowEnvelope(envelope, continuation, actor.id, winnerCheckpointId);
+  const causal = continuation.causal;
+  if (!winnerEnvelope || !causal) return null;
+  const frame = winnerEnvelope.frames.find((candidate) => candidate.frameId === causal.frameId);
+  if (!frame || frame.stage !== "NEGATION" || frame.current.resolvingPlayerId !== actor.id) return null;
+  const transitioned = applySuccessfulNegation(continuation, { id: actor.id, name: actor.name }, [selected], winnerEnvelope, cardEventId);
+  if (transitioned.negated === continuation.negated || transitioned.latestNegationPlayerId !== actor.id
+    || transitioned.latestNegationCardId !== selected.id) return null;
+  const nextEnvelope = canonicalNegationWindowEnvelope(winnerEnvelope, transitioned, null, reopenedCheckpointId);
+  if (!nextEnvelope) return null;
+  const startSeat = nextAliveSeat(context.openSnapshot.players, actor.seat);
+  const seatOrderPlayerIds = playersInTurnOrder(context.openSnapshot.players, startSeat).map((player) => player.id);
+  if (!seatOrderPlayerIds.length || !Number.isSafeInteger(now)
+    || now > Number.MAX_SAFE_INTEGER - CANONICAL_NEGATION_WINDOW_MS) return null;
+  const nextPending: NegationWindowPending = { kind: "negation_window", windowId: nextWindowId,
+    openedAt: now, deadline: now + CANONICAL_NEGATION_WINDOW_MS, startSeat, seatOrderPlayerIds,
+    continuation: { ...transitioned, remainingIds: [] }, ...(transitioned.causal ? { causal: transitioned.causal } : {}) };
+  const roots = winnerEnvelope.frames.filter((candidate) => candidate.parentFrameId === null);
+  const committedIdentity = roots.length === 1 ? { interactionId: winnerEnvelope.interactionId,
+    rootFrameId: roots[0]!.frameId, checkpointId: winnerEnvelope.checkpoint.checkpointId,
+    presentationRevision: winnerEnvelope.presentationRevision } : undefined;
+  const cardPublicFact = { semantics: "PROVEN" as const, visibility: "PUBLIC" as const,
+    interactionId: causal.interactionId, frameId: causal.frameId, category: "CARD_PLAYED" as const,
+    ...(continuation.rootEventId ? { rootEventId: continuation.rootEventId } : {}), actorId: actor.id,
+    affectedPlayerIds: [actor.id], label: "Negation", effect: { kind: "card_play", label: "Negation" },
+    ...(committedIdentity ? { committedIdentity } : {}) };
+  const counterFact = { semantics: "PROVEN" as const, visibility: "PUBLIC" as const,
+    interactionId: causal.interactionId, frameId: causal.frameId,
+    category: continuation.negated ? "EFFECT_RESTORED" as const : "EFFECT_CANCELLED" as const,
+    ...(continuation.rootEventId ? { rootEventId: continuation.rootEventId } : {}), actorId: actor.id,
+    affectedPlayerIds: [continuation.effectTargetId], label: "Negation",
+    effect: { kind: continuation.negated ? "restore_effect" : "cancel_effect", label: continuation.cardName },
+    ...(committedIdentity ? { committedIdentity } : {}) };
+  let nextLog = appendSequencedLogRecord(oldLog as string[], "@card:", { id: cardEventId, player: actor.name,
+    target: actor.name, card: selected, action: "play", presentation: true,
+    resolutionId: continuation.rootResolutionId ?? continuation.resolutionId ?? claimId,
+    importance: "essential", actorId: actor.id, publicFact: cardPublicFact });
+  const negationAction = "plays Negation";
+  const counterMessage = `${actor.name} ${negationAction} ${continuation.negated ? "to restore" : "to cancel"} ${continuation.cardName}'s effect.`;
+  nextLog = appendSequencedLogRecord(nextLog, "@event:", { id: claimId, message: counterMessage,
+    resolutionId: continuation.rootResolutionId ?? continuation.resolutionId ?? claimId,
+    importance: "essential", finalResult: true, actorId: actor.id, publicFact: counterFact });
+  nextLog = appendSequencedLogRecord(nextLog, "@history:", { id: historyEventId,
+    message: `New Negation window opens for ${transitioned.responseTarget ?? transitioned.cardName}.`, presentation: false });
+  return { kind: "w09_window_settle", windowId, claimId, now, transitionKind: "negation_winner",
+    phase: "response", pendingJson: JSON.stringify(nextPending), deckJson: snapshot.room.deck_json,
+    discardJson: JSON.stringify([...discard, selected]), logJson: JSON.stringify(nextLog),
+    skillStateJson: snapshot.room.skill_state_json, causalEnvelopeJson: JSON.stringify(nextEnvelope),
+    playerChanges: [{ playerId: actor.id, handJson: JSON.stringify(hand.filter((card) => card.id !== selected.id)) }] };
+}
+
+export function buildCanonicalW09NegationSettleInput(snapshot: CanonicalSnapshot, windowId: string,
+  claimId: string, now: number): CanonicalW09WindowSettleInput | null {
+  const context = claimedW09Window(snapshot, windowId, claimId, now);
+  if (!context || context.pending.kind !== "negation_window") return null;
+  return canonicalWindowWinner(context.openSnapshot, context.window)
+    ? buildCanonicalW09NegationWinnerSettleInput(snapshot, context, windowId, claimId, now)
+    : buildCanonicalW09NegationNoWinnerSettleInput(snapshot, windowId, claimId, now);
+}
+
+function canonicalDrawTwoCards(deck: Card[], discard: Card[], claimId: string) {
+  let nextDeck = [...deck];
+  let nextDiscard = [...discard];
+  let shuffled = false;
+  const drawn: Card[] = [];
+  let seed = 0x811c9dc5;
+  for (const character of claimId) seed = Math.imul(seed ^ character.charCodeAt(0), 0x01000193) >>> 0;
+  if (seed === 0) seed = 0x9e3779b9;
+  while (drawn.length < 2) {
+    if (nextDeck.length === 0) {
+      if (nextDiscard.length === 0) break;
+      nextDeck = [...nextDiscard];
+      nextDiscard = [];
+      shuffled = true;
+      for (let index = nextDeck.length - 1; index > 0; index -= 1) {
+        seed ^= seed << 13;
+        seed ^= seed >>> 17;
+        seed ^= seed << 5;
+        seed >>>= 0;
+        const selected = seed % (index + 1);
+        [nextDeck[index], nextDeck[selected]] = [nextDeck[selected]!, nextDeck[index]!];
+      }
+    }
+    const card = nextDeck.shift();
+    if (card) drawn.push(card);
+  }
+  return { deck: nextDeck, discard: nextDiscard, drawn, shuffled };
+}
+
+export function buildCanonicalW09NegationNoWinnerSettleInput(snapshot: CanonicalSnapshot, windowId: string,
+  claimId: string, now: number): CanonicalW09WindowSettleInput | null {
+  const context = claimedW09Window(snapshot, windowId, claimId, now);
+  if (!context || context.pending.kind !== "negation_window"
+    || canonicalWindowWinner(context.openSnapshot, context.window) !== null) return null;
+  const continuation = context.pending.continuation as NegationContinuation | undefined;
+  if (!continuation || continuation.kind !== "negation" || continuation.effect?.kind !== "draw_two"
+    || continuation.negated !== false && continuation.negated !== true || continuation.resumePhase !== "play"
+    || typeof continuation.sourceId !== "string" || continuation.effectTargetId !== continuation.sourceId
+    || typeof continuation.effect.cardId !== "string" || !continuation.effect.cardId
+    || continuation.cardName !== cardDefinition("DrawTwo").name
+    || continuation.rootCardId !== undefined && continuation.rootCardId !== continuation.effect.cardId
+    || continuation.rootCardKind !== undefined && continuation.rootCardKind !== "DrawTwo") return null;
+  const source = context.openSnapshot.players.find((player) => player.id === continuation.sourceId && player.alive === 1);
+  const hand = source ? cardsFromJson(source.hand_json) : null;
+  const deck = cardsFromJson(snapshot.room.deck_json);
+  const discard = cardsFromJson(snapshot.room.discard_json);
+  if (!source || !hand || !deck || !discard || discard.filter((card) => card.id === continuation.effect.cardId).length !== 1) return null;
+  const cancelled = continuation.negated === true;
+  const draw = cancelled ? { deck: [...deck], discard: [...discard], drawn: [] as Card[], shuffled: false }
+    : canonicalDrawTwoCards(deck, discard, claimId);
+  const oldLog = snapshot.room.log_json === null ? [] : (() => {
+    try { return JSON.parse(snapshot.room.log_json) as unknown; } catch { return null; }
+  })();
+  if (!Array.isArray(oldLog) || oldLog.some((entry) => typeof entry !== "string")) return null;
+  const generatedIds = [claimId, ...draw.drawn.map((_, index) => derivedWindowEventId(claimId, 8 + index)),
+    ...(draw.shuffled ? [derivedWindowEventId(claimId, 7)] : [])];
+  if (new Set(generatedIds).size !== generatedIds.length || (oldLog as string[]).some((entry) => {
+    if (!/^@(event|card|cards|history):/.test(entry)) return false;
+    try {
+      const parsed: unknown = JSON.parse(entry.slice(entry.indexOf(":") + 1));
+      return Boolean(parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        && generatedIds.includes(String((parsed as Record<string, unknown>).id ?? "")));
+    } catch { return true; }
+  })) return null;
+
+  let nextLog = oldLog as string[];
+  if (draw.shuffled) nextLog = appendSequencedLogRecord(nextLog, "@history:", {
+    id: derivedWindowEventId(claimId, 7), message: "The discard pile is shuffled into a new draw deck.", presentation: false,
+  });
+  for (const [index, card] of draw.drawn.entries()) {
+    const eventId = derivedWindowEventId(claimId, 8 + index);
+    nextLog = appendSequencedLogRecord(nextLog, "@card:", {
+      id: eventId, player: source.name, target: source.name, card, action: "draw", presentation: false,
+      privateToPlayerId: source.id, drawPlayerId: source.id,
+      privateHandTransfer: {
+        semantics: "PRIVATE_PROVEN", transferId: eventId, cardId: card.id, recipientId: source.id,
+        sourceZone: "deck", destinationZone: "hand", committedAt: now,
+        revealUntil: now + PRIVATE_HAND_REVEAL_DURATION_MS,
+        ...(continuation.rootEventId ? { rootEventId: continuation.rootEventId } : {}),
+        ...(continuation.rootResolutionId ? { rootResolutionId: continuation.rootResolutionId } : {}),
+      },
+    });
+  }
+  nextLog = appendSequencedLogRecord(nextLog, "@event:", cancelled ? {
+    id: claimId, message: `${continuation.cardName}'s effect on ${source.name} is cancelled by Negation.`,
+    importance: "essential", finalResult: true, actorId: continuation.latestNegationPlayerId ?? source.id,
+    affectedPlayerIds: [source.id], rootEventId: continuation.rootEventId,
+    effect: { kind: "cancel_effect", label: continuation.cardName },
+  } : { id: claimId, message: "DrawTwo resolves after Negation.", importance: "essential", finalResult: true,
+    actorId: source.id, affectedPlayerIds: [source.id], rootEventId: continuation.rootEventId,
+    effect: { kind: "draw", label: "DrawTwo", amount: draw.drawn.length } });
+  return { kind: "w09_window_settle", windowId, claimId, now, transitionKind: "negation_no_winner",
+    phase: "play", pendingJson: null, deckJson: JSON.stringify(draw.deck), discardJson: JSON.stringify(draw.discard),
+    logJson: JSON.stringify(nextLog), skillStateJson: snapshot.room.skill_state_json,
+    causalEnvelopeJson: cancelled ? snapshot.room.causal_envelope_json : null,
+    playerChanges: cancelled ? [] : [{ playerId: source.id, handJson: JSON.stringify([...hand, ...draw.drawn]) }] };
+}
+
+function canonicalClaimedWindowJson(snapshot: CanonicalSnapshot, input: CanonicalW08WindowClaimInput): string | null {
+  const window = canonicalWindowForClaim(snapshot, input);
+  if (!window) return null;
+  // The claim is public coordination state only. The winner, provider and
+  // physical card IDs remain in the existing private submission table and
+  // are revalidated from a fresh coherent snapshot by W09.
+  const claimed = JSON.stringify({ ...window.pending,
+    settlement: { state: "CLAIMED" as const, claimId: input.claimId, leaseUntil: input.leaseUntil } });
+  return claimed === input.claimedPendingJson ? claimed : null;
+}
+
+function w08WindowClaimAllowed(snapshot: CanonicalSnapshot, input: CanonicalW08WindowClaimInput): boolean {
+  return canonicalClaimedWindowJson(snapshot, input) !== null && snapshot.scratchCount === 0;
+}
+
+function w09WindowSettleAllowed(snapshot: CanonicalSnapshot, input: CanonicalW09WindowSettleInput): boolean {
+  const context = claimedW09Window(snapshot, input.windowId, input.claimId, input.now);
+  if (!context) return false;
+  const { pending, openSnapshot, window } = context;
+  if (pending.kind === "shared_response_window") {
+    const winner = canonicalWindowWinner(openSnapshot, window);
+    const expected = winner
+      ? sharedInfluencingWinnerOperation(snapshot, context, input.windowId, input.claimId, input.now)
+      : buildCanonicalW09SharedWindowSettleInput(snapshot, input.windowId, input.claimId, input.now);
+    return expected !== null && canonicalJson(input) === canonicalJson(expected);
+  }
+  if (pending.kind === "negation_window") {
+    const winner = canonicalWindowWinner(openSnapshot, window);
+    const expected = winner
+      ? buildCanonicalW09NegationWinnerSettleInput(snapshot, context, input.windowId, input.claimId, input.now)
+      : buildCanonicalW09NegationNoWinnerSettleInput(snapshot, input.windowId, input.claimId, input.now);
+    return expected !== null && canonicalJson(input) === canonicalJson(expected);
+  }
+  return false;
+}
+
 function hostControlledTestRoster(snapshot: CanonicalSnapshot, actorId: string, tokenHash: string): boolean {
   const { room, players } = snapshot;
   const host = players.find((player) => player.id === actorId);
@@ -1577,6 +2258,15 @@ async function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPe
   if (input.kind === "w05_play") {
     return w05PlayAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
   }
+  if (input.kind === "w05_influencing_attack") {
+    return w05InfluencingAttackAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
+  }
+  if (input.kind === "w08_window_claim") {
+    return w08WindowClaimAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
+  }
+  if (input.kind === "w09_window_settle") {
+    return w09WindowSettleAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
+  }
   if (input.kind === "w05_stratagem_root") {
     return w05StratagemRootAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
   }
@@ -1826,6 +2516,9 @@ function normalizedInput(input: CanonicalOperationInput): unknown {
     handJson: input.handJson, equipmentJson: input.equipmentJson, hp: input.hp,
     runtimeFence: input.runtimeFence ? { ...input.runtimeFence } : null,
   };
+  if (input.kind === "w05_influencing_attack") return { ...input };
+  if (input.kind === "w08_window_claim") return { ...input };
+  if (input.kind === "w09_window_settle") return { ...input, playerChanges: input.playerChanges.map((change) => ({ ...change })) };
   if (input.kind === "w05_stratagem_root") return {
     effectKind: input.effectKind, destination: input.destination,
     actorId: input.actorId, tokenHash: input.tokenHash, actionRevision: input.actionRevision,
@@ -1912,7 +2605,9 @@ export async function canonicalIntentDigest(snapshot: CanonicalSnapshot, permit:
     canonicalJson(normalizedInput(input)),
     canonicalJson(input.kind === "w01_join"
       ? { kind: "join", playerId: input.playerId }
-      : { kind: "member", playerId: input.actorId }),
+      : input.kind === "w08_window_claim" || input.kind === "w09_window_settle"
+        ? { kind: "server_continuation", windowId: input.windowId, claimId: input.claimId }
+        : { kind: "member", playerId: input.actorId }),
     canonicalJson(digestSnapshot(snapshot, permit)),
   ];
   const bytes = lengthPrefixed(fields);

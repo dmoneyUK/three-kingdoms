@@ -14,6 +14,7 @@ import {
   BotProgressHttpError,
   createBotProgressRecovery,
   isBotProgressTicket,
+  isServerContinuationTicket,
   type BotRoomIdentity,
   type BotProgressNamespace,
   type BotQueueBinding,
@@ -238,6 +239,28 @@ const worker = {
     for (const message of batch.messages) {
       const ack = () => message.ack?.();
       const retry = (delaySeconds: 2 | 5 = 2) => message.retry?.({ delaySeconds });
+      if (isServerContinuationTicket(message.body)) {
+        const ticket = message.body;
+        const stub = env.BOT_PROGRESS_DO?.get(env.BOT_PROGRESS_DO.idFromName(ticket.roomId));
+        if (!stub) { retry(5); continue; }
+        try {
+          const response = await stub.fetch(new Request("https://bot-progress.invalid/canonical/continuation", {
+            method: "POST", headers: { "content-type": "application/json" },
+            body: JSON.stringify({ roomId: ticket.roomId, roomCode: ticket.roomCode, ticket }),
+          }));
+          if (!response.ok) { retry(2); continue; }
+          const value: unknown = await response.json();
+          if (!value || typeof value !== "object" || Array.isArray(value)
+            || Object.keys(value).sort().join(",") !== "disposition"
+            || !["ack", "retry"].includes(String((value as Record<string, unknown>).disposition))) {
+            retry(2);
+          } else if ((value as Record<string, unknown>).disposition === "ack") ack();
+          else retry(2);
+        } catch {
+          retry(2);
+        }
+        continue;
+      }
       if (!isBotProgressTicket(message.body)) {
         console.warn(JSON.stringify({ event: "bot_progress_invalid_ticket", queue: batch.queue }));
         ack();

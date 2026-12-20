@@ -11,6 +11,8 @@ import {
   type BotProgressStateName,
   type BotProgressStatus,
   type BotProgressTicket,
+  type ServerContinuationTicket,
+  type BotQueueTicket,
   type BotRoomIdentity,
   type BotSuccessorCompletionReason,
   type BotSuccessorFence,
@@ -22,18 +24,23 @@ import { canonicalRoomStamp, canonicalTimerCheckpointRef } from "./bot-obligatio
 import { canonicalPendingTimerDescriptor } from "./bot-obligation";
 import { readCanonicalSnapshot } from "../app/api/rooms/canonical/room-snapshot";
 import { CanonicalPermitStore } from "../app/api/rooms/canonical/permit-store";
-import { canonicalIntentDigest, compileCanonicalPlan } from "../app/api/rooms/canonical/registry";
+import { buildCanonicalW09NegationSettleInput, buildCanonicalW09SharedWindowSettleInput,
+  canonicalIntentDigest, canonicalNegationWinnerWait, compileCanonicalPlan } from "../app/api/rooms/canonical/registry";
 import type { CanonicalAckWitness, CanonicalOperationInput, CanonicalPermit, CanonicalPermitRow,
-  CanonicalSnapshot, CanonicalSubmissionRow } from "../app/api/rooms/canonical/contracts";
+  CanonicalSnapshot, CanonicalSubmissionRow, CanonicalW08WindowClaimInput,
+  CanonicalW09WindowSettleInput } from "../app/api/rooms/canonical/contracts";
 import {
   canonicalPermitOperationKind,
   canonicalPermitNextAlarmAt,
   canonicalPermitRowIsTerminal,
   canonicalPermitRecord,
   canonicalPermitRuntimeSummary,
+  isCanonicalServerContinuationTicket,
   CANONICAL_PERMIT_RECOVERY_MS,
   CANONICAL_PERMIT_STORAGE_KEY,
   parseCanonicalOperationInput,
+  type CanonicalContinuationWake,
+  type CanonicalContinuationRun,
   type CanonicalPermitDescriptor,
   type StoredCanonicalPermitState,
 } from "./canonical-permits";
@@ -54,6 +61,12 @@ import {
   type BotTestLifecycleStopResult,
 } from "./bot-test-lifecycle";
 import { IMPLEMENTED_STANDARD_HEROES } from "../game/heroes";
+import { responseDecisionFor, resolveResponseDecision, type ResponseContext } from "../game/response-decision";
+import type { Card } from "../game/model";
+import type { Pending } from "../game/pending";
+import { playersInTurnOrder } from "../game/rules";
+import { sharedResponsePriority } from "../game/shared-response-strategies";
+import { SHARED_RESPONSE_SETTLEMENT_LEASE_MS } from "../game/shared-response-window";
 import { STANDARD_108_DECK } from "../game/standard-deck";
 import { STANDARD_ROLE_SETS } from "../game/role-sets";
 import { emitBotDiagnostic, emitBotProgressIssueDiagnostic, emitTargetCardIssueDiagnostic, opaqueReference, sanitizePersistedBotIssueDiagnostic,
@@ -74,7 +87,7 @@ export type BotProgressDurableObjectState = { storage: StorageLike };
 
 export type BotProgressDurableObjectEnv = {
   DB: D1Like;
-  BOT_CONTINUATIONS: { send(message: BotProgressTicket): Promise<void> };
+  BOT_CONTINUATIONS: { send(message: BotQueueTicket): Promise<void> };
   WTK_TEST_CAPABILITIES?: string;
   BOT_DIAGNOSTICS_ENABLED?: string;
   BOT_ISSUE_DIAGNOSTICS_ENABLED?: string;
@@ -894,6 +907,35 @@ function hasCanonicalW05RoomSnapshot(snapshot: CanonicalSnapshot): boolean {
         && Boolean(effect && ["draw_two", "oath", "harvest", "borrowed_sword", "dismantle", "steal", "duel",
           "group", "overindulgence", "lightning", "rations_depleted"].includes(String(effect.kind)));
     }
+    if (value.kind === "shared_response_window") {
+      const continuation = value.continuation as Record<string, unknown> | undefined;
+      const response = continuation?.response as Record<string, unknown> | undefined;
+      const requirement = response?.requirement as Record<string, unknown> | undefined;
+      const attack = response?.continuation as Record<string, unknown> | undefined;
+      const requesterId = value.requesterId;
+      const targetId = value.targetId;
+      const requester = typeof requesterId === "string"
+        ? snapshot.players.find((player) => player.id === requesterId && player.alive === 1) : null;
+      const target = typeof targetId === "string"
+        ? snapshot.players.find((player) => player.id === targetId && player.alive === 1) : null;
+      const priority = requester ? sharedResponsePriority(snapshot.players.map((player) => ({
+        id: player.id, seat: player.seat, hero: player.hero, alive: player.alive === 1,
+      })), requester.id, "INFLUENCING_ATTACK") : [];
+      return value.version === 1 && typeof value.windowId === "string" && /^[0-9a-f-]{36}$/i.test(value.windowId)
+        && Number.isSafeInteger(value.openedAt) && (value.openedAt as number) >= 0
+        && Number.isSafeInteger(value.deadline) && value.deadline === (value.openedAt as number) + 8_000
+        && value.round === 1 && value.settlement === undefined
+        && typeof requesterId === "string" && Boolean(requester && requester.seat === room.turn_seat)
+        && Boolean(target && target.id !== requesterId)
+        && continuation?.mode === "INFLUENCING_ATTACK" && priority.length > 0
+        && JSON.stringify(value.eligiblePlayerIds) === JSON.stringify(priority)
+        && JSON.stringify(value.priorityPlayerIds) === JSON.stringify(priority)
+        && response?.kind === "response" && response.actorId === requesterId && response.reason === "Influencing Attack"
+        && requirement?.kind === "attack" && requirement.sourceId === requesterId && requirement.actorId === requesterId
+        && attack?.kind === "influencing_attack" && attack.sourceId === requesterId && attack.targetId === targetId
+        && attack.resumePhase === "play" && attack.origin === "triggered"
+        && attack.sequenceStartCardId === `influencing-${requesterId}-${targetId}`;
+    }
     const requirement = value.requirement as Record<string, unknown> | undefined;
     const continuation = value.continuation as Record<string, unknown> | undefined;
     return value.kind === "response" && typeof value.actorId === "string"
@@ -936,7 +978,7 @@ function hasCanonicalW07ResponseWindowSnapshot(snapshot: CanonicalSnapshot, now 
   } catch { return false; }
   if (typeof pending.windowId !== "string" || !pending.windowId || pending.windowId.length > 128
     || !Number.isSafeInteger(pending.openedAt) || !Number.isSafeInteger(pending.deadline)
-    || (pending.openedAt as number) > now || (pending.deadline as number) <= now
+    || (pending.openedAt as number) > now
     || (pending.deadline as number) <= (pending.openedAt as number) || pending.settlement != null) return false;
 
   let participantIds: unknown[];
@@ -1024,6 +1066,12 @@ function hasCanonicalW07ResponseWindowSnapshot(snapshot: CanonicalSnapshot, now 
     submitted.add(row.player_id);
   }
 
+  // Once every legal participant has recorded a choice, or the exact current
+  // deadline has elapsed, this is a server-owned W08 claim obligation rather
+  // than a player choice. The active Queue transport owns that next stage.
+  const windowReady = submitted.size === participantIds.length || (pending.deadline as number) <= now;
+  if (windowReady) return unresolvedWork.length === 0;
+
   const nextActorId = participantIds.find((id) => !submitted.has(id));
   const nextActor = players.find((player) => player.id === nextActorId && player.alive === 1);
   if (!nextActor) return false;
@@ -1056,6 +1104,222 @@ function canonicalW07WindowDeadline(snapshot: CanonicalSnapshot): { windowId: st
   } catch { return null; }
 }
 
+function canonicalReadyWindowWake(snapshot: CanonicalSnapshot, now: number, claimId: string): CanonicalContinuationWake | null {
+  if (snapshot.protocol.kind !== "protected" || !hasCanonicalW07ResponseWindowSnapshot(snapshot, now)
+    || !validMutationId(claimId)) return null;
+  let pending: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(snapshot.room.pending_json ?? "");
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    pending = parsed as Record<string, unknown>;
+  } catch { return null; }
+  const shared = pending.kind === "shared_response_window";
+  const negation = pending.kind === "negation_window";
+  if ((!shared && !negation) || typeof pending.windowId !== "string"
+    || typeof pending.deadline !== "number" || pending.settlement != null) return null;
+  const continuation = pending.continuation as Record<string, unknown> | undefined;
+  if (shared && continuation?.mode !== "INFLUENCING_ATTACK"
+    || negation && (continuation?.kind !== "negation"
+      || !continuation.effect || typeof continuation.effect !== "object"
+      || (continuation.effect as Record<string, unknown>).kind !== "draw_two")) return null;
+  const participantIds = (shared ? pending.eligiblePlayerIds : pending.seatOrderPlayerIds) as unknown;
+  if (!Array.isArray(participantIds) || participantIds.length === 0
+    || participantIds.some((id) => typeof id !== "string")) return null;
+  const submitted = new Set(snapshot.submissions.filter((row) => row.room_id === snapshot.room.id
+    && row.window_id === pending.windowId && row.table_kind === (shared ? "shared" : "negation"))
+    .map((row) => row.player_id));
+  const ready = (pending.deadline as number) <= now || participantIds.every((id) => submitted.has(id as string));
+  if (!ready) return null;
+  const operationNow = now;
+  return { kind: shared ? "shared_window_claim" : "negation_window_claim", windowId: pending.windowId,
+    claimId, dueAt: now, coveredS: snapshot.protocol.control.scheduling_revision, operationNow };
+}
+
+function canonicalContinuationAckTransition(record: StoredCanonicalPermitState, sequence: number,
+  coveredS: number, now: number): Partial<StoredCanonicalPermitState> | null {
+  const entry = record.entries.find((candidate) => candidate.permit.sequence === sequence);
+  const run = record.run;
+  if (record.transportState !== "running" || !run || !entry) return null;
+  if ((run.descriptor.kind === "shared_window_claim" || run.descriptor.kind === "negation_window_claim")
+    && entry.permit.operationKind === "f1.w08.window_claim") {
+    return { run: { ...run,
+      descriptor: { ...run.descriptor,
+        kind: run.descriptor.kind === "shared_window_claim" ? "shared_window_settle" : "negation_window_settle",
+        dueAt: now, coveredS, operationNow: run.operationNow } } };
+  }
+  if ((run.descriptor.kind === "shared_window_settle" || run.descriptor.kind === "negation_window_settle")
+    && entry.permit.operationKind === "f1.w09.window_settle") {
+    return { transportState: "idle", retiredGeneration: record.transportGeneration,
+      ticketId: null, issuedCoveredS: null, ticketKind: null, nextWake: null, run: null,
+      sendAttempts: [], retryDue: null, issuedAt: null, finalGraceUntil: null };
+  }
+  return null;
+}
+
+function canonicalCardsFromJson(value: string | null): Card[] | null {
+  if (value === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!Array.isArray(parsed) || parsed.some((card) => !card || typeof card !== "object" || Array.isArray(card)
+      || typeof (card as Record<string, unknown>).id !== "string"
+      || typeof (card as Record<string, unknown>).kind !== "string")) return null;
+    return parsed as Card[];
+  } catch { return null; }
+}
+
+function canonicalEquipmentCardsFromJson(value: string | null): Card[] | null {
+  if (value === null) return [];
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const entries = Object.entries(parsed as Record<string, unknown>);
+    if (entries.some(([slot, card]) => !["weapon", "armor", "offensiveHorse", "defensiveHorse"].includes(slot)
+      || card !== null && (!card || typeof card !== "object" || Array.isArray(card)
+        || typeof (card as Record<string, unknown>).id !== "string"
+        || typeof (card as Record<string, unknown>).kind !== "string"))) return null;
+    return entries.flatMap(([, card]) => card === null ? [] : [card as Card]);
+  } catch { return null; }
+}
+
+/** Proves one exact committed Influencing winner left an actionable Dodge wait for its original target. */
+function canonicalInfluencingWinnerWait(snapshot: CanonicalSnapshot, windowId: string, claimId: string, now: number): boolean {
+  if (snapshot.protocol.kind !== "protected" || snapshot.room.status !== "playing" || snapshot.room.phase !== "response"
+    || snapshot.room.write_protocol !== 1 || snapshot.room.pending_json === null || snapshot.scratchCount !== 0
+    || snapshot.submissions.length !== 0 || snapshot.work.length !== 0
+    || snapshot.scheduler !== null && snapshot.scheduler.lease_token !== null && snapshot.scheduler.lease_until > now) return false;
+  try {
+    const parsedPending: unknown = JSON.parse(snapshot.room.pending_json);
+    if (!parsedPending || typeof parsedPending !== "object" || Array.isArray(parsedPending)) return false;
+    const pending = parsedPending as Record<string, unknown>;
+    const continuation = pending.continuation as Record<string, unknown> | undefined;
+    const requirement = pending.requirement as Record<string, unknown> | undefined;
+    const attackRequirement = requirement?.attack as Record<string, unknown> | undefined;
+    if (pending.kind !== "response" || typeof pending.actorId !== "string"
+      || continuation?.kind !== "attack" || continuation.origin !== "triggered"
+      || continuation.rootEventId !== claimId || continuation.sequenceStartCardId !== continuation.physicalCardId
+      || typeof continuation.sourceId !== "string" || typeof continuation.targetId !== "string"
+      || pending.actorId !== continuation.targetId || requirement?.kind !== "dodge"
+      || requirement.sourceId !== continuation.sourceId || requirement.targetId !== continuation.targetId
+      || !Number.isSafeInteger(requirement.count) || requirement.count !== continuation.requiredDodgeCount
+      || typeof continuation.physicalCardId !== "string" || !Array.isArray(continuation.damageCards)
+      || continuation.damageCards.length !== 1 || !continuation.damageCards[0]
+      || typeof continuation.damageCards[0] !== "object" || Array.isArray(continuation.damageCards[0])
+      || (continuation.damageCards[0] as Record<string, unknown>).id !== continuation.physicalCardId
+      || attackRequirement?.cardId !== continuation.physicalCardId
+      || attackRequirement.suit !== continuation.physicalSuit
+      || Boolean(attackRequirement.ignoresArmor) !== Boolean(continuation.ignoresArmor)
+      || typeof pending.readyAfterEventId !== "string") return false;
+
+    const target = snapshot.players.find((player) => player.id === pending.actorId && player.seat >= 0 && player.alive === 1);
+    const source = snapshot.players.find((player) => player.id === continuation.sourceId && player.seat >= 0);
+    if (!target || !source || !(target.controller_type === "human" && target.is_test_player === 0
+      || target.controller_type === "test" && target.is_test_player === 1)) return false;
+
+    const log: unknown = JSON.parse(snapshot.room.log_json ?? "[]");
+    if (!Array.isArray(log) || log.some((entry) => typeof entry !== "string")) return false;
+    const winnerEntries = (log as string[]).flatMap((entry, index) => {
+      if (!entry.startsWith("@card:") && !entry.startsWith("@cards:")) return [];
+      try {
+        const value: unknown = JSON.parse(entry.slice(entry.indexOf(":") + 1));
+        if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+        const event = value as Record<string, unknown>;
+        const contribution = event.sharedResponseContribution as Record<string, unknown> | undefined;
+        return event.id === claimId && contribution ? [{ index, event, contribution }] : [];
+      } catch { return []; }
+    });
+    if (winnerEntries.length !== 1) return false;
+    const { index, event, contribution } = winnerEntries[0]!;
+    const card = event.card as Record<string, unknown> | undefined;
+    const fact = event.publicFact as Record<string, unknown> | undefined;
+    const effect = fact?.effect as Record<string, unknown> | undefined;
+    const cardIds = contribution.cardIds as unknown;
+    if (event.action !== "play" || event.presentation !== true || typeof event.actorId !== "string"
+      || card?.id !== continuation.physicalCardId || card.kind !== "Attack"
+      || contribution.semantics !== "PROVEN" || contribution.eventId !== claimId
+      || contribution.windowId !== windowId || contribution.mode !== "INFLUENCING_ATTACK"
+      || contribution.actorId !== event.actorId || contribution.requesterId !== continuation.sourceId
+      || contribution.targetId !== continuation.targetId || contribution.effectiveKind !== "Attack"
+      || !Array.isArray(cardIds) || cardIds.length !== 1 || cardIds[0] !== continuation.physicalCardId
+      || fact?.semantics !== "PROVEN" || fact.visibility !== "PUBLIC" || fact.category !== "CARD_PLAYED"
+      || fact.rootEventId !== claimId || fact.actorId !== event.actorId || effect?.kind !== "card_play"
+      || !Array.isArray(fact.affectedPlayerIds) || fact.affectedPlayerIds.length !== 1
+      || fact.affectedPlayerIds[0] !== continuation.targetId) return false;
+
+    const barrierEntry = (log as string[])[index + 1];
+    if (!barrierEntry?.startsWith("@event:")) return false;
+    const barrierValue: unknown = JSON.parse(barrierEntry.slice("@event:".length));
+    if (!barrierValue || typeof barrierValue !== "object" || Array.isArray(barrierValue)) return false;
+    const barrier = barrierValue as Record<string, unknown>;
+    if (barrier.id !== pending.readyAfterEventId || barrier.resolutionId !== claimId
+      || barrier.message !== `${target.name} must respond to ${source.name}'s Influencing Attack.`) return false;
+
+    const causal = pending.causal as Record<string, unknown> | undefined;
+    const continuationCausal = continuation.causal as Record<string, unknown> | undefined;
+    const envelopeValue: unknown = JSON.parse(snapshot.room.causal_envelope_json ?? "null");
+    if (!causal || !continuationCausal || causal.interactionId !== continuationCausal.interactionId
+      || causal.frameId !== continuationCausal.frameId || !envelopeValue || typeof envelopeValue !== "object"
+      || Array.isArray(envelopeValue)) return false;
+    const envelope = envelopeValue as Record<string, unknown>;
+    const frames = envelope.frames as unknown;
+    const checkpoint = envelope.checkpoint as Record<string, unknown> | undefined;
+    if (envelope.interactionId !== causal.interactionId || !Array.isArray(frames) || frames.length !== 1
+      || envelope.activeFrameId !== causal.frameId || checkpoint?.frameId !== causal.frameId
+      || checkpoint.stage !== "ATTACK_RESPONSE") return false;
+    const frame = frames[0] as Record<string, unknown>;
+    const origin = frame.origin as Record<string, unknown> | undefined;
+    const current = frame.current as Record<string, unknown> | undefined;
+    if (frame.frameId !== causal.frameId || frame.stage !== "ATTACK_RESPONSE"
+      || origin?.originSourceId !== continuation.sourceId || origin.originEffect !== "triggered"
+      || JSON.stringify(origin.originalTargetIds) !== JSON.stringify([continuation.targetId])
+      || current?.currentSourceId !== continuation.sourceId || current.currentEffect !== "triggered"
+      || JSON.stringify(current.currentTargetIds) !== JSON.stringify([continuation.targetId])
+      || current.resolvingPlayerId !== target.id) return false;
+
+    const deck = canonicalCardsFromJson(snapshot.room.deck_json);
+    const discard = canonicalCardsFromJson(snapshot.room.discard_json);
+    if (!deck || !discard) return false;
+    const physical = [...deck, ...discard];
+    for (const player of snapshot.players) {
+      const hand = canonicalCardsFromJson(player.hand_json);
+      const judgement = canonicalCardsFromJson(player.judgement_json);
+      const equipment = canonicalEquipmentCardsFromJson(player.equipment_json);
+      if (!hand || !judgement || !equipment) return false;
+      physical.push(...hand, ...judgement, ...equipment);
+    }
+    if (discard.filter((candidate) => candidate.id === continuation.physicalCardId).length !== 1
+      || physical.filter((candidate) => candidate.id === continuation.physicalCardId).length !== 1) return false;
+
+    const targetHand = canonicalCardsFromJson(target.hand_json);
+    const targetEquipment = canonicalEquipmentCardsFromJson(target.equipment_json);
+    if (!targetHand || !targetEquipment) return false;
+    const ordered = playersInTurnOrder([...snapshot.players], snapshot.room.turn_seat ?? target.seat);
+    const delegates: NonNullable<ResponseContext["delegates"]> = [];
+    for (const player of ordered.slice(1)) {
+      const hand = canonicalCardsFromJson(player.hand_json);
+      const equipment = canonicalEquipmentCardsFromJson(player.equipment_json);
+      if (!hand || !equipment) return false;
+      delegates.push({ id: player.id, hero: player.hero, hand, equipment });
+    }
+    const context: ResponseContext = { hand: targetHand, equipment: targetEquipment, hero: target.hero, role: target.role,
+      playerId: target.id, turnPlayerId: ordered[0]?.id, delegates };
+    const responseDecision = responseDecisionFor(pending as unknown as Pending, context);
+    const executableDodge = responseDecision?.requirement === "dodge" && responseDecision.options.some((option) => {
+      if (option.satisfies !== "dodge") return false;
+      if (option.selection === null) {
+        const execution = resolveResponseDecision(pending as unknown as Pending, context, option.providerId, {});
+        return execution?.status === "satisfied" && execution.satisfies === "dodge";
+      }
+      const { min, max, eligibleCardIds } = option.selection;
+      if (option.selection.type !== "cards" || min < 1 || max < min || eligibleCardIds.length < min) return false;
+      const execution = resolveResponseDecision(pending as unknown as Pending, context, option.providerId,
+        { cardIds: eligibleCardIds.slice(0, min) });
+      return execution?.status === "satisfied" && execution.satisfies === "dodge"
+        && (execution.consumeCardIds?.length ?? 0) === min;
+    });
+    return executableDodge;
+  } catch { return false; }
+}
+
 /**
  * One SQLite Durable Object per immutable room UUID. It is the only scheduler:
  * Queue carries a single fenced execution ticket and never decides a successor.
@@ -1063,6 +1327,7 @@ function canonicalW07WindowDeadline(snapshot: CanonicalSnapshot): { windowId: st
 export class BotProgressAlarm {
   private mutationTail: Promise<void> = Promise.resolve();
   private failNextMutationFinishAckAfterCommit = false;
+  private readonly activeCanonicalContinuationRuns = new Set<string>();
 
   constructor(
     private readonly state: BotProgressDurableObjectState,
@@ -1443,6 +1708,9 @@ export class BotProgressAlarm {
         confirmedAckThrough: 0, coveredS: control.scheduling_revision, entries: [],
         descriptor: { kind: "no_obligation_lobby", schedulingRevision: control.scheduling_revision,
           projectionRevision: control.projection_revision },
+        transportGeneration: 0, retiredGeneration: 0, transportState: "idle", ticketId: null,
+        issuedCoveredS: null, ticketKind: null, nextWake: null, run: null, sendAttempts: [],
+        retryDue: null, issuedAt: null, finalGraceUntil: null,
         ackPending: null, recoveryDue: now + CANONICAL_PERMIT_RECOVERY_MS[0], failures: 0, blocked: false,
       };
       await this.persistCanonicalPermit(record, await this.load(identity));
@@ -1791,7 +2059,7 @@ export class BotProgressAlarm {
     return finalized ? { summary: finalized, status: 200 } : { summary: await this.canonicalPermitSummary(identity), status: 409 };
   }
 
-  private async coverAndAckCanonicalPermit(identity: BotRoomIdentity): Promise<{
+  private async coverAndAckCanonicalPermitCore(identity: BotRoomIdentity): Promise<{
     summary: CanonicalPermitRuntimeSummary | null;
     status: number;
   }> {
@@ -1804,21 +2072,81 @@ export class BotProgressAlarm {
     const exactLobbyWait = snapshot.room.status === "lobby" && snapshot.room.pending_json === null
       && snapshot.room.turn_seat === null && snapshot.work.length === 0 && snapshot.scheduler === null
       && snapshot.scratchCount === 0;
-    const w07Operation = hasCanonicalW07ResponseWindowSnapshot(snapshot, this.now())
+    const w07Current = hasCanonicalW07ResponseWindowSnapshot(snapshot, this.now());
+    const w07Operation = w07Current
       ? canonicalW07SubmissionOperation(snapshot) : null;
     let coverageKind: CanonicalPermitDescriptor["kind"] | null = exactLobbyWait ? "no_obligation_lobby"
       : hasCanonicalInitialDealSnapshot(snapshot) ? "w03_initial_deal"
         : hasCanonicalHeroSelectionSnapshot(snapshot) ? "w03_hero_selection"
-          : w07Operation !== null ? "w07_response_window"
+          : w07Current ? "w07_response_window"
             : hasCanonicalW04Snapshot(snapshot) ? "w04_turn_progress" : null;
+    let continuationDescriptor: Pick<CanonicalPermitDescriptor, "windowId" | "claimId" | "leaseUntil"> = {};
     const captured = await this.serialized(async () => {
       const record = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+      if (record?.transportState === "running" && record.run) {
+        const wake = record.run.descriptor;
+        const lastOperation = record.entries.at(-1)?.permit.operationKind;
+        const pending = (() => {
+          try {
+            const parsed: unknown = JSON.parse(snapshot.room.pending_json ?? "");
+            return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+              ? parsed as Record<string, unknown> : null;
+          } catch { return null; }
+        })();
+        const settlement = pending?.settlement as Record<string, unknown> | undefined;
+        const lastEntry = record.entries.at(-1);
+        const matchingW09Run = (wake.kind === "shared_window_settle" || wake.kind === "negation_window_settle")
+          && record.run.descriptor.kind === wake.kind && record.run.descriptor.windowId === wake.windowId
+          && record.run.descriptor.claimId === wake.claimId && record.run.claimId === wake.claimId
+          && record.run.operationNow === wake.operationNow && lastOperation === "f1.w09.window_settle"
+          && lastEntry?.disposition === "terminal" && lastEntry.permit.sequence === control.reserved_high;
+        if ((wake.kind === "shared_window_claim" || wake.kind === "negation_window_claim")
+          && lastOperation === "f1.w08.window_claim" && snapshot.room.phase === "resolving"
+          && pending?.kind === (wake.kind === "shared_window_claim" ? "shared_response_window" : "negation_window")
+          && pending?.windowId === wake.windowId && settlement?.state === "CLAIMED"
+          && settlement.claimId === wake.claimId && Number.isSafeInteger(settlement.leaseUntil)
+          && record.run.claimId === wake.claimId && record.run.operationNow === wake.operationNow) {
+          coverageKind = "w08_window_claim";
+          continuationDescriptor = { windowId: wake.windowId, claimId: wake.claimId,
+            leaseUntil: settlement.leaseUntil as number };
+        } else if (matchingW09Run && (() => {
+            try {
+              const log: unknown = JSON.parse(snapshot.room.log_json ?? "[]");
+              if (!Array.isArray(log)) return false;
+              const matchingEvents = log.flatMap((entry) => {
+                if (typeof entry !== "string" || !entry.startsWith("@event:")) return [];
+                try {
+                  const parsed: unknown = JSON.parse(entry.slice(7));
+                  return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+                    && (parsed as Record<string, unknown>).id === wake.claimId ? [parsed as Record<string, unknown>] : [];
+                } catch { return []; }
+              });
+              const noWinner = matchingEvents.some((event) => event.message === (wake.kind === "shared_window_settle"
+                ? "No Attack was provided with Influencing." : "DrawTwo resolves after Negation.")
+                || wake.kind === "negation_window_settle" && event.effect && typeof event.effect === "object"
+                  && !Array.isArray(event.effect) && (event.effect as Record<string, unknown>).kind === "cancel_effect"
+                  && (event.effect as Record<string, unknown>).label === "Something Out of Nothing");
+              const winner = wake.kind === "shared_window_settle"
+                ? canonicalInfluencingWinnerWait(snapshot, wake.windowId, wake.claimId, this.now())
+                : canonicalNegationWinnerWait(snapshot, wake.windowId, wake.claimId, this.now());
+              const noWinnerSettled = noWinner && snapshot.room.status === "playing"
+                && snapshot.room.phase === "play" && snapshot.room.pending_json === null
+                && snapshot.work.length === 0
+                && (!snapshot.scheduler || snapshot.scheduler.lease_token === null || snapshot.scheduler.lease_until <= this.now())
+                && snapshot.scratchCount === 0;
+              return winner || noWinnerSettled;
+            } catch { return false; }
+          })()) {
+          coverageKind = "w09_window_settle";
+          continuationDescriptor = { windowId: wake.windowId, claimId: wake.claimId };
+        }
+      }
       if (!record || record.blocked || record.initState !== "ready" || !coverageKind
         || control.lifecycle !== "active" || control.scheduler_initialized !== 1
         || control.reserved_high > record.allocatedHigh || control.acked_through > record.coveredThrough
         || record.entries.length !== record.allocatedHigh - record.confirmedAckThrough
         || record.confirmedAckThrough > record.coveredThrough || snapshot.scratchCount !== 0) return null;
-      return { generation: record.generation, record };
+      return { generation: record.generation, record, continuationDescriptor };
     });
     if (!captured) return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
     const store = new CanonicalPermitStore(this.env.DB as D1Database);
@@ -1844,7 +2172,8 @@ export class BotProgressAlarm {
           if (!current || current.generation !== captured.generation || current.ackPending?.through !== pending.through) return null;
           const next: StoredCanonicalPermitState = { ...current, generation: current.generation + 1,
             confirmedAckThrough: pending.through, entries: current.entries.filter((entry) => entry.permit.sequence > pending.through),
-            ackPending: null, recoveryDue: null, failures: 0 };
+            ackPending: null, recoveryDue: null, failures: 0,
+            ...(canonicalContinuationAckTransition(current, pending.through, pending.coveredS, this.now()) ?? {}) };
           await this.persistCanonicalPermit(next, await this.load(identity));
           return canonicalPermitRuntimeSummary(next, await this.state.storage.getAlarm());
         });
@@ -1863,6 +2192,7 @@ export class BotProgressAlarm {
       return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
     }
     const permits: CanonicalPermit[] = [];
+    let lastObservedPermit: CanonicalPermitRow | null = null;
     for (let sequence = captured.record.confirmedAckThrough + 1; sequence <= coverThrough; sequence += 1) {
       const entry = captured.record.entries.find((candidate) => candidate.permit.sequence === sequence);
       if (!entry || entry.disposition !== "terminal") return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
@@ -1876,6 +2206,7 @@ export class BotProgressAlarm {
         return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
       }
       permits.push(entry.permit);
+      lastObservedPermit = observed.permit;
     }
 
     // A hero-selection snapshot is coverable only when the exact terminal
@@ -1891,10 +2222,20 @@ export class BotProgressAlarm {
     if (hasCanonicalW05Snapshot(snapshot) && permits.at(-1)?.operationKind === "f1.w05.play") {
       coverageKind = "w05_play";
     }
-    if (coverageKind === "w07_response_window"
-      && (!hasCanonicalW07ResponseWindowSnapshot(snapshot, this.now())
-        || permits.at(-1)?.operationKind !== w07Operation)) {
-      return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+    if (coverageKind === "w07_response_window") {
+      const lastOperation = permits.at(-1)?.operationKind;
+      const isW07Operation = lastOperation === "f1.test.w07.shared_submission"
+        || lastOperation === "f1.test.w07.negation_submission";
+      const currentWindowId = canonicalW07WindowDeadline(snapshot)?.windowId;
+      const sameExistingCoverage = permits.length === 0
+        && captured.record.descriptor.kind === "w07_response_window"
+        && captured.record.descriptor.windowId === currentWindowId
+        && captured.record.coveredS === control.scheduling_revision;
+      if (!hasCanonicalW07ResponseWindowSnapshot(snapshot, this.now())
+        || (w07Operation !== null ? lastOperation !== w07Operation : permits.length > 0 && !isW07Operation)
+        || permits.length === 0 && !sameExistingCoverage) {
+        return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+      }
     }
     if (coverageKind === "w03_hero_selection"
       && !["f1.w03.start_heroes", "f1.w03.choose_hero"].includes(permits.at(-1)?.operationKind ?? "")) {
@@ -1912,6 +2253,28 @@ export class BotProgressAlarm {
       && (permits.at(-1)?.operationKind !== "f1.w05.play" || !hasCanonicalW05Snapshot(snapshot))) {
       return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
     }
+    if (coverageKind === "w08_window_claim" && (permits.at(-1)?.operationKind !== "f1.w08.window_claim"
+      || captured.record.transportState !== "running" || !captured.record.run
+      || continuationDescriptor.windowId !== captured.record.run.descriptor.windowId
+      || continuationDescriptor.claimId !== captured.record.run.claimId)) {
+      return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+    }
+    if (coverageKind === "w09_window_settle" && (permits.at(-1)?.operationKind !== "f1.w09.window_settle"
+      || captured.record.transportState !== "running" || !captured.record.run
+      || continuationDescriptor.windowId !== captured.record.run.descriptor.windowId
+      || continuationDescriptor.claimId !== captured.record.run.claimId)) {
+      return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+    }
+    if (coverageKind === "w09_window_settle") {
+      const terminalPermit = permits.at(-1);
+      if (!terminalPermit || terminalPermit.sequence !== control.reserved_high || !lastObservedPermit
+        || lastObservedPermit.roomUuid !== identity.roomId || lastObservedPermit.sequence !== terminalPermit.sequence
+        || lastObservedPermit.operationKind !== "f1.w09.window_settle"
+        || lastObservedPermit.state !== "committed" || lastObservedPermit.committedS !== control.scheduling_revision
+        || lastObservedPermit.committedP !== control.projection_revision) {
+        return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+      }
+    }
 
     const w07Deadline = coverageKind === "w07_response_window" ? canonicalW07WindowDeadline(snapshot) : null;
     if (coverageKind === "w07_response_window" && !w07Deadline) {
@@ -1922,6 +2285,7 @@ export class BotProgressAlarm {
       schedulingRevision: control.scheduling_revision,
       projectionRevision: control.projection_revision,
       ...(w07Deadline ?? {}),
+      ...continuationDescriptor,
     };
 
     const needsCoverageWrite = captured.record.coveredThrough !== coverThrough
@@ -1931,7 +2295,11 @@ export class BotProgressAlarm {
       || captured.record.descriptor.projectionRevision !== control.projection_revision
       || coverageKind === "w07_response_window"
         && (captured.record.descriptor.windowId !== w07Deadline?.windowId
-          || captured.record.descriptor.deadlineAt !== w07Deadline?.deadlineAt);
+          || captured.record.descriptor.deadlineAt !== w07Deadline?.deadlineAt)
+      || (coverageKind === "w08_window_claim" || coverageKind === "w09_window_settle")
+        && (captured.record.descriptor.windowId !== continuationDescriptor.windowId
+          || captured.record.descriptor.claimId !== continuationDescriptor.claimId
+          || captured.record.descriptor.leaseUntil !== continuationDescriptor.leaseUntil);
     let coverageGeneration = captured.generation;
     let coveredRecord = captured.record;
     if (needsCoverageWrite || !captured.record.ackPending && coverThrough > captured.record.confirmedAckThrough) {
@@ -1986,11 +2354,362 @@ export class BotProgressAlarm {
       if (!current || current.generation !== coverageGeneration || current.ackPending?.through !== ack.through) return null;
       const next: StoredCanonicalPermitState = { ...current, generation: current.generation + 1,
         confirmedAckThrough: ack.through, entries: current.entries.filter((entry) => entry.permit.sequence > ack.through),
-        ackPending: null, recoveryDue: null, failures: 0 };
+        ackPending: null, recoveryDue: null, failures: 0,
+        ...(canonicalContinuationAckTransition(current, ack.through, ack.coveredS, this.now()) ?? {}) };
       await this.persistCanonicalPermit(next, await this.load(identity));
       return canonicalPermitRuntimeSummary(next, await this.state.storage.getAlarm());
     });
     return finalized ? { summary: finalized, status: 200 } : { summary: await this.canonicalPermitSummary(identity), status: 409 };
+  }
+
+  private async coverAndAckCanonicalPermit(identity: BotRoomIdentity): Promise<{
+    summary: CanonicalPermitRuntimeSummary | null;
+    status: number;
+  }> {
+    const result = await this.coverAndAckCanonicalPermitCore(identity);
+    if (result.status < 400) await this.scheduleReadyWindowContinuation(identity);
+    return result;
+  }
+
+  private async scheduleReadyWindowContinuation(identity: BotRoomIdentity): Promise<void> {
+    const result = await this.canonicalPermitSnapshot(identity);
+    if (result.kind !== "snapshot" || result.snapshot.protocol.kind !== "protected") return;
+    const snapshot = result.snapshot;
+    const now = this.now();
+    const wake = canonicalReadyWindowWake(snapshot, now, this.uuid());
+    if (!wake) return;
+    await this.serialized(async () => {
+      const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+      const control = snapshot.protocol.kind === "protected" ? snapshot.protocol.control : null;
+      if (!current || current.blocked || current.initState !== "ready" || !control
+        || current.transportState !== "idle" || current.nextWake !== null || current.run !== null
+        || current.entries.length !== 0 || current.ackPending !== null
+        || current.allocatedHigh !== control.reserved_high || current.coveredThrough !== control.sealed_through
+        || current.confirmedAckThrough !== control.acked_through || control.reserved_high !== control.sealed_through
+        || control.sealed_through !== control.acked_through || current.coveredS !== control.scheduling_revision
+        || current.descriptor.kind !== "w07_response_window"
+        || current.descriptor.windowId !== wake.windowId
+        || current.descriptor.schedulingRevision !== control.scheduling_revision
+        || current.descriptor.projectionRevision !== control.projection_revision) return;
+      const next: StoredCanonicalPermitState = { ...current, generation: current.generation + 1,
+        transportState: "scheduled", nextWake: wake, failures: 0, recoveryDue: null };
+      await this.persistCanonicalPermit(next, await this.load(identity));
+    });
+  }
+
+  private async prepareCanonicalContinuationSend(identity: BotRoomIdentity): Promise<{
+    ticket: ServerContinuationTicket; transportGeneration: number; ticketId: string; ordinal: number;
+  } | null> {
+    const now = this.now();
+    return await this.serialized(async () => {
+      const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+      if (!current || current.blocked || current.initState !== "ready" || current.run
+        || current.entries.length !== 0 || current.ackPending !== null) return null;
+      let next = current;
+      if (current.transportState === "scheduled") {
+        const wake = current.nextWake;
+        if (!wake || (wake.kind !== "shared_window_claim" && wake.kind !== "negation_window_claim") || wake.dueAt > now
+          || current.descriptor.kind !== "w07_response_window" || current.descriptor.windowId !== wake.windowId
+          || current.coveredS !== wake.coveredS || current.descriptor.schedulingRevision !== wake.coveredS
+          || current.transportGeneration >= Number.MAX_SAFE_INTEGER) return null;
+        next = { ...current, generation: current.generation + 1,
+          transportGeneration: current.transportGeneration + 1,
+          transportState: "issued", ticketId: this.uuid(), issuedCoveredS: wake.coveredS, ticketKind: "server",
+          sendAttempts: [], retryDue: null, issuedAt: now, finalGraceUntil: null };
+      } else if (current.transportState !== "issued" || current.finalGraceUntil !== null
+        || current.retryDue === null || current.retryDue > now
+        || current.sendAttempts.length >= MAX_QUEUE_TRANSPORT_ATTEMPTS
+        || current.ticketId === null || current.issuedCoveredS === null || current.ticketKind !== "server") {
+        return null;
+      }
+      const ordinal = next.sendAttempts.length + 1;
+      if (ordinal < 1 || ordinal > MAX_QUEUE_TRANSPORT_ATTEMPTS || !next.ticketId || next.issuedCoveredS === null) return null;
+      const sendAttempts = [...next.sendAttempts, { ordinal, startedAt: now, completedAt: null, outcome: "pending" as const }];
+      next = { ...next, generation: next === current ? current.generation + 1 : next.generation,
+        sendAttempts, retryDue: now + ISSUED_WATCHDOG_MS, finalGraceUntil: null };
+      await this.persistCanonicalPermit(next, await this.load(identity));
+      return { ticket: { version: 3, roomId: identity.roomId, roomCode: identity.roomCode,
+        generation: next.transportGeneration, ticketId: next.ticketId, ordinal, coveredS: next.issuedCoveredS, kind: "server" },
+        transportGeneration: next.transportGeneration, ticketId: next.ticketId, ordinal };
+    });
+  }
+
+  private async recordCanonicalContinuationSend(identity: BotRoomIdentity, prepared: {
+    ticket: ServerContinuationTicket; transportGeneration: number; ticketId: string; ordinal: number;
+  }, outcome: "accepted" | "rejected" | "unknown", completedAt: number): Promise<void> {
+    await this.serialized(async () => {
+      const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), prepared.ticket);
+      if (!current || current.transportState !== "issued" || current.transportGeneration !== prepared.transportGeneration
+        || current.ticketId !== prepared.ticketId) return;
+      const index = current.sendAttempts.findIndex((attempt) => attempt.ordinal === prepared.ordinal);
+      if (index < 0) return;
+      const attempts = current.sendAttempts.map((attempt, attemptIndex) => attemptIndex === index && attempt.outcome === "pending"
+        ? { ...attempt, completedAt, outcome } : attempt);
+      const newlyRecorded = current.sendAttempts[index]?.outcome === "pending";
+      const latestOrdinal = current.sendAttempts.at(-1)?.ordinal ?? 0;
+      let retryDue = current.retryDue;
+      let finalGraceUntil = current.finalGraceUntil;
+      let transportState = current.transportState;
+      let blocked = current.blocked;
+      let initState = current.initState;
+      if (newlyRecorded && prepared.ordinal === latestOrdinal) {
+        if (outcome === "rejected" && prepared.ordinal === MAX_QUEUE_TRANSPORT_ATTEMPTS) {
+          const possible = attempts.filter((attempt) => attempt.outcome === "accepted" || attempt.outcome === "unknown"
+            || attempt.outcome === "pending");
+          if (possible.length === 0) {
+            transportState = "blocked"; blocked = true; initState = "blocked";
+            retryDue = null; finalGraceUntil = null;
+          } else {
+            const latestPossibleAt = Math.max(...possible.map((attempt) => attempt.completedAt ?? attempt.startedAt));
+            retryDue = null; finalGraceUntil = latestPossibleAt + FINAL_CLAIM_GRACE_MS;
+          }
+        } else if (prepared.ordinal === MAX_QUEUE_TRANSPORT_ATTEMPTS) {
+          retryDue = null;
+          finalGraceUntil = outcome === "rejected"
+            ? current.finalGraceUntil
+            : completedAt + FINAL_CLAIM_GRACE_MS;
+        } else {
+          retryDue = completedAt + QUEUE_TRANSPORT_RETRY_MS[Math.min(prepared.ordinal - 1, 1)];
+          finalGraceUntil = null;
+        }
+      } else if (newlyRecorded && outcome !== "rejected" && prepared.ordinal < latestOrdinal
+        && latestOrdinal >= MAX_QUEUE_TRANSPORT_ATTEMPTS && finalGraceUntil !== null) {
+        finalGraceUntil = Math.max(finalGraceUntil, completedAt + FINAL_CLAIM_GRACE_MS);
+      }
+      const next: StoredCanonicalPermitState = { ...current, generation: current.generation + 1, sendAttempts: attempts,
+        transportState, blocked, initState, retryDue, finalGraceUntil };
+      await this.persistCanonicalPermit(next, await this.load(identity));
+    });
+  }
+
+  private async publishCanonicalContinuation(identity: BotRoomIdentity): Promise<void> {
+    const prepared = await this.prepareCanonicalContinuationSend(identity);
+    if (!prepared) return;
+    let outcome: "accepted" | "rejected" | "unknown" = "accepted";
+    try {
+      await this.env.BOT_CONTINUATIONS.send(prepared.ticket);
+    } catch (error) {
+      outcome = definiteQueueSendRejection(error) ? "rejected" : "unknown";
+    }
+    await this.recordCanonicalContinuationSend(identity, prepared, outcome, this.now());
+  }
+
+  private async canonicalContinuationRunCurrent(identity: BotRoomIdentity, token: string): Promise<StoredCanonicalPermitState | null> {
+    return await this.serialized(async () => {
+      const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+      return current && !current.blocked && current.transportState === "running" && current.run?.token === token
+        ? current : null;
+    });
+  }
+
+  private async applyCanonicalContinuationOperation(identity: BotRoomIdentity, runToken: string,
+    operation: CanonicalW08WindowClaimInput | CanonicalW09WindowSettleInput): Promise<boolean> {
+    if (!(await this.canonicalContinuationRunCurrent(identity, runToken))) return false;
+    const initial = await this.canonicalPermitSnapshot(identity);
+    if (initial.kind !== "snapshot" || initial.snapshot.protocol.kind !== "protected") return false;
+    const permitKind = canonicalPermitOperationKind(operation);
+    const observed = await this.serialized(async () => canonicalPermitRecord(
+      await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity));
+    if (!observed || observed.transportState !== "running" || observed.run?.token !== runToken) return false;
+    let permit: CanonicalPermit;
+    if (observed.entries.length === 0) {
+      const grant = await this.allocateCanonicalPermit(identity, operation);
+      if (grant.status >= 400 || !grant.result || grant.result.permit.operationKind !== permitKind) return false;
+      permit = grant.result.permit;
+    } else {
+      if (observed.entries.length !== 1 || observed.entries[0]?.permit.operationKind !== permitKind
+        || observed.entries[0]?.disposition !== "registered") return false;
+      permit = observed.entries[0].permit;
+    }
+    if (!(await this.canonicalContinuationRunCurrent(identity, runToken))) return false;
+    const fresh = await this.canonicalPermitSnapshot(identity);
+    if (fresh.kind !== "snapshot" || fresh.snapshot.protocol.kind !== "protected") return false;
+    let digest: string;
+    try { digest = await canonicalIntentDigest(fresh.snapshot, permit, operation); } catch { return false; }
+    if (digest !== permit.intentDigest) return false;
+    const compiled = await compileCanonicalPlan(fresh.snapshot, permit, operation);
+    if (compiled.kind !== "plan") return false;
+    const store = new CanonicalPermitStore(this.env.DB as D1Database);
+    const applied = await store.apply(compiled.plan);
+    if (applied.kind !== "outcome" || applied.outcome.kind !== "committed") return false;
+    if (!(await this.canonicalContinuationRunCurrent(identity, runToken))) return false;
+    const reconciled = await this.reconcileCanonicalPermit(identity);
+    if (reconciled.status >= 400 || !(await this.canonicalContinuationRunCurrent(identity, runToken))) return false;
+    const covered = await this.coverAndAckCanonicalPermit(identity);
+    return covered.status < 400;
+  }
+
+  private async runCanonicalContinuation(identity: BotRoomIdentity, run: CanonicalContinuationRun): Promise<boolean> {
+    const lock = `${identity.roomId}:${run.token}`;
+    if (this.activeCanonicalContinuationRuns.has(lock)) return true;
+    this.activeCanonicalContinuationRuns.add(lock);
+    try {
+      let current = await this.canonicalContinuationRunCurrent(identity, run.token);
+      if (!current?.run) return false;
+      const expectedTransportGeneration = current.transportGeneration;
+      let descriptor = current.run.descriptor;
+      if (descriptor.kind === "shared_window_claim" || descriptor.kind === "negation_window_claim") {
+        const snapshotResult = await this.canonicalPermitSnapshot(identity);
+        if (snapshotResult.kind !== "snapshot" || snapshotResult.snapshot.protocol.kind !== "protected") return false;
+        const snapshot = snapshotResult.snapshot;
+        const pending = (() => {
+          try {
+            const value: unknown = JSON.parse(snapshot.room.pending_json ?? "");
+            return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+          } catch { return null; }
+        })();
+        const settlement = pending?.settlement as Record<string, unknown> | undefined;
+        const sharedWindow = descriptor.kind === "shared_window_claim";
+        const expectedWindowKind = sharedWindow ? "shared_response_window" : "negation_window";
+        const settleKind = sharedWindow ? "shared_window_settle" : "negation_window_settle";
+        const alreadyClaimed = snapshot.room.phase === "resolving" && pending?.kind === expectedWindowKind
+          && pending.windowId === descriptor.windowId && settlement?.state === "CLAIMED"
+          && settlement.claimId === run.claimId && Number.isSafeInteger(settlement.leaseUntil);
+        if (alreadyClaimed) {
+          const reconciled = await this.reconcileCanonicalPermit(identity);
+          if (reconciled.status >= 400) return false;
+          const covered = await this.coverAndAckCanonicalPermit(identity);
+          if (covered.status >= 400) return false;
+        } else {
+          const ready = canonicalReadyWindowWake(snapshot, this.now(), run.claimId);
+          if (!ready || ready.windowId !== descriptor.windowId || ready.coveredS !== run.issuedS
+            || snapshot.protocol.control.scheduling_revision !== run.issuedS
+            || snapshot.protocol.control.projection_revision !== current.descriptor.projectionRevision
+            || descriptor.operationNow !== run.operationNow) return false;
+          const leaseUntil = run.operationNow + SHARED_RESPONSE_SETTLEMENT_LEASE_MS;
+          if (!Number.isSafeInteger(leaseUntil) || leaseUntil <= this.now()) return false;
+          const pendingValue = JSON.parse(snapshot.room.pending_json ?? "null") as Record<string, unknown>;
+          const operation: CanonicalW08WindowClaimInput = { kind: "w08_window_claim", windowId: descriptor.windowId,
+            claimId: run.claimId, now: run.operationNow, leaseUntil,
+            claimedPendingJson: JSON.stringify({ ...pendingValue,
+              settlement: { state: "CLAIMED", claimId: run.claimId, leaseUntil } }) };
+          if (!(await this.applyCanonicalContinuationOperation(identity, run.token, operation))) return false;
+        }
+        current = await this.canonicalContinuationRunCurrent(identity, run.token);
+        if (!current?.run || current.run.descriptor.kind !== settleKind) return false;
+        descriptor = current.run.descriptor;
+      }
+      if (descriptor.kind !== "shared_window_settle" && descriptor.kind !== "negation_window_settle") return false;
+      const settledSnapshot = await this.canonicalPermitSnapshot(identity);
+      if (settledSnapshot.kind !== "snapshot" || settledSnapshot.snapshot.protocol.kind !== "protected") return false;
+      const snapshot = settledSnapshot.snapshot;
+      const pending = (() => {
+        try {
+          const value: unknown = JSON.parse(snapshot.room.pending_json ?? "");
+          return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+        } catch { return null; }
+      })();
+      const settlement = pending?.settlement as Record<string, unknown> | undefined;
+      const alreadySettled = snapshot.room.status === "playing" && snapshot.room.phase === "play"
+        && snapshot.room.pending_json === null && (() => {
+          try {
+            const log: unknown = JSON.parse(snapshot.room.log_json ?? "[]");
+            return Array.isArray(log) && log.some((entry) => {
+              if (typeof entry !== "string" || !entry.startsWith("@event:")) return false;
+              const event: unknown = JSON.parse(entry.slice(7));
+              if (!event || typeof event !== "object" || Array.isArray(event)) return false;
+              const value = event as Record<string, unknown>;
+              const effect = value.effect && typeof value.effect === "object" && !Array.isArray(value.effect)
+                ? value.effect as Record<string, unknown> : null;
+              return value.id === run.claimId && (value.message === (descriptor.kind === "shared_window_settle"
+                ? "No Attack was provided with Influencing." : "DrawTwo resolves after Negation.")
+                || descriptor.kind === "negation_window_settle" && effect?.kind === "cancel_effect"
+                  && effect.label === "Something Out of Nothing");
+            });
+          } catch { return false; }
+        })();
+      const latestEntry = current.entries.at(-1);
+      const alreadySettledWinner = current.run?.token === run.token
+        && (current.run.descriptor.kind === "shared_window_settle" || current.run.descriptor.kind === "negation_window_settle")
+        && current.run.descriptor.windowId === descriptor.windowId && current.run.claimId === run.claimId
+        && latestEntry?.permit.operationKind === "f1.w09.window_settle" && latestEntry.disposition === "terminal"
+        && latestEntry.permit.sequence === snapshot.protocol.control.reserved_high
+        && (descriptor.kind === "shared_window_settle"
+          ? canonicalInfluencingWinnerWait(snapshot, descriptor.windowId, run.claimId, this.now())
+          : canonicalNegationWinnerWait(snapshot, descriptor.windowId, run.claimId, this.now()));
+      if (alreadySettled || alreadySettledWinner) {
+        const reconciled = await this.reconcileCanonicalPermit(identity);
+        if (reconciled.status >= 400) return false;
+        const covered = await this.coverAndAckCanonicalPermit(identity);
+        if (covered.status >= 400) return false;
+      } else {
+        const sharedWindow = descriptor.kind === "shared_window_settle";
+        if (snapshot.room.status !== "playing" || snapshot.room.phase !== "resolving"
+          || pending?.kind !== (sharedWindow ? "shared_response_window" : "negation_window") || pending.windowId !== descriptor.windowId
+          || settlement?.state !== "CLAIMED" || settlement.claimId !== run.claimId
+          || !Number.isSafeInteger(settlement.leaseUntil) || (settlement.leaseUntil as number) <= this.now()) return false;
+        const operation: CanonicalW09WindowSettleInput | null = sharedWindow
+          ? buildCanonicalW09SharedWindowSettleInput(snapshot, descriptor.windowId, run.claimId, this.now())
+          : buildCanonicalW09NegationSettleInput(snapshot, descriptor.windowId, run.claimId, this.now());
+        if (!operation) return false;
+        if (!(await this.applyCanonicalContinuationOperation(identity, run.token, operation))) return false;
+      }
+      const finalState = await this.canonicalContinuationRunCurrent(identity, run.token);
+      const retired = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+      return !finalState && retired?.transportState === "idle"
+        && retired.transportGeneration === expectedTransportGeneration
+        && retired.retiredGeneration === expectedTransportGeneration;
+    } catch {
+      return false;
+    } finally {
+      this.activeCanonicalContinuationRuns.delete(lock);
+    }
+  }
+
+  private async receiveCanonicalContinuation(identity: BotRoomIdentity, ticket: ServerContinuationTicket): Promise<"ack" | "retry"> {
+    const claimed = await this.serialized(async () => {
+      const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+      if (!current || current.blocked) return { disposition: "retry" as const };
+      if (ticket.generation <= current.retiredGeneration) return { disposition: "ack" as const };
+      if (current.transportGeneration !== ticket.generation || current.ticketId !== ticket.ticketId
+        || current.issuedCoveredS !== ticket.coveredS || current.ticketKind !== "server") return { disposition: "retry" as const };
+      const attempt = current.sendAttempts.find((candidate) => candidate.ordinal === ticket.ordinal);
+      if (!attempt || attempt.outcome === "rejected") return { disposition: "retry" as const };
+      if (current.transportState === "running" && current.run) {
+        return { disposition: "run" as const, run: current.run };
+      }
+      if (current.transportState !== "issued" || !current.nextWake
+        || (current.nextWake.kind !== "shared_window_claim" && current.nextWake.kind !== "negation_window_claim")
+        || current.nextWake.coveredS !== ticket.coveredS) return { disposition: "retry" as const };
+      const now = this.now();
+      const descriptor: CanonicalContinuationWake = { ...current.nextWake, dueAt: now, operationNow: now };
+      const run: CanonicalContinuationRun = { token: this.uuid(), claimedAt: now, watchdogAt: now + RUNNING_WATCHDOG_MS,
+        claimedOrdinal: ticket.ordinal, descriptor, issuedS: ticket.coveredS, claimId: descriptor.claimId, operationNow: now };
+      const sendAttempts = current.sendAttempts.map((entry) => entry.ordinal === ticket.ordinal && entry.outcome === "pending"
+        ? { ...entry, completedAt: now, outcome: "accepted" as const } : entry);
+      const next: StoredCanonicalPermitState = { ...current, generation: current.generation + 1,
+        transportState: "running", nextWake: null, run, sendAttempts, retryDue: null, finalGraceUntil: null };
+      await this.persistCanonicalPermit(next, await this.load(identity));
+      return { disposition: "run" as const, run };
+    });
+    if (claimed.disposition !== "run") return claimed.disposition;
+    return await this.runCanonicalContinuation(identity, claimed.run) ? "ack" : "retry";
+  }
+
+  private async handleCanonicalContinuationAlarm(identity: BotRoomIdentity, observed: StoredCanonicalPermitState): Promise<void> {
+    if (observed.transportState === "scheduled") {
+      if (observed.nextWake && observed.nextWake.dueAt <= this.now()) await this.publishCanonicalContinuation(identity);
+      return;
+    }
+    if (observed.transportState === "issued") {
+      if (observed.finalGraceUntil !== null && observed.finalGraceUntil <= this.now()) {
+        await this.serialized(async () => {
+          const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+          if (!current || current.transportState !== "issued" || current.generation !== observed.generation
+            || current.finalGraceUntil === null || current.finalGraceUntil > this.now()) return;
+          const next: StoredCanonicalPermitState = { ...current, generation: current.generation + 1,
+            transportState: "blocked", blocked: true, initState: "blocked", nextWake: null,
+            retryDue: null, finalGraceUntil: null, recoveryDue: null };
+          await this.persistCanonicalPermit(next, await this.load(identity));
+        });
+      } else if (observed.retryDue !== null && observed.retryDue <= this.now()) {
+        await this.publishCanonicalContinuation(identity);
+      }
+      return;
+    }
+    if (observed.transportState === "running" && observed.run && observed.run.watchdogAt <= this.now()) {
+      await this.runCanonicalContinuation(identity, observed.run);
+    }
   }
 
   private async scheduleCanonicalPermitRecovery(identity: BotRoomIdentity, expectedGeneration: number) {
@@ -2083,6 +2802,18 @@ export class BotProgressAlarm {
     // A corrupt private owner is never normalized from v2 or inferred as idle.
     if (!record || record.blocked || record.initState === "blocked") return;
     const now = this.now();
+    if (record.transportState === "scheduled" || record.transportState === "issued" || record.transportState === "running") {
+      await this.handleCanonicalContinuationAlarm(identity, record);
+      const latest = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+      if (!latest || latest.blocked) return;
+      const v2 = await this.load(identity);
+      const candidates = [canonicalPermitNextAlarmAt(latest, this.now()), nextAlarmAt(v2)]
+        .filter((value): value is number => value !== null);
+      const alarmAt = candidates.length ? Math.min(...candidates) : null;
+      if (alarmAt === null) await this.state.storage.deleteAlarm();
+      else await this.state.storage.setAlarm(Math.max(this.now(), alarmAt));
+      return;
+    }
     const f1AlarmAt = canonicalPermitNextAlarmAt(record, now);
     const w07DeadlineDue = record.descriptor.kind === "w07_response_window"
       && typeof record.descriptor.deadlineAt === "number" && record.descriptor.deadlineAt <= now;
@@ -2331,6 +3062,21 @@ export class BotProgressAlarm {
     const body = parsed as Record<string, unknown>;
     if (!validIdentity(body)) return Response.json({ error: "Invalid room identity." }, { status: 400 });
     const identity = { roomId: body.roomId, roomCode: body.roomCode };
+
+    if (path === "/canonical/continuation" && request.method === "POST") {
+      const ticket = body.ticket;
+      if (Object.keys(body).sort().join(",") !== "roomCode,roomId,ticket"
+        || !isCanonicalServerContinuationTicket(ticket)
+        || ticket.roomId !== identity.roomId || ticket.roomCode !== identity.roomCode) {
+        return Response.json({ error: "Invalid server continuation ticket." }, { status: 400 });
+      }
+      try {
+        const disposition = await this.receiveCanonicalContinuation(identity, ticket);
+        return Response.json({ disposition });
+      } catch {
+        return Response.json({ disposition: "retry" });
+      }
+    }
 
     if (path === "/canonical/init" && request.method === "POST") {
       try {

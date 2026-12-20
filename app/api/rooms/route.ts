@@ -61,6 +61,7 @@ import { executeCanonicalHeroStart, executeCanonicalHeroChoice, executeCanonical
 import { executeCanonicalDrawTransition } from "./canonical/draw";
 import { executeCanonicalPlayTransition } from "./canonical/play";
 import { executeCanonicalStratagemContinueTransition, executeCanonicalStratagemRootTransition } from "./canonical/operations/play-root";
+import { executeCanonicalInfluencingAttackTransition } from "./canonical/operations/hero-active";
 import { executeCanonicalWindowSubmission } from "./canonical/operations/window-submission";
 import { canonicalCultivationHoldsRoot, canonicalCultivationResume } from "./canonical/registry";
 import { executeCanonicalHeartbeat } from "./canonical/heartbeat";
@@ -14160,6 +14161,42 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         if (execution.outcome.kind === "influencing_attack" && !canDeclareAttackFor({ ...liveMe, ...attackUseLimitContext(liveMe) }, liveRoom?.phase)) return json({ error: "You may use only one Attack per Play Phase.", stale: true, room: await roomState(code, token) }, 409);
         if (execution.outcome.kind === "betrothment" && (heroGender(target.hero) !== "male" || (target.hp ?? 0) >= (target.max_hp ?? 0) || selected.length !== 2 || selected.some((card) => !liveHand.some((held) => held.id === card.id)))) return json({ error: "Betrothment requires exactly 2 Hand cards and an injured living male target.", stale: true, room: await roomState(code, token) }, 409);
         if (execution.outcome.kind === "prodigal_healer" && ((target.hp ?? 0) >= (target.max_hp ?? 0) || selected.length !== 1 || !liveHand.some((held) => held.id === selected[0]?.id) || selected.some((card) => equipmentCards(liveMe).some((equipped) => equipped.id === card.id)))) return json({ error: "Prodigal Healer requires exactly 1 Hand card and a living injured target.", stale: true, room: await roomState(code, token) }, 409);
+      }
+      if (execution.outcome.kind === "influencing_attack" && liveRoom.write_protocol === 1) {
+        const target = livePlayers.find((player) => player.id === execution.outcome.targetId && player.alive);
+        const delegates = playersInTurnOrder(livePlayers, liveMe.seat).slice(1)
+          .filter((player) => player.alive && STANDARD_HEROES.find((hero) => hero.id === player.hero)?.faction === "Shu");
+        if (!target || !delegates.length) return json({ error: "No living Shu helper is eligible." }, 409);
+        if (!liveMe.token_hash) return json({ error: "The authenticated actor credential is unavailable.", stale: true }, 409);
+        const liveRevision = await actionRevisionFor(liveRoom, livePlayers, liveMe.id);
+        if (liveRevision !== expectedRevision) return json({ error: "The turn changed before that hero skill resolved.", stale: true }, 409);
+        const root = createCausalRoot({ stage: "FORCED_ACTION", origin: { originSourceId: liveMe.id,
+          originEffect: "influencing_attack", originalTargetIds: [target.id] }, current: { currentSourceId: liveMe.id,
+          currentEffect: "influencing_attack", currentTargetIds: [target.id], resolvingPlayerId: null } });
+        const fact = publicFactFor(root.context, "SKILL_USED", { actorId: liveMe.id, affectedPlayerIds: [target.id],
+          label: "Influencing", effect: { kind: "influencing_invocation" } }, root.envelope);
+        const presentation = addLogWithId(parse<string[]>(liveRoom.log_json, []), `${liveMe.name} (Liu Bei) used Influencing.`, undefined,
+          { ...hostileTargetMeta(liveRoom, [target.id]), actorId: liveMe.id, ...(fact ? { publicFact: fact } : {}), importance: "essential" });
+        const original: ResponsePending = { kind: "response", actorId: liveMe.id,
+          requirement: { kind: "attack", sourceId: liveMe.id, actorId: liveMe.id }, reason: "Influencing Attack", causal: root.context,
+          continuation: { kind: "influencing_attack", sourceId: liveMe.id, targetId: target.id, resumePhase: "play",
+            sequenceStartCardId: `influencing-${liveMe.id}-${target.id}`, origin: "triggered", causal: root.context } };
+        const openedAt = Date.now();
+        const window = createSharedResponseWindow(livePlayers, liveMe.id, target.id,
+          { mode: "INFLUENCING_ATTACK", response: original }, openedAt);
+        if (!window) return json({ error: "No living Shu helper is eligible." }, 409);
+        const influencingNamespace = (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
+        const result = await executeCanonicalInfluencingAttackTransition(db as unknown as D1Database,
+            influencingNamespace, liveRoom.id, liveRoom.code, {
+            kind: "w05_influencing_attack", actorId: liveMe.id, tokenHash: liveMe.token_hash,
+            actionRevision: liveRevision, expectedTurnSeat: liveMe.seat, expectedTurnEpoch: liveRoom.turn_epoch,
+            expectedPhase: liveRoom.phase, expectedPendingJson: null, observedAtMs: openedAt,
+            targetId: target.id, phase: "response", pendingJson: JSON.stringify(window),
+            logJson: JSON.stringify(presentation.log), skillStateJson: liveRoom.skill_state_json,
+            causalEnvelopeJson: JSON.stringify(root.envelope),
+          });
+        if (result.kind !== "committed") return json({ error: "The protected shared response could not be opened safely.", stale: result.status === 409 }, result.status);
+        return json({ room: await roomState(code, token) });
       }
       const claim = await db.prepare(`UPDATE rooms SET phase = 'resolving' WHERE id = ? AND status = 'playing' AND turn_seat = ? AND phase = ? AND turn_epoch = ? AND pending_json IS NULL
         AND EXISTS (SELECT 1 FROM players WHERE room_id = ? AND id = ? AND seat = ? AND alive = 1)`)

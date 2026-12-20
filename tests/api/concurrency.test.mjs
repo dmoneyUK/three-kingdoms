@@ -5,6 +5,8 @@ import { readFileSync } from "node:fs";
 import { derivePublicInteractionNarration } from "../../game/public-activity.ts";
 import { canonicalIntentDigest, compileCanonicalPlan } from "../../app/api/rooms/canonical/registry.ts";
 import { canonicalOperationStatements } from "../../app/api/rooms/canonical/sql.ts";
+import { createCausalRoot } from "../../game/causal-context.ts";
+import { createSharedResponseWindow } from "../../game/shared-response-strategies.ts";
 import { parseCanonicalOperationInput } from "../../worker/canonical-permits.ts";
 import { hasCanonicalW05Snapshot } from "../../worker/bot-progress-do.ts";
 import { assertPublicOutcomeHasH4Owner } from "./public-outcome-h4-assertions.mjs";
@@ -92,6 +94,32 @@ function port01cSnapshot({ room = {}, control = {}, players, submissions = [], r
     retiredNegationSubmissions, work, scheduler, scratchCount: 0 };
 }
 
+test("FND-PORT-03A W08 and W09 intent digests use server continuation identity", async () => {
+  const snapshot = port01cSnapshot({ room: { status: "playing", phase: "response" } });
+  const windowId = "40000000-0000-4000-8000-000000000001";
+  const claimId = "40000000-0000-4000-8000-000000000002";
+  const permit = (operationKind) => ({ roomUuid: snapshot.room.id, sequence: 2,
+    mutationId: `2:${"c".repeat(32)}`, intentDigest: "0".repeat(64), operationKind });
+  const w08 = { kind: "w08_window_claim", windowId, claimId, now: 1_000, leaseUntil: 31_000,
+    claimedPendingJson: JSON.stringify({ kind: "shared_response_window", windowId,
+      settlement: { state: "claimed", claimId, leaseUntil: 31_000 } }) };
+  const w09 = { kind: "w09_window_settle", windowId, claimId, now: 1_000,
+    transitionKind: "shared_no_winner", phase: "play", pendingJson: null, deckJson: null,
+    discardJson: null, logJson: "[]", skillStateJson: "{}", causalEnvelopeJson: null, playerChanges: [] };
+
+  const w08Digest = await canonicalIntentDigest(snapshot, permit("f1.w08.window_claim"), w08);
+  const w08OtherClaimDigest = await canonicalIntentDigest(snapshot, permit("f1.w08.window_claim"),
+    { ...w08, claimId: "40000000-0000-4000-8000-000000000003" });
+  const w09Digest = await canonicalIntentDigest(snapshot, permit("f1.w09.window_settle"), w09);
+  const w09OtherClaimDigest = await canonicalIntentDigest(snapshot, permit("f1.w09.window_settle"),
+    { ...w09, claimId: "40000000-0000-4000-8000-000000000003" });
+
+  assert.equal(/^[0-9a-f]{64}$/.test(w08Digest), true, "W08 produces a canonical SHA-256 intent digest");
+  assert.equal(/^[0-9a-f]{64}$/.test(w09Digest), true, "W09 produces a canonical SHA-256 intent digest");
+  assert.equal(w08Digest !== w08OtherClaimDigest, true, "W08 digest binds the exact continuation claim");
+  assert.equal(w09Digest !== w09OtherClaimDigest, true, "W09 digest binds the exact continuation claim");
+});
+
 function port01cAddSnapshot(overrides = {}) {
   return port01cSnapshot({ ...overrides, players: overrides.players ?? [port01cPlayer(PORT01C_HOST_ID, PORT01C_ROOM_ID,
     { name: "Host", tokenHash: PORT01C_HOST_HASH, seat: 0, controllerType: "human" })] });
@@ -149,6 +177,69 @@ async function port02bDrawPlan(options = {}) {
   const { snapshot, permit, input } = await port02bDrawFixture(options);
   return compileCanonicalPlan(snapshot, permit, input);
 }
+
+async function port03aInfluencingPlan({ actorHero = "liu-bei", actorRole = "Lord" } = {}) {
+  const roomId = PORT01C_ROOM_ID;
+  const players = [
+    { ...port01cPlayer(PORT01C_HOST_ID, roomId, { name: "Liu Bei", tokenHash: PORT01C_HOST_HASH,
+      seat: 0, controllerType: "human" }), role: actorRole, hero: actorHero, hp: 4, max_hp: 4,
+      hand_json: "[]", judgement_json: "[]", equipment_json: "{}" },
+    { ...port01cPlayer("30000000-0000-4000-8000-000000000011", roomId, { name: "Guan Yu",
+      tokenHash: "b".repeat(64), seat: 1, controllerType: "human" }), role: "Loyalist", hero: "guan-yu",
+      hp: 4, max_hp: 4, hand_json: "[]", judgement_json: "[]", equipment_json: "{}" },
+    { ...port01cPlayer("30000000-0000-4000-8000-000000000012", roomId, { name: "Zhang Fei",
+      tokenHash: "c".repeat(64), seat: 2, controllerType: "human" }), role: "Rebel", hero: "zhang-fei",
+      hp: 4, max_hp: 4, hand_json: "[]", judgement_json: "[]", equipment_json: "{}" },
+    { ...port01cPlayer("30000000-0000-4000-8000-000000000013", roomId, { name: "Target",
+      tokenHash: "d".repeat(64), seat: 3, controllerType: "human" }), role: "Renegade", hero: "cao-cao",
+      hp: 4, max_hp: 4, hand_json: "[]", judgement_json: "[]", equipment_json: "{}" },
+  ];
+  const targetId = players[3].id;
+  const root = createCausalRoot({ stage: "FORCED_ACTION", origin: { originSourceId: players[0].id,
+    originEffect: "influencing_attack", originalTargetIds: [targetId] }, current: { currentSourceId: players[0].id,
+    currentEffect: "influencing_attack", currentTargetIds: [targetId], resolvingPlayerId: null } });
+  const original = { kind: "response", actorId: players[0].id,
+    requirement: { kind: "attack", sourceId: players[0].id, actorId: players[0].id }, reason: "Influencing Attack",
+    causal: root.context, continuation: { kind: "influencing_attack", sourceId: players[0].id, targetId,
+      resumePhase: "play", sequenceStartCardId: `influencing-${players[0].id}-${targetId}`,
+      origin: "triggered", causal: root.context } };
+  const observedAtMs = 100;
+  const pending = createSharedResponseWindow(players, players[0].id, targetId,
+    { mode: "INFLUENCING_ATTACK", response: original }, observedAtMs);
+  assert.ok(pending, "the exact legal roster has a living Shu responder");
+  const event = { id: "30000000-0000-4000-8000-000000000014", message: "Liu Bei (Liu Bei) used Influencing.",
+    actorId: players[0].id, importance: "essential", publicFact: { semantics: "PROVEN", visibility: "PUBLIC",
+      interactionId: root.context.interactionId, frameId: root.context.frameId, category: "SKILL_USED",
+      actorId: players[0].id, affectedPlayerIds: [targetId], label: "Influencing",
+      effect: { kind: "influencing_invocation" } } };
+  const snapshot = port01cSnapshot({ room: { id: roomId, host_player_id: players[0].id, status: "playing",
+    turn_seat: 0, turn_epoch: 1, phase: "play", pending_json: null, log_json: "[]", skill_state_json: "{}",
+    causal_envelope_json: null }, players });
+  const input = { kind: "w05_influencing_attack", actorId: players[0].id, tokenHash: PORT01C_HOST_HASH,
+    actionRevision: "fnd-port-03a-influencing", expectedTurnSeat: 0, expectedTurnEpoch: 1,
+    expectedPhase: "play", expectedPendingJson: null, observedAtMs, targetId, phase: "response",
+    pendingJson: JSON.stringify(pending), logJson: JSON.stringify([`@event:${JSON.stringify(event)}`]),
+    skillStateJson: "{}", causalEnvelopeJson: JSON.stringify(root.envelope) };
+  const permit = { roomUuid: roomId, sequence: 2, mutationId: `2:${"f".repeat(32)}`,
+    intentDigest: "0".repeat(64), operationKind: "f1.w05.play" };
+  permit.intentDigest = await canonicalIntentDigest(snapshot, permit, input);
+  return { snapshot, permit, input };
+}
+
+test("FND-PORT-03A W05 rejects Influencing unless the authenticated actor is Liu Bei and Lord", async () => {
+  const valid = await port03aInfluencingPlan();
+  assert.equal((await compileCanonicalPlan(valid.snapshot, valid.permit, valid.input)).kind, "plan",
+    "the exact Liu Bei Lord action remains accepted");
+  for (const changed of [{ actorHero: "cao-cao", actorRole: "Lord" },
+    { actorHero: "liu-bei", actorRole: "Loyalist" }]) {
+    const forged = await port03aInfluencingPlan(changed);
+    const result = await compileCanonicalPlan(forged.snapshot, forged.permit, forged.input);
+    assert.equal(result.kind === "blocked", true,
+      `an Influencing action with an unauthorized ${changed.actorHero === "liu-bei" ? "role" : "Hero"} is rejected`);
+    if (result.kind === "blocked") assert.equal(result.reason, "stale_snapshot",
+      "the actor identity mismatch is classified as a stale protected snapshot");
+  }
+});
 
 async function port02d1StratagemRootPlan({ effectKind = "steal", targetSeat = 2, targetHasCards = true,
   retiredNegationRows = [], suppliedRetiredNegationRows = retiredNegationRows,
@@ -1156,7 +1247,10 @@ async function openProtectedCanonicalResponseWindow(kind, { playerCount = 4 } = 
       ORDER BY CASE WHEN seat > ${Number(lord.seat)} THEN seat ELSE seat + 6 END LIMIT 1`);
     assert.ok(targetId, "the current Lord has a legal adjacent Attack target");
     const opened = await protectedRoomActAs("trigger", room, lord.id, { providerId: "liu_bei_jijiang", targetId });
-    assert.equal(opened.status, 200, "the protected Liu Bei uses the real Influencing trigger through the public route");
+    const serverErrorCode = typeof opened.data?.error === "string" && /^[a-z0-9_:-]{1,80}$/i.test(opened.data.error)
+      ? opened.data.error : "unavailable";
+    assert.equal(opened.status, 200,
+      `the protected Liu Bei uses the real Influencing trigger through the public route (server error code: ${serverErrorCode})`);
     const pending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(room.roomUuid)}`));
     assert.equal(pending.kind, "shared_response_window", "the actual engine creates the shared response window");
     assert.equal(pending.continuation.mode, "INFLUENCING_ATTACK");
@@ -1505,6 +1599,500 @@ registerProtectedRuntimeTest("FND-PORT-01A PROTECTED (03A W07): submits a legal 
     "duplicate and conflicting requests do not settle the protected window");
   assert.equal(controlAfterDuplicates.s, revisionsAfterFirst.s, "duplicate and conflicting choices do not create another effect");
   assert.equal(controlAfterDuplicates.p, revisionsAfterFirst.p, "duplicate and conflicting choices do not create another projection");
+});
+
+registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: FND-PORT-03A A04 CONT all-pass Influencing reaches its no-winner successor", {
+  timeout: 30_000,
+}, async () => {
+  const fixture = await openProtectedCanonicalResponseWindow("shared");
+  const controlBefore = JSON.parse(query(`SELECT json_object('reserved',reserved_high,'sealed',sealed_through,'acked',acked_through,
+    's',scheduling_revision,'p',projection_revision) FROM canonical_room_control WHERE room_uuid=${quote(fixture.roomUuid)}`));
+  const roomZonesBefore = query(`SELECT json_object('deck',deck_json,'discard',discard_json) FROM rooms WHERE id=${quote(fixture.roomUuid)}`);
+  const playerZonesBefore = query(`SELECT json_group_array(json_object('id',id,'hand',hand_json,'equipment',equipment_json,'judgement',judgement_json))
+    FROM (SELECT id,hand_json,equipment_json,judgement_json FROM players WHERE room_id=${quote(fixture.roomUuid)} ORDER BY seat,id)`);
+  for (const actorId of fixture.participants) {
+    const pass = await protectedRoomActAs("decline_response", fixture, actorId, { windowId: fixture.windowId });
+    assert.equal(pass.status, 200, "an eligible protected Test seat records its legal pass");
+  }
+
+  let settled = false;
+  const stopAt = Date.now() + 2_000;
+  while (Date.now() < stopAt) {
+    settled = query(`SELECT phase='play' AND pending_json IS NULL FROM rooms WHERE id=${quote(fixture.roomUuid)}`) === "1";
+    if (settled) break;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.equal(settled, true, "the protected no-winner continuation is durably advanced without another client action");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM shared_response_window_submissions
+    WHERE room_id=${quote(fixture.roomUuid)} AND window_id=${quote(fixture.windowId)}`)), 0,
+    "the exact settled H submission rows are retired");
+  const permitState = JSON.parse(query(`SELECT json_object('reserved',reserved_high,'sealed',sealed_through,'acked',acked_through,
+    's',scheduling_revision,'p',projection_revision) FROM canonical_room_control WHERE room_uuid=${quote(fixture.roomUuid)}`));
+  assert.equal(permitState.reserved === permitState.sealed && permitState.sealed === permitState.acked, true,
+    "all protected H and no-winner continuation receipts are covered and ACKed");
+  const expectedCommits = fixture.participants.length + 2;
+  assert.equal(permitState.reserved === controlBefore.reserved + expectedCommits, true,
+    "each real response plus W08 and W09 commits exactly once");
+  assert.equal(permitState.s === controlBefore.s + expectedCommits, true,
+    "each real response plus W08 and W09 advances scheduling revision exactly once");
+  assert.equal(permitState.p === controlBefore.p + expectedCommits, true,
+    "each real response plus W08 and W09 advances projection revision exactly once");
+  assert.equal(query(`SELECT json_object('deck',deck_json,'discard',discard_json) FROM rooms WHERE id=${quote(fixture.roomUuid)}`)
+    === roomZonesBefore, true, "H no-winner settlement preserves deck and discard zones exactly");
+  assert.equal(query(`SELECT json_group_array(json_object('id',id,'hand',hand_json,'equipment',equipment_json,'judgement',judgement_json))
+    FROM (SELECT id,hand_json,equipment_json,judgement_json FROM players WHERE room_id=${quote(fixture.roomUuid)} ORDER BY seat,id)`)
+    === playerZonesBefore, true, "H no-winner settlement preserves every player's physical card zones");
+  const lastLogEntry = query(`SELECT json_extract(log_json,'$[#-1]') FROM rooms WHERE id=${quote(fixture.roomUuid)}`);
+  assert.equal(typeof lastLogEntry === "string" && lastLogEntry.startsWith("@event:"), true,
+    "W09 appends one sequenced public resolution event");
+  const lastEvent = typeof lastLogEntry === "string" && lastLogEntry.startsWith("@event:")
+    ? JSON.parse(lastLogEntry.slice("@event:".length)) : null;
+  assert.equal(lastEvent?.message === "No Attack was provided with Influencing.", true,
+    "the no-winner event records the exact public outcome");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(fixture.roomUuid)}`)), 0,
+    "the no-winner continuation leaves no canonical scratch");
+});
+
+registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: FND-PORT-03A A04 all-pass DrawTwo Negation applies its draw", {
+  timeout: 30_000,
+}, async () => {
+  const fixture = await openProtectedCanonicalResponseWindow("negation");
+  const pendingBefore = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(fixture.roomUuid)}`));
+  assert.equal(pendingBefore?.kind === "negation_window" && pendingBefore.continuation?.effect?.kind === "draw_two", true,
+    "the real protected DrawTwo opened its typed Negation obligation");
+  const sourceId = pendingBefore.continuation.sourceId;
+  const rootCardId = pendingBefore.continuation.effect.cardId;
+  const controlBefore = JSON.parse(query(`SELECT json_object('reserved',reserved_high,'sealed',sealed_through,'acked',acked_through,
+    's',scheduling_revision,'p',projection_revision) FROM canonical_room_control WHERE room_uuid=${quote(fixture.roomUuid)}`));
+  const roomBefore = JSON.parse(query(`SELECT json_object('deck',deck_json,'discard',discard_json) FROM rooms WHERE id=${quote(fixture.roomUuid)}`));
+  const playersBefore = JSON.parse(query(`SELECT json_group_array(json_object('id',id,'hand',hand_json,'equipment',equipment_json,
+    'judgement',judgement_json)) FROM (SELECT id,hand_json,equipment_json,judgement_json FROM players
+      WHERE room_id=${quote(fixture.roomUuid)} ORDER BY seat,id)`));
+  const deckBefore = JSON.parse(roomBefore.deck);
+  const discardBefore = JSON.parse(roomBefore.discard);
+  const sourceBefore = playersBefore.find((player) => player.id === sourceId);
+  assert.equal(deckBefore.length >= 2 && discardBefore.filter((card) => card.id === rootCardId).length === 1, true,
+    "the actual paid DrawTwo root is in discard and two physical deck cards are available");
+
+  for (const actorId of fixture.participants) {
+    const pass = await protectedRoomActAs("decline_response", fixture, actorId, { windowId: fixture.windowId });
+    assert.equal(pass.status, 200, "each authentic eligible Test seat records its legal Negation pass");
+  }
+
+  let settled = false;
+  const stopAt = Date.now() + 2_000;
+  while (Date.now() < stopAt) {
+    settled = query(`SELECT phase='play' AND pending_json IS NULL FROM rooms WHERE id=${quote(fixture.roomUuid)}`) === "1";
+    if (settled) break;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.equal(settled, true, "the no-winner DrawTwo continuation settles without another client action");
+  const roomAfter = JSON.parse(query(`SELECT json_object('deck',deck_json,'discard',discard_json) FROM rooms WHERE id=${quote(fixture.roomUuid)}`));
+  const playersAfter = JSON.parse(query(`SELECT json_group_array(json_object('id',id,'hand',hand_json,'equipment',equipment_json,
+    'judgement',judgement_json)) FROM (SELECT id,hand_json,equipment_json,judgement_json FROM players
+      WHERE room_id=${quote(fixture.roomUuid)} ORDER BY seat,id)`));
+  const sourceAfter = playersAfter.find((player) => player.id === sourceId);
+  const sourceHandBefore = JSON.parse(sourceBefore.hand);
+  const sourceHandAfter = JSON.parse(sourceAfter.hand);
+  const expectedDrawn = deckBefore.slice(0, 2);
+  assert.equal(sourceHandAfter.length === sourceHandBefore.length + 2, true,
+    "the original DrawTwo source receives exactly two physical cards");
+  assert.equal(expectedDrawn.every((card) => sourceHandAfter.filter((held) => held.id === card.id).length === 1), true,
+    "the exact top two cards move from deck to the source hand once");
+  assert.equal(JSON.stringify(JSON.parse(roomAfter.deck)) === JSON.stringify(deckBefore.slice(2)), true,
+    "the DrawTwo removes exactly the first two deck cards in order");
+  assert.equal(JSON.stringify(JSON.parse(roomAfter.discard)) === JSON.stringify(discardBefore), true,
+    "the paid DrawTwo root remains in discard and no unrelated discard card moves");
+  assert.equal(playersBefore.filter((player) => player.id !== sourceId).every((player) => {
+    const next = playersAfter.find((candidate) => candidate.id === player.id);
+    return Boolean(next && next.hand === player.hand && next.equipment === player.equipment && next.judgement === player.judgement);
+  }), true, "no other player's physical card zones change");
+  const physicalIds = (room, players) => [
+    ...JSON.parse(room.deck ?? "[]"), ...JSON.parse(room.discard ?? "[]"),
+    ...players.flatMap((player) => [...JSON.parse(player.hand ?? "[]"),
+      ...Object.values(JSON.parse(player.equipment ?? "{}") ?? {}).filter((slot) => slot !== null && slot !== undefined),
+      ...JSON.parse(player.judgement ?? "[]")]),
+  ].map((card) => card.id).sort();
+  assert.equal(JSON.stringify(physicalIds(roomBefore, playersBefore)) === JSON.stringify(physicalIds(roomAfter, playersAfter)), true,
+    "the DrawTwo settlement conserves every physical card identity");
+
+  assert.equal(Number(query(`SELECT COUNT(*) FROM negation_window_submissions
+    WHERE room_id=${quote(fixture.roomUuid)} AND window_id=${quote(fixture.windowId)}`)), 0,
+    "the exact settled N submission rows are retired");
+  const controlAfter = JSON.parse(query(`SELECT json_object('reserved',reserved_high,'sealed',sealed_through,'acked',acked_through,
+    's',scheduling_revision,'p',projection_revision) FROM canonical_room_control WHERE room_uuid=${quote(fixture.roomUuid)}`));
+  const expectedCommits = fixture.participants.length + 2;
+  assert.equal(controlAfter.reserved === controlAfter.sealed && controlAfter.sealed === controlAfter.acked, true,
+    "the N submissions and both continuation receipts are covered and ACKed");
+  assert.equal(controlAfter.reserved === controlBefore.reserved + expectedCommits, true,
+    "each N response plus W08 and W09 commits exactly once");
+  assert.equal(controlAfter.s === controlBefore.s + expectedCommits, true,
+    "each N response plus W08 and W09 advances scheduling revision exactly once");
+  assert.equal(controlAfter.p === controlBefore.p + expectedCommits, true,
+    "each N response plus W08 and W09 advances projection revision exactly once");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(fixture.roomUuid)}`)), 0,
+    "the N continuation leaves no canonical scratch");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(fixture.roomUuid)}`)), 0,
+    "all N submission, claim and settlement receipts are retired after ACK");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(fixture.roomUuid)}`)), 0,
+    "the Human/Test DrawTwo path creates no Bot Work");
+});
+
+registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: FND-PORT-03A A04 DrawTwo Negation winner opens the next window and all-pass cancels it", {
+  timeout: 30_000,
+}, async () => {
+  const fixture = await openProtectedCanonicalResponseWindow("negation");
+  const originalPending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(fixture.roomUuid)}`));
+  const winner = fixture.first;
+  const winningCardId = winner.choice.cardIds[0];
+  assert.equal(originalPending?.kind === "negation_window" && originalPending.continuation?.effect?.kind === "draw_two"
+    && originalPending.continuation.negated === false, true,
+  "the real protected DrawTwo begins with an unnegated typed Negation obligation");
+  assert.equal(typeof winningCardId === "string" && winner.choice.providerId === "negation_card", true,
+    "the current authenticated responder has a real physical Negation provider");
+  const controlBefore = JSON.parse(query(`SELECT json_object('reserved',reserved_high,'sealed',sealed_through,'acked',acked_through,
+    's',scheduling_revision,'p',projection_revision) FROM canonical_room_control WHERE room_uuid=${quote(fixture.roomUuid)}`));
+  const roomBefore = JSON.parse(query(`SELECT json_object('deck',deck_json,'discard',discard_json) FROM rooms WHERE id=${quote(fixture.roomUuid)}`));
+  const playersBefore = JSON.parse(query(`SELECT json_group_array(json_object('id',id,'hand',hand_json,'equipment',equipment_json,
+    'judgement',judgement_json)) FROM (SELECT id,hand_json,equipment_json,judgement_json FROM players
+      WHERE room_id=${quote(fixture.roomUuid)} ORDER BY seat,id)`));
+  const winnerBefore = playersBefore.find((player) => player.id === winner.actorId);
+  assert.equal(JSON.parse(winnerBefore.hand).filter((card) => card.id === winningCardId).length, 1,
+    "the selected winner owns the exact physical Negation before submission");
+
+  for (const actorId of fixture.participants) {
+    const response = actorId === winner.actorId
+      ? await protectedRoomActAs("respond", fixture, actorId, { windowId: fixture.windowId,
+        providerId: winner.choice.providerId, cardIds: winner.choice.cardIds, cardId: winningCardId })
+      : await protectedRoomActAs("decline_response", fixture, actorId, { windowId: fixture.windowId });
+    assert.equal(response.status, 200, "each authentic Test seat submits its legal Negation choice or pass");
+  }
+
+  let nextWindow = null;
+  const nextStopAt = Date.now() + 2_000;
+  while (Date.now() < nextStopAt) {
+    const raw = query(`SELECT pending_json FROM rooms WHERE id=${quote(fixture.roomUuid)} AND phase='response'`);
+    const candidate = raw ? JSON.parse(raw) : null;
+    if (candidate?.kind === "negation_window" && candidate.windowId !== fixture.windowId
+      && candidate.continuation?.negated === true && candidate.continuation.latestNegationPlayerId === winner.actorId
+      && candidate.continuation.latestNegationCardId === winningCardId) {
+      nextWindow = candidate;
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  if (!nextWindow) {
+    const lastRoomRaw = query(`SELECT json_object('status',status,'phase',phase,'pending',pending_json)
+      FROM rooms WHERE id=${quote(fixture.roomUuid)}`);
+    const lastRoom = lastRoomRaw ? JSON.parse(lastRoomRaw) : null;
+    const lastPending = lastRoom?.pending ? JSON.parse(lastRoom.pending) : null;
+    const lastControl = JSON.parse(query(`SELECT json_object('reserved',reserved_high,'sealed',sealed_through,'acked',acked_through,
+      's',scheduling_revision,'p',projection_revision) FROM canonical_room_control WHERE room_uuid=${quote(fixture.roomUuid)}`));
+    const lastPermitRaw = query(`SELECT json_object('operation',operation_kind,'state',state,'committedS',committed_s,'committedP',committed_p)
+      FROM canonical_write_permit WHERE room_uuid=${quote(fixture.roomUuid)} ORDER BY sequence DESC LIMIT 1`);
+    const lastPermit = lastPermitRaw ? JSON.parse(lastPermitRaw) : null;
+    console.error("[a04-n-winner-last-observed]", JSON.stringify({
+      roomStatus: lastRoom?.status ?? "missing", phase: lastRoom?.phase ?? "missing",
+      pendingKind: lastPending?.kind ?? "none", continuationNegated: lastPending?.continuation?.negated ?? null,
+      settlementState: lastPending?.settlement?.state ?? "none",
+      controlDelta: { reserved: lastControl.reserved - controlBefore.reserved,
+        sealed: lastControl.sealed - controlBefore.sealed, acked: lastControl.acked - controlBefore.acked,
+        s: lastControl.s - controlBefore.s, p: lastControl.p - controlBefore.p },
+      latestPermit: lastPermit ? { operation: lastPermit.operation, state: lastPermit.state,
+        committedS: lastPermit.committedS, committedP: lastPermit.committedP } : null,
+      oldWindowRows: Number(query(`SELECT COUNT(*) FROM negation_window_submissions
+        WHERE room_id=${quote(fixture.roomUuid)} AND window_id=${quote(fixture.windowId)}`)),
+      scratchCount: Number(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(fixture.roomUuid)}`)),
+      workCount: Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(fixture.roomUuid)}`)),
+    }));
+  }
+  assert.equal(Boolean(nextWindow), true,
+    "the winning W09 consumes one Negation and opens the exact counter-negated DrawTwo continuation");
+  const firstWindowControl = JSON.parse(query(`SELECT json_object('reserved',reserved_high,'sealed',sealed_through,'acked',acked_through)
+    FROM canonical_room_control WHERE room_uuid=${quote(fixture.roomUuid)}`));
+  const expectedFirstWindowWatermark = controlBefore.reserved + fixture.participants.length + 2;
+  assert.equal(firstWindowControl.reserved === expectedFirstWindowWatermark
+    && firstWindowControl.sealed === expectedFirstWindowWatermark
+    && firstWindowControl.acked === expectedFirstWindowWatermark, true,
+  "the first W09 is fully sealed and ACKed before the second window receives submissions");
+  const afterWinner = JSON.parse(query(`SELECT json_object('deck',deck_json,'discard',discard_json) FROM rooms
+    WHERE id=${quote(fixture.roomUuid)}`));
+  const winnerAfter = JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(winner.actorId)}`));
+  assert.equal(winnerAfter.some((card) => card.id === winningCardId), false,
+    "the winning Negation is consumed exactly once");
+  assert.equal(JSON.parse(afterWinner.discard).filter((card) => card.id === winningCardId).length, 1,
+    "the winning Negation moves to discard exactly once");
+  assert.equal(JSON.stringify(JSON.parse(afterWinner.deck)) === JSON.stringify(JSON.parse(roomBefore.deck)), true,
+    "the first Negation win does not resolve DrawTwo early");
+
+  for (const actorId of nextWindow.seatOrderPlayerIds) {
+    const response = await protectedRoomActAs("decline_response", fixture, actorId, { windowId: nextWindow.windowId });
+    assert.equal(response.status, 200, "each authentic Test seat passes the restored DrawTwo Negation window");
+  }
+
+  let settled = false;
+  const settleStopAt = Date.now() + 2_000;
+  while (Date.now() < settleStopAt) {
+    settled = query(`SELECT phase='play' AND pending_json IS NULL FROM rooms WHERE id=${quote(fixture.roomUuid)}`) === "1";
+    if (settled) break;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  if (!settled) {
+    const lastRoomRaw = query(`SELECT json_object('status',status,'phase',phase,'pending',pending_json)
+      FROM rooms WHERE id=${quote(fixture.roomUuid)}`);
+    const lastRoom = lastRoomRaw ? JSON.parse(lastRoomRaw) : null;
+    const lastPending = lastRoom?.pending ? JSON.parse(lastRoom.pending) : null;
+    const lastControl = JSON.parse(query(`SELECT json_object('reserved',reserved_high,'sealed',sealed_through,'acked',acked_through,
+      's',scheduling_revision,'p',projection_revision) FROM canonical_room_control WHERE room_uuid=${quote(fixture.roomUuid)}`));
+    const lastPermitRaw = query(`SELECT json_object('operation',operation_kind,'state',state,'committedS',committed_s,'committedP',committed_p)
+      FROM canonical_write_permit WHERE room_uuid=${quote(fixture.roomUuid)} ORDER BY sequence DESC LIMIT 1`);
+    const lastPermit = lastPermitRaw ? JSON.parse(lastPermitRaw) : null;
+    console.error("[a04-n-winner-counter-window-last-observed]", JSON.stringify({
+      roomStatus: lastRoom?.status ?? "missing", phase: lastRoom?.phase ?? "missing",
+      pendingKind: lastPending?.kind ?? "none", continuationNegated: lastPending?.continuation?.negated ?? null,
+      settlementState: lastPending?.settlement?.state ?? "none",
+      controlDelta: { reserved: lastControl.reserved - controlBefore.reserved,
+        sealed: lastControl.sealed - controlBefore.sealed, acked: lastControl.acked - controlBefore.acked,
+        s: lastControl.s - controlBefore.s, p: lastControl.p - controlBefore.p },
+      latestPermit: lastPermit ? { operation: lastPermit.operation, state: lastPermit.state,
+        committedS: lastPermit.committedS, committedP: lastPermit.committedP } : null,
+      counterWindowRows: Number(query(`SELECT COUNT(*) FROM negation_window_submissions
+        WHERE room_id=${quote(fixture.roomUuid)} AND window_id=${quote(nextWindow.windowId)}`)),
+      scratchCount: Number(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(fixture.roomUuid)}`)),
+      workCount: Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(fixture.roomUuid)}`)),
+    }));
+  }
+  assert.equal(settled, true, "the all-pass counter-window cancels DrawTwo without another client action");
+  const roomAfter = JSON.parse(query(`SELECT json_object('deck',deck_json,'discard',discard_json) FROM rooms WHERE id=${quote(fixture.roomUuid)}`));
+  const playersAfter = JSON.parse(query(`SELECT json_group_array(json_object('id',id,'hand',hand_json,'equipment',equipment_json,
+    'judgement',judgement_json)) FROM (SELECT id,hand_json,equipment_json,judgement_json FROM players
+      WHERE room_id=${quote(fixture.roomUuid)} ORDER BY seat,id)`));
+  assert.equal(JSON.stringify(JSON.parse(roomAfter.deck)) === JSON.stringify(JSON.parse(roomBefore.deck)), true,
+    "the negated DrawTwo leaves the physical deck unchanged");
+  assert.equal(JSON.stringify(JSON.parse(roomAfter.discard)) === JSON.stringify(JSON.parse(afterWinner.discard)), true,
+    "the counter-window leaves the root and winning Negation in discard");
+  const physicalIds = (room, players) => [
+    ...JSON.parse(room.deck ?? "[]"), ...JSON.parse(room.discard ?? "[]"),
+    ...players.flatMap((player) => [...JSON.parse(player.hand ?? "[]"),
+      ...Object.values(JSON.parse(player.equipment ?? "{}") ?? {}).filter((slot) => slot !== null && slot !== undefined),
+      ...JSON.parse(player.judgement ?? "[]")]),
+  ].map((card) => card.id).sort();
+  assert.equal(JSON.stringify(physicalIds(roomBefore, playersBefore)) === JSON.stringify(physicalIds(roomAfter, playersAfter)), true,
+    "both Negation windows conserve every physical card identity");
+  const winnerFinal = playersAfter.find((player) => player.id === winner.actorId);
+  assert.equal(JSON.parse(winnerFinal.hand).some((card) => card.id === winningCardId), false,
+    "the final winner hand still excludes only the consumed Negation");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM negation_window_submissions WHERE room_id=${quote(fixture.roomUuid)}
+    AND window_id IN (${quote(fixture.windowId)},${quote(nextWindow.windowId)})`)), 0,
+    "both exact N submission sets are retired after their settlements");
+  const controlAfter = JSON.parse(query(`SELECT json_object('reserved',reserved_high,'sealed',sealed_through,'acked',acked_through,
+    's',scheduling_revision,'p',projection_revision) FROM canonical_room_control WHERE room_uuid=${quote(fixture.roomUuid)}`));
+  const expectedCommits = fixture.participants.length + nextWindow.seatOrderPlayerIds.length + 4;
+  assert.equal(controlAfter.reserved === controlAfter.sealed && controlAfter.sealed === controlAfter.acked, true,
+    "both N windows and their W08/W09 receipts reach the same ACK watermark");
+  assert.equal(controlAfter.reserved === controlBefore.reserved + expectedCommits, true,
+    "each N submission, W08 claim and W09 settlement commits exactly once");
+  assert.equal(controlAfter.s === controlBefore.s + expectedCommits, true,
+    "each winning and counter-window commit advances scheduling revision exactly once");
+  assert.equal(controlAfter.p === controlBefore.p + expectedCommits, true,
+    "each winning and counter-window commit advances projection revision exactly once");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(fixture.roomUuid)}`)), 0,
+    "the two-window continuation leaves no canonical scratch");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(fixture.roomUuid)}`)), 0,
+    "both winner and counter-window receipts are retired after ACK");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(fixture.roomUuid)}`)), 0,
+    "the Human/Test Negation path creates no Bot Work");
+});
+
+registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: FND-PORT-03A A04 CONT Influencing winner enters its Attack response", {
+  timeout: 30_000,
+}, async () => {
+  const fixture = await openProtectedCanonicalResponseWindow("shared");
+  const originalPending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(fixture.roomUuid)}`));
+  const winner = fixture.first;
+  assert.equal(originalPending?.kind === "shared_response_window", true,
+    "the authentic Liu Bei action opened the shared response obligation");
+  assert.equal(typeof originalPending?.requesterId === "string" && typeof originalPending?.targetId === "string", true,
+    "the shared obligation names its original requester and target");
+  const controlBefore = JSON.parse(query(`SELECT json_object('reserved',reserved_high,'sealed',sealed_through,'acked',acked_through,
+    's',scheduling_revision,'p',projection_revision) FROM canonical_room_control WHERE room_uuid=${quote(fixture.roomUuid)}`));
+  const roomBefore = JSON.parse(query(`SELECT json_object('deck',deck_json,'discard',discard_json) FROM rooms WHERE id=${quote(fixture.roomUuid)}`));
+  const playersBefore = JSON.parse(query(`SELECT json_group_array(json_object('id',id,'hand',hand_json,
+    'equipment',equipment_json,'judgement',judgement_json)) FROM
+    (SELECT id,hand_json,equipment_json,judgement_json FROM players
+      WHERE room_id=${quote(fixture.roomUuid)} ORDER BY seat,id)`));
+  const winnerBefore = playersBefore.find((player) => player.id === winner.actorId);
+  const winningCardId = winner.choice.cardIds[0];
+  assert.equal(Boolean(winnerBefore && typeof winningCardId === "string"), true,
+    "the actual eligible Shu responder has a legal physical Attack intent");
+
+  for (const actorId of fixture.participants) {
+    const response = actorId === winner.actorId
+      ? await protectedRoomActAs("respond", fixture, actorId, { windowId: fixture.windowId,
+        providerId: winner.choice.providerId, cardIds: winner.choice.cardIds, cardId: winningCardId })
+      : await protectedRoomActAs("decline_response", fixture, actorId, { windowId: fixture.windowId });
+    assert.equal(response.status, 200, "each authentic eligible seat records its legal response through the protected route");
+  }
+
+  let finalRoom = null;
+  const stopAt = Date.now() + 2_000;
+  while (Date.now() < stopAt) {
+    const raw = query(`SELECT json_object('status',status,'phase',phase,'pending',pending_json)
+      FROM rooms WHERE id=${quote(fixture.roomUuid)}`);
+    const candidate = raw ? JSON.parse(raw) : null;
+    const pending = candidate?.pending ? JSON.parse(candidate.pending) : null;
+    if (candidate?.status === "playing" && candidate.phase === "response" && pending?.kind === "response"
+      && pending.actorId === originalPending.targetId && pending.continuation?.kind === "attack") {
+      finalRoom = { ...candidate, parsedPending: pending };
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  if (!finalRoom) {
+    const lastRoomRaw = query(`SELECT json_object('status',status,'phase',phase,'pending',pending_json)
+      FROM rooms WHERE id=${quote(fixture.roomUuid)}`);
+    const lastRoom = lastRoomRaw ? JSON.parse(lastRoomRaw) : null;
+    const lastPending = lastRoom?.pending ? JSON.parse(lastRoom.pending) : null;
+    const lastControl = JSON.parse(query(`SELECT json_object('reserved',reserved_high,'sealed',sealed_through,'acked',acked_through,
+      's',scheduling_revision,'p',projection_revision) FROM canonical_room_control WHERE room_uuid=${quote(fixture.roomUuid)}`));
+    const lastPermitRaw = query(`SELECT json_object('operation',operation_kind,'state',state,'committedS',committed_s,'committedP',committed_p)
+      FROM canonical_write_permit WHERE room_uuid=${quote(fixture.roomUuid)} ORDER BY sequence DESC LIMIT 1`);
+    const lastPermit = lastPermitRaw ? JSON.parse(lastPermitRaw) : null;
+    const lastContinuation = lastPending?.continuation && typeof lastPending.continuation === "object"
+      ? lastPending.continuation : null;
+    console.error("[a04-winner-last-observed]", JSON.stringify({
+      roomStatus: lastRoom?.status ?? "missing",
+      phase: lastRoom?.phase ?? "missing",
+      pendingKind: lastPending?.kind ?? "none",
+      settlementState: lastPending?.settlement?.state ?? "none",
+      pendingActorIsOriginalTarget: lastPending?.actorId === originalPending.targetId,
+      pendingIsAttack: lastPending?.kind === "response" && lastContinuation?.kind === "attack",
+      continuationTargetIsOriginalTarget: lastContinuation?.targetId === originalPending.targetId,
+      controlDelta: {
+        reserved: lastControl.reserved - controlBefore.reserved,
+        sealed: lastControl.sealed - controlBefore.sealed,
+        acked: lastControl.acked - controlBefore.acked,
+        s: lastControl.s - controlBefore.s,
+        p: lastControl.p - controlBefore.p,
+      },
+      latestPermit: lastPermit ? { operation: lastPermit.operation, state: lastPermit.state,
+        committedS: lastPermit.committedS, committedP: lastPermit.committedP } : null,
+      sharedRows: Number(query(`SELECT COUNT(*) FROM shared_response_window_submissions
+        WHERE room_id=${quote(fixture.roomUuid)} AND window_id=${quote(fixture.windowId)}`)),
+      scratchCount: Number(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(fixture.roomUuid)}`)),
+      workCount: Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(fixture.roomUuid)}`)),
+    }));
+  }
+  assert.equal(Boolean(finalRoom), true,
+    "the selected Influencing Attack wins the shared window and opens the original target's Attack response");
+  const targetView = await state(fixture.code, fixture.token, false, originalPending.targetId);
+  assert.equal(targetView.status, 200, "the original target has an authenticated current projection");
+  const executableDodge = targetView.data.currentAction?.kind === "response"
+    && targetView.data.currentAction.actorId === originalPending.targetId
+    && targetView.data.currentAction.requirement === "dodge"
+    && targetView.data.currentAction.legalActions.includes("respond")
+    && targetView.data.currentAction.options.some((option) => option.satisfies === "dodge"
+      && (option.selection === null || option.selection.eligibleCardIds.length > 0));
+  assert.equal(executableDodge, true,
+    "the original target receives an executable current Dodge response before the continuation is ACKed");
+  assert.equal(finalRoom?.parsedPending?.continuation?.sourceId === originalPending.requesterId, true,
+    "the Attack continuation retains the original Liu Bei source");
+  assert.equal(finalRoom?.parsedPending?.continuation?.targetId === originalPending.targetId, true,
+    "the Attack continuation retains the exact original target");
+  assert.equal(finalRoom?.parsedPending?.continuation?.origin === "triggered", true,
+    "the resulting Attack remains typed as the triggered Influencing effect");
+
+  const roomAfter = JSON.parse(query(`SELECT json_object('deck',deck_json,'discard',discard_json) FROM rooms
+    WHERE id=${quote(fixture.roomUuid)}`));
+  const playersAfter = JSON.parse(query(`SELECT json_group_array(json_object('id',id,'hand',hand_json,
+    'equipment',equipment_json,'judgement',judgement_json)) FROM
+    (SELECT id,hand_json,equipment_json,judgement_json FROM players
+      WHERE room_id=${quote(fixture.roomUuid)} ORDER BY seat,id)`));
+  const winningHandAfter = JSON.parse(playersAfter.find((player) => player.id === winner.actorId).hand);
+  assert.equal(winningHandAfter.some((card) => card.id === winningCardId), false,
+    "the exact selected Attack is consumed once from the winning responder's hand");
+  assert.equal(winningHandAfter.length + 1 === JSON.parse(winnerBefore.hand).length, true,
+    "the winning responder pays exactly one physical card");
+  assert.equal(playersBefore.filter((player) => player.id !== winner.actorId).every((player) => {
+    const next = playersAfter.find((candidate) => candidate.id === player.id);
+    return Boolean(next && next.hand === player.hand && next.equipment === player.equipment
+      && next.judgement === player.judgement);
+  }), true, "the winner path changes no unrelated player's physical zones");
+  const discardBefore = JSON.parse(roomBefore.discard ?? "[]");
+  const discardAfter = JSON.parse(roomAfter.discard ?? "[]");
+  assert.equal(discardBefore.some((card) => card.id === winningCardId), false,
+    "the selected physical Attack was not already in discard");
+  assert.equal(discardAfter.filter((card) => card.id === winningCardId).length === 1, true,
+    "the exact selected Attack enters discard exactly once");
+  const physicalIds = (room, players) => [
+    ...JSON.parse(room.deck ?? "[]"), ...JSON.parse(room.discard ?? "[]"),
+    ...players.flatMap((player) => [...JSON.parse(player.hand ?? "[]"),
+      ...Object.values(JSON.parse(player.equipment ?? "{}") ?? {}).filter((slot) => slot !== null && slot !== undefined),
+      ...JSON.parse(player.judgement ?? "[]")]),
+  ].map((card) => card.id).sort();
+  const physicalConserved = JSON.stringify(physicalIds(roomBefore, playersBefore)) === JSON.stringify(physicalIds(roomAfter, playersAfter));
+  assert.equal(physicalConserved, true,
+    "the protected winner settlement conserves every physical card identity");
+
+  const expectedCommits = fixture.participants.length + 2;
+  const expectedHigh = controlBefore.reserved + expectedCommits;
+  let controlAfter = null;
+  const ackStopAt = Date.now() + 2_000;
+  while (Date.now() < ackStopAt) {
+    controlAfter = JSON.parse(query(`SELECT json_object('reserved',reserved_high,'sealed',sealed_through,'acked',acked_through,
+      's',scheduling_revision,'p',projection_revision) FROM canonical_room_control WHERE room_uuid=${quote(fixture.roomUuid)}`));
+    if (controlAfter.reserved === expectedHigh && controlAfter.sealed === expectedHigh && controlAfter.acked === expectedHigh) break;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  if (!controlAfter || controlAfter.reserved !== expectedHigh || controlAfter.sealed !== expectedHigh || controlAfter.acked !== expectedHigh) {
+    const latestPermitRaw = query(`SELECT json_object('operation',operation_kind,'state',state,
+      'committedS',committed_s,'committedP',committed_p) FROM canonical_write_permit
+      WHERE room_uuid=${quote(fixture.roomUuid)} ORDER BY sequence DESC LIMIT 1`);
+    const latestPermit = latestPermitRaw ? JSON.parse(latestPermitRaw) : null;
+    console.error("[a04-winner-ack-last-observed]", JSON.stringify({
+      targetTransition: true,
+      executableDodge,
+      controlDelta: controlAfter ? {
+        reserved: controlAfter.reserved - controlBefore.reserved,
+        sealed: controlAfter.sealed - controlBefore.sealed,
+        acked: controlAfter.acked - controlBefore.acked,
+        s: controlAfter.s - controlBefore.s,
+        p: controlAfter.p - controlBefore.p,
+      } : null,
+      expectedCommits,
+      latestPermit: latestPermit ? { operation: latestPermit.operation, state: latestPermit.state,
+        committedS: latestPermit.committedS, committedP: latestPermit.committedP } : null,
+      sharedRows: Number(query(`SELECT COUNT(*) FROM shared_response_window_submissions
+        WHERE room_id=${quote(fixture.roomUuid)} AND window_id=${quote(fixture.windowId)}`)),
+      permitRows: Number(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(fixture.roomUuid)}`)),
+      scratchCount: Number(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(fixture.roomUuid)}`)),
+      workCount: Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(fixture.roomUuid)}`)),
+      physicalConserved,
+    }));
+  }
+  assert.equal(controlAfter?.reserved, expectedHigh,
+    "the winner W09 receipt reserves exactly once after each response and W08");
+  assert.equal(controlAfter?.sealed, expectedHigh,
+    "the exact terminal winner W09 receipt is sealed");
+  assert.equal(controlAfter?.acked, expectedHigh,
+    "the exact winner W09 receipt receives D1 ACK only after its Dodge wait is covered");
+  assert.equal(controlAfter?.reserved === controlAfter?.sealed && controlAfter?.sealed === controlAfter?.acked, true,
+    "the real winner window and its continuation reach equal receipt watermarks");
+  assert.equal(controlAfter?.reserved === controlBefore.reserved + expectedCommits, true,
+    "each response plus W08 and W09 commits exactly once");
+  assert.equal(controlAfter?.s === controlBefore.s + expectedCommits, true,
+    "each response plus W08 and W09 advances scheduling revision exactly once");
+  assert.equal(controlAfter?.p === controlBefore.p + expectedCommits, true,
+    "each response plus W08 and W09 advances projection revision exactly once");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM shared_response_window_submissions
+    WHERE room_id=${quote(fixture.roomUuid)} AND window_id=${quote(fixture.windowId)}`)), 0,
+    "the exact settled shared-window rows are retired");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(fixture.roomUuid)}`)), 0,
+    "the winner continuation leaves no canonical scratch");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(fixture.roomUuid)}`)), 0,
+    "the acknowledged W09 receipt and earlier window permits leave no retained rows");
+  assert.equal(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(fixture.roomUuid)}`)), 0,
+    "the original target's human/test Dodge wait has no abandoned Bot Work");
 });
 
 registerProtectedRuntimeTest("FND-PORT-01A PROTECTED (03A W07): submits a legal Negation response through the canonical route", { timeout: 30_000 }, async () => {

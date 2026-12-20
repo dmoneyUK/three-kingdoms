@@ -92,7 +92,8 @@ function permitRow(value: PermitDbRow | undefined): CanonicalPermitRow | null {
     || !new RegExp(`^${value.sequence}:[0-9a-f]{32}$`).test(value.mutation_id)
     || !/^[0-9a-f]{64}$/.test(value.intent_digest)
     || !["f1.w01.join", "f1.test.w19.ready", "f1.test.w02.enable_all_bot", "f1.test.w02.add_test_seats", "f1.w02.add_bot", "f1.w02.remove_bot",
-      "f1.test.w02.enable_test_room", "f1.test.w02.configure_test_hands", "f1.test.w07.shared_submission", "f1.test.w07.negation_submission", "f1.w03.start_heroes", "f1.w03.choose_hero", "f1.w03.initial_deal", "f1.w04.transition", "f1.w05.play"]
+      "f1.test.w02.enable_test_room", "f1.test.w02.configure_test_hands", "f1.test.w07.shared_submission", "f1.test.w07.negation_submission", "f1.w03.start_heroes", "f1.w03.choose_hero", "f1.w03.initial_deal", "f1.w04.transition", "f1.w05.play",
+      "f1.w08.window_claim", "f1.w09.window_settle"]
       .includes(value.operation_kind)) return null;
   const row: CanonicalPermitRow = {
     roomUuid: value.room_uuid,
