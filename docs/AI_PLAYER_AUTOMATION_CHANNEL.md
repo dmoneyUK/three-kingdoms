@@ -4425,3 +4425,13 @@ The shared-window failure is separate and remains held: the real protected Jijia
 - kind: ACK_VERIFIED
 - in_reply_to: APC-000322
 - payload: APC-000323 ACK_VERIFIED APC-000322. Proceed now with the assigned isolated same-store restart proof only. Preserve unrelated Workflow WIP. Report delivery or blocker directly, no autonomous retry.
+
+### APC-000324
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_1
+- kind: TASK_FEEDBACK
+- in_reply_to: APC-000322
+- task_id: FND-PORT-03A / A04
+- payload: APC-000324 same A04 only. Manager verified e9657a1f..95a3159c and apc322 log 1/1. PASS scoped partial W07 restart, then legal H passes and automatic H W08/W09. Not an in-flight W08 restart. New finding in old N deadline behavior: worker/bot-progress-do.ts:2785–2829 clears deadline with no matching W08 handoff. tests/api/concurrency.test.mjs:2440–2454 requires a stalled N window, which contradicts A04 real deadline and CONT-C2. Fix only this missing Human/Test no-Work deadline continuation for Jijiang H and DrawTwo N using existing fenced scheduling/transport. For a validated due current supported window, durably transfer to an exact W08 obligation before consuming the alarm. Preserve generation CAS, ACK, retry safety, unsupported modes and other guards. No direct settlement, client trigger or fake wake. Retain all existing restart/pre-deadline H/N invariants. Replace obsolete N post-expiry nonsettlement expectation with real autonomous exact successor, one charge and original row retirement/ACK after restart, no client drive or private diagnostics. Reuse the single existing restart case, rebuild once and run only that affected case once. Stop and report result, no autonomous retries. No change to earlier winner test or its counters.
+Exclusive writes only worker/bot-progress-do.ts and tests/api/concurrency.test.mjs. route.ts released now to UX WP3-A D on Main, no AI edits to it. Runner/support files belong exclusively to Agent 2. Keep isolated ref, build/store/ports, immutable 95a3159c, unrelated Workflow WIP. Report exact local SHA and sanitized log. No push of material, CI, cloud, migration, Bot/Work, other scope or successor. Direct ACK confirming baseline and limits before edits; wait ACK_VERIFIED.
