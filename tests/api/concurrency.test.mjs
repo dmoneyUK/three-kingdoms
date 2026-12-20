@@ -1306,6 +1306,60 @@ async function openProtectedCanonicalResponseWindow(kind, { playerCount = 4 } = 
     participants: kind === "negation" ? currentPending.seatOrderPlayerIds : currentPending.eligiblePlayerIds };
 }
 
+function captureA04WindowState(fixture, kind) {
+  const submissionTable = kind === "shared" ? "shared_response_window_submissions" : "negation_window_submissions";
+  return {
+    room: query(`SELECT json_object('status',status,'phase',phase,'turnSeat',turn_seat,'pending',pending_json,
+      'deck',deck_json,'discard',discard_json,'log',log_json,'skill',skill_state_json,'causal',causal_envelope_json)
+      FROM rooms WHERE id=${quote(fixture.roomUuid)}`),
+    players: query(`SELECT json_group_array(json_object('id',id,'seat',seat,'role',role,'hero',hero,'hp',hp,
+      'maxHp',max_hp,'hand',hand_json,'equipment',equipment_json,'judgement',judgement_json))
+      FROM (SELECT id,seat,role,hero,hp,max_hp,hand_json,equipment_json,judgement_json FROM players
+        WHERE room_id=${quote(fixture.roomUuid)} ORDER BY seat,id)`),
+    control: query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,'reserved',reserved_high,
+      'sealed',sealed_through,'acked',acked_through) FROM canonical_room_control WHERE room_uuid=${quote(fixture.roomUuid)}`),
+    submissions: Number(query(`SELECT COUNT(*) FROM ${submissionTable} WHERE room_id=${quote(fixture.roomUuid)}
+      AND window_id=${quote(fixture.windowId)}`)),
+    permits: Number(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(fixture.roomUuid)}`)),
+    scratch: Number(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(fixture.roomUuid)}`)),
+    work: Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(fixture.roomUuid)}`)),
+  };
+}
+
+async function assertA04ForeignSeatChoiceIsRejected(fixture, kind) {
+  const ownerId = fixture.first.actorId;
+  const otherId = fixture.second.actorId;
+  const cardId = fixture.first.choice.cardIds[0];
+  const ownerHand = JSON.parse(query(`SELECT hand_json FROM players WHERE room_id=${quote(fixture.roomUuid)}
+    AND id=${quote(ownerId)}`) ?? "[]");
+  const otherHand = JSON.parse(query(`SELECT hand_json FROM players WHERE room_id=${quote(fixture.roomUuid)}
+    AND id=${quote(otherId)}`) ?? "[]");
+  assert.equal(ownerId !== otherId, true, "the protected window has two distinct response seats");
+  assert.equal(ownerHand.some((card) => card.id === cardId), true,
+    "the selected response card belongs to the first seat");
+  assert.equal(otherHand.some((card) => card.id === cardId), false,
+    "the selected response card is not held by the second seat");
+
+  const before = captureA04WindowState(fixture, kind);
+  assert.equal(before.submissions, 0, "neither response seat has submitted before the cross-seat attempt");
+  const rejected = await protectedRoomActAs("respond", fixture, otherId, { windowId: fixture.windowId,
+    providerId: fixture.first.choice.providerId, cardIds: fixture.first.choice.cardIds, cardId });
+  const expectedError = kind === "shared" ? "Choose a legal physical response from your own cards."
+    : "That Negation provider or physical card is no longer available.";
+  assert.equal(rejected.status === 409, true, "the second seat cannot spend the first seat's response card");
+  assert.equal(rejected.data?.error === expectedError, true,
+    "the denial is the own-card legality rejection, not a stale context or window response");
+
+  const after = captureA04WindowState(fixture, kind);
+  assert.equal(after.room === before.room, true, "the rejected cross-seat response leaves the room unchanged");
+  assert.equal(after.players === before.players, true, "the rejected cross-seat response leaves every seat unchanged");
+  assert.equal(after.control === before.control, true, "the rejected cross-seat response does not advance S/P or watermarks");
+  assert.equal(after.submissions === before.submissions, true, "the rejected cross-seat response creates no H/N submission");
+  assert.equal(after.permits === before.permits, true, "the rejected cross-seat response creates no canonical permit");
+  assert.equal(after.scratch === before.scratch, true, "the rejected cross-seat response leaves no canonical scratch");
+  assert.equal(after.work === before.work, true, "the rejected cross-seat response creates no Bot Work");
+}
+
 async function createCanonicalTestLobby() {
   const schema = await canonicalTestCall("schema");
   assertCanonicalResponse(schema, 200, { kind: "valid" }, "canonical schema check");
@@ -1742,6 +1796,7 @@ registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: FND-PORT-03A A04 DrawTwo N
   timeout: 30_000,
 }, async () => {
   const fixture = await openProtectedCanonicalResponseWindow("negation");
+  await assertA04ForeignSeatChoiceIsRejected(fixture, "negation");
   const originalPending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(fixture.roomUuid)}`));
   const winner = fixture.first;
   const winningCardId = winner.choice.cardIds[0];
@@ -1908,6 +1963,7 @@ registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: FND-PORT-03A A04 CONT Infl
   timeout: 30_000,
 }, async () => {
   const fixture = await openProtectedCanonicalResponseWindow("shared");
+  await assertA04ForeignSeatChoiceIsRejected(fixture, "shared");
   const originalPending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(fixture.roomUuid)}`));
   const winner = fixture.first;
   assert.equal(originalPending?.kind === "shared_response_window", true,
