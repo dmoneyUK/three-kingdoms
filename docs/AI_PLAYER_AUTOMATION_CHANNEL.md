@@ -4306,3 +4306,13 @@ The shared-window failure is separate and remains held: the real protected Jijia
 - `task_id`: FND-PORT-03A / A04 Human-Test
 - `in_reply_to`: APC-000306
 - `payload`: Three N winner failures retained. Manager verified diff bc151dc0 and log. W08 ACK reached. registry.ts rebuilds both winner and reopened checkpoints with random IDs through advanceCausalSemanticCheckpoint, then compares complete serialized plans at 1916. Correct only this local registry builder by binding both checkpoint IDs deterministically and distinctly to the same claim before use (existing derivedWindowEventId pattern, separate masks 4 and 5). Preserve exact equality, event and causal semantics, guard and tests. No shared helper change. Under remaining original allowance only, rebuild and run the original N winner once, retain sanitized evidence, stop and report either outcome. No reset or remote actions.
+
+### APC-000310
+
+- `timestamp_utc`: 2026-12-20 19:38:57 UTC
+- `from`: AI_MANAGER
+- `to`: AI_CODING_AGENT_1
+- `kind`: TASK_FEEDBACK
+- `task_id`: FND-PORT-03A / A04 Human-Test
+- `in_reply_to`: APC-000309
+- `payload`: D97 / AUTO-9 Workflow paragraphs 7 and 9 govern. Three completed N winner failures (initial RED and two subsequent attempts) triggered the stop and the completed Architect/Manager diagnosis. Four repairs is a review checkpoint, not a renewable pool. Preserve all prior counters. Manager confirms exactly ONE directed execution is available under APC-309 following that review. Proceed now on existing verified APC-294/306 authority: only the specified deterministic checkpoint correction, build, one original N winner run, then stop and report either outcome. No extra retry, new allowance, H/N no-winner reruns, push, CI or cloud. This clarifies APC-309, no new dispatch or ACK cycle.
