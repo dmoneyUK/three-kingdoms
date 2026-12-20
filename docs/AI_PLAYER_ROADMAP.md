@@ -1,8 +1,16 @@
 # WTK AI Player — Roadmap
 
-Revision R73 · Manager-owned · 2026-12-19
+Revision R75 · Manager-owned · 2026-12-20
 
-## Authority and current refs
+## R75 · Current dispatch order (supersedes older scheduling notes)
+
+1. Finish the existing A04 Human/Test interaction first. H winner, H all-pass and N no-winner have reported passes. Reuse applicable evidence. N winner stopped after three failures. Architect identified nondeterministic checkpoint IDs. APC-309/310 limits verification to the original next-window and cancellation case. No full acceptance yet.
+2. Prioritize UX WP2-B isolated reader support at the first disjoint runner window under #7876976488. Keep UX assertions separate. Do not extend APC-290. Coordinate route ownership before READ-01B or WP3-A edits.
+3. Preserve 02D2A for the next free writer window under Master §2.2. Keep overlapping writer, route and runner work sequential. No partial promotion.
+
+Use the Manager Guide and Agent Workflow three-failure rule. Require Architect investigation at three failed executions of the same test. Dispatch basic functional outcomes first and defer optional coverage. This ordering grants no new work or allowance.
+
+## Historical R73 baseline
 
 This Roadmap records current execution order and evidence; it creates no task, allowance, acceptance or CI gate. Main Master R1 §§2/2.1 and GPP stage decisions control phase authority; AI Design and each task contract control technical scope. GPP instructions #7717064652 / #7717126604 and current coordination #7778872393 / #7779144906 are the active release guidance.
 
@@ -84,7 +92,7 @@ This revision supersedes R71/R72 live refs, assignments and D02D1 promotion word
 - **READ-01B:** AI R/F1.12 and UX D22.94 are mutually aligned per Issue #9 #7779590257. UX WP2-B-D candidate source `0fde00a37dfe3254b6fdd730a6e552711ed680a2`, locally accepted at `6249c49da8ebb720dedf472cb4b07045009d027f`, is not yet on a controlled shared ref. D02D1's route reservation is clear after PR #73, but AI route work still waits for the exact reader source ref and ownership confirmation. Manager requested that handoff from UX3 Manager; once available, sync Main in an isolated AI task worktree and release only the AI route slice under the existing contract and ACK workflow.
 - **Shared A04 dependency:** the full 03A/A04 path still needs the existing-leaf protected Shared/Jijiang producer (`02D2B influencing_attack`) and its lawful W07 coverage/ACK proof. AI Architect's source finding is Issue #9 #7779660842; the bounded authority request remains in #7782566287. No fabricated fixture, raw D1 seed, guard bypass or inferred material scope.
 
-## Revision R74 · repeated-failure root-cause checkpoint · 2026-12-20
+## Historical revision R74 (superseded by R75) · repeated-failure root-cause checkpoint · 2026-12-20
 
 - Per Owner direction, three unsuccessful focused implementation/validation attempts against the same acceptance criterion trigger independent Manager root-cause review before another speculative repair. If evidence identifies a precise in-scope correction, continue within the existing AUTO-9 allowance; if the cause or contract remains complex/ambiguous, the Manager routes exact source, test and runtime evidence through Issue #9 to the AI Architect. This is a diagnostic checkpoint only: the existing maximum of four repairs is unchanged, and no new task, routine approval or allowance is added.
 - Current APC-292 A04/03A composition has one reported focused RED at the no-winner W08/W09 continuation boundary. Manager reviewed the source and gave same-task implementation direction under APC-295; the three-failure checkpoint has not been reached. No source promotion or full-leaf acceptance is implied.
