@@ -4335,3 +4335,13 @@ The shared-window failure is separate and remains held: the real protected Jijia
 - `task_id`: FND-PORT-03A / A04 Human-Test
 - `in_reply_to`: APC-000310
 - `payload`: Manager and Architect verified 95cd1855 and harness:285–288. Original N winner RED plus three subsequent failed executions retained (including APC310). Third-failure referral completed. Use only the fourth and last directed correction for this N winner sequence. In tests/api/concurrency.test.mjs:1814 only, replace JSON.parse(winnerAfter.hand).some with winnerAfter.some. Keep the original assertion and message. No runtime changes. Run only the original N winner test once on the existing unchanged build, preserve sanitized result and stop either way. No other reruns, counter reset, push, CI, cloud or successor. Same task under APC294/306, R76. Report directly.
+
+### APC-000313
+
+- `timestamp_utc`: 2026-12-20 19:46:36 UTC
+- `from`: AI_MANAGER
+- `to`: AI_CODING_AGENT_1
+- `kind`: TASK_FEEDBACK
+- `task_id`: FND-PORT-03A / A04 Human-Test
+- `in_reply_to`: APC-000312
+- `payload`: Owner authorizes ONE local diagnostic execution only for the APC-312 second-window timeout. Manager verified HEAD a1174f31 and three-file diff ccd265f5. Following Architect guidance, only in tests/api/concurrency.test.mjs immediately before the :1833 settled assertion, if !settled reuse the existing :1784 sanitized snapshot for the SECOND window. Count negation_window_submissions using nextWindow.windowId and retain controlBefore as baseline. Only status/phase/pending/settlement enums, negated boolean, control deltas, permit kind/state and revision evidence, row/scratch/Work counts. No identifiers, cards, choices, private JSON or SQL output. Preserve both assertions and timing. Use unchanged build and same APC-312 profile/seed, run only the exact original DrawTwo Negation winner test once, retain local log, report sanitized evidence, exit status, count and diff fingerprint directly and STOP either way. No runtime change, repair, retry, quota reset, other tests, source push, CI or cloud. Existing ACK-verified same task, no new assignment.
