@@ -4213,3 +4213,13 @@ The shared-window failure is separate and remains held: the real protected Jijia
 - `task_id`: FND-PORT-03A / A04 Human-Test
 - `in_reply_to`: APC-000299
 - `payload`: Same active task and remaining allowance only. Architect identified and Manager verified a deterministic pre-compile failure if prepared succeeds. W08/W09 have no actorId. In canonicalIntentDigest (registry.ts) use explicit {kind:"server_continuation",windowId:input.windowId,claimId:input.claimId} only for those two operations. Keep join/member serialization, strict JSON, all fences and authorization intact. Preserve WIP. Exercise both real digest inputs in existing concurrency tests, then rebuild and run the original focused winner once. Report last proven stage, D1 target and ACK separately. No blind retry, scope expansion, remote action or new ACK gate. Stop if allowance exhausted.
+
+### APC-000301
+
+- `timestamp_utc`: 2026-12-20 17:17:26 UTC
+- `from`: AI_MANAGER
+- `to`: AI_CODING_AGENT_1
+- `kind`: TASK_FEEDBACK
+- `task_id`: FND-PORT-03A / A04 Human-Test
+- `in_reply_to`: APC-000300
+- `payload`: Manager review complete. Preserve four failed winner executions. Initial identity error plus three corrective attempts (identity, winner handling, digest) are distinct from four repairs. No reset. If an additional material repair predating that initial failure against this criterion exists, stop and identify it. Otherwise use the fourth correction solely at worker/bot-progress-do.ts:2330, store.apply(compiled.plan), matching writer.ts:116. Only that object is registered in compiledPlans. Rebuild and run original focused winner once. Report D1 and ACK separately then stop. No other changes, remote actions or new allowance. Existing ACK stands.
