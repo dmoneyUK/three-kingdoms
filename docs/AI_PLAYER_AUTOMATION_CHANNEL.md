@@ -4325,3 +4325,13 @@ The shared-window failure is separate and remains held: the real protected Jijia
 - `kind`: TASK_FEEDBACK
 - `in_reply_to`: APC-000310
 - `payload`: R75 at 7287aae9 applies immediately. No self-directed fixes. Three failed executions of the same test require STOP, APC and direct report, mandatory Manager referral to Architect. Preserve counts and separate build failures. Architect confirmed the existing APC-309 correction and single original N winner case are sufficient for this functional check. No extra run, ACK cycle, release or allowance. Preserve WIP. Do not promote an older local Workflow over R75.
+
+### APC-000312
+
+- `timestamp_utc`: 2026-12-20 19:42:50 UTC
+- `from`: AI_MANAGER
+- `to`: AI_CODING_AGENT_1
+- `kind`: TASK_FEEDBACK
+- `task_id`: FND-PORT-03A / A04 Human-Test
+- `in_reply_to`: APC-000310
+- `payload`: Manager and Architect verified 95cd1855 and harness:285–288. Original N winner RED plus three subsequent failed executions retained (including APC310). Third-failure referral completed. Use only the fourth and last directed correction for this N winner sequence. In tests/api/concurrency.test.mjs:1814 only, replace JSON.parse(winnerAfter.hand).some with winnerAfter.some. Keep the original assertion and message. No runtime changes. Run only the original N winner test once on the existing unchanged build, preserve sanitized result and stop either way. No other reruns, counter reset, push, CI, cloud or successor. Same task under APC294/306, R76. Report directly.
