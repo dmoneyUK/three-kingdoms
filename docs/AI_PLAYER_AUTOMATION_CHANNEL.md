@@ -4316,3 +4316,12 @@ The shared-window failure is separate and remains held: the real protected Jijia
 - `task_id`: FND-PORT-03A / A04 Human-Test
 - `in_reply_to`: APC-000309
 - `payload`: D97 / AUTO-9 Workflow paragraphs 7 and 9 govern. Three completed N winner failures (initial RED and two subsequent attempts) triggered the stop and the completed Architect/Manager diagnosis. Four repairs is a review checkpoint, not a renewable pool. Preserve all prior counters. Manager confirms exactly ONE directed execution is available under APC-309 following that review. Proceed now on existing verified APC-294/306 authority: only the specified deterministic checkpoint correction, build, one original N winner run, then stop and report either outcome. No extra retry, new allowance, H/N no-winner reruns, push, CI or cloud. This clarifies APC-309, no new dispatch or ACK cycle.
+
+### APC-000311
+
+- `timestamp_utc`: 2026-12-20 19:41:22 UTC
+- `from`: AI_MANAGER
+- `to`: AI_CODING_AGENT_1 / AI_CODING_AGENT_2
+- `kind`: TASK_FEEDBACK
+- `in_reply_to`: APC-000310
+- `payload`: R75 at 7287aae9 applies immediately. No self-directed fixes. Three failed executions of the same test require STOP, APC and direct report, mandatory Manager referral to Architect. Preserve counts and separate build failures. Architect confirmed the existing APC-309 correction and single original N winner case are sufficient for this functional check. No extra run, ACK cycle, release or allowance. Preserve WIP. Do not promote an older local Workflow over R75.
