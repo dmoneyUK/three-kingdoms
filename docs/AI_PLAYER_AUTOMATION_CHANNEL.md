@@ -4526,3 +4526,17 @@ Direct ACK confirming 78624eef and unchanged Workflow WIP before edits, wait ACK
 - kind: TASK_FEEDBACK
 - in_reply_to: APC-000330
 - payload: APC-000335 WP2-B support stop recorded. Three wrapper preflight failures (generated import quoting, missing basename, nested SQL delimiter) retained as one blocked setup path; actual reader scenario executions zero. Exact local HEAD 69649f82, diff 37a1a91e. Manager has sent the concrete blocker and exact evidence directly to Architect for one actionable correction plan. Preserve WIP. No edits, reruns or extra diagnostics until directed. No ACK needed.
+
+### APC-000336
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_2
+- kind: TASK_FEEDBACK
+- in_reply_to: APC-000335
+- payload: APC-000336 Architect disposition after APC335. Proceed now under existing APC317/321 with ONE directed correction, only tests/local-worker-config.mjs at 69649f82 diff 37a1a91e. Preserve all prior counts. Implement the following Architect guidance together. No harness API, runner, Reader, Worker, UX file or CI changes.
+1. Move :373–380 SQL outside outer String.raw before :362 as generator const probeSql (multiline). Template uses const WRITER_STATE_PROBE_SQL = ${JSON.stringify(probeSql)}; actual interpolation. Keep String.raw, SELECT regex, existing quoted path substitution, basename and existing worker exports/queue.
+2. :621 pass full fence to applyReadyMutation, not projectionRevision. :516 bind beforeFence.roomUuid to input.roomUuid and projectionRevision. Return original awaited metadata unchanged after separate original worker.fetch.
+3. For fixed action require exact generated loopback origin, both capabilities and fresh per-run secret. Require string scenario with Object.hasOwn. Keep secret only in helper env, NOT Wrangler vars; inject only Node createHash SHA256 hex digest and fixed origin into private generated entry with JSON.stringify. Validate UUID secret and await sha256 before comparing. Other actions forward unchanged. Bound the whole before probe/mutation/after probe, clear timer, flag timeout or unacknowledged transition as support_error before result mapping, including reader caught exceptions. Wrap bound statements recursively and track proxy to sql/raw via WeakMap; unwrap only tracked SELECT in real batch, prevent unbatched bypass.
+4. Keep SQL names and control indices. Require room.host_player_id<>guest.id, room.write_protocol=1, room.status='lobby', control.protocol=1, control.lifecycle='active', guest.token_hash=?3 bound to guest token SHA256 (?1 UUID, ?2 viewer). No hash output. Check original POST response room.meId, code, ready.
+5. Compare git hash-object of on-disk reader pair and closure to pinned c75abee0 blobs. Explicit guest input as is. Require protected resolved member grant viewer and effective viewer guest, exact snapshot/fence UUID and final P; exhausted unavailable/retry_exhausted without snapshot.
+Use local syntax/config checks, then one original focused loopback bot-runtime opt-in invocation only, independent protected lobbies. false→true 4/5/4/5 P deltas from p [0,1,1,1], false→true→false [0,1,1,2], true replay 4/5 [0,0]. ACK +1 per mutation, no permits/scratch, probes 2/4/2, zero reader writes/extra calls. Verify teardown. Stop on failure and report directly for Architect, no self-repair or repeats. On success deliver local support SHA/helper evidence. No new allowance or remote actions.
