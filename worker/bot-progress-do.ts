@@ -949,12 +949,12 @@ export function hasCanonicalW05Snapshot(snapshot: CanonicalSnapshot): boolean {
 }
 
 /**
- * W07 records private choices without changing the still-open public response
- * window. Coverage is safe only while that exact window has at least one
- * unsubmitted, currently eligible actor; the next action is then a real
- * participant obligation rather than a synthetic idle/settlement claim.
+ * Validate the exact public response window and every stored private response.
+ * Empty submissions are accepted only by the timer-binding caller before the
+ * deadline; they never become a W08-ready window until the actual deadline.
  */
-function hasCanonicalW07ResponseWindowSnapshot(snapshot: CanonicalSnapshot, now = Date.now()): boolean {
+function hasCanonicalResponseWindowSnapshot(snapshot: CanonicalSnapshot, now = Date.now(),
+  allowEmptyBeforeDeadline = false): boolean {
   const { room, players, submissions, work, scheduler, protocol } = snapshot;
   const control = protocol.kind === "protected" ? protocol.control : null;
   if (!control || room.status !== "playing" || room.write_protocol !== 1 || room.turn_seat === null
@@ -1046,7 +1046,8 @@ function hasCanonicalW07ResponseWindowSnapshot(snapshot: CanonicalSnapshot, now 
   }
 
   const submitted = new Set<string>();
-  if (!Array.isArray(submissions) || submissions.length === 0 || submissions.length > participantIds.length) return false;
+  if (!Array.isArray(submissions) || submissions.length > participantIds.length
+    || submissions.length === 0 && !allowEmptyBeforeDeadline && (pending.deadline as number) > now) return false;
   for (const row of submissions) {
     if (row.table_kind !== tableKind || row.room_id !== room.id || row.window_id !== pending.windowId
       || !participantIds.includes(row.player_id) || submitted.has(row.player_id)
@@ -1104,8 +1105,36 @@ function canonicalW07WindowDeadline(snapshot: CanonicalSnapshot): { windowId: st
   } catch { return null; }
 }
 
+function canonicalSupportedWindowDeadline(snapshot: CanonicalSnapshot, now = Date.now()):
+  { windowId: string; deadlineAt: number } | null {
+  if (!hasCanonicalResponseWindowSnapshot(snapshot, now, true)) return null;
+  let pending: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(snapshot.room.pending_json ?? "");
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    pending = parsed as Record<string, unknown>;
+  } catch { return null; }
+  const continuation = pending.continuation as Record<string, unknown> | undefined;
+  const supported = pending.kind === "shared_response_window" && continuation?.mode === "INFLUENCING_ATTACK"
+    || pending.kind === "negation_window" && continuation?.kind === "negation"
+      && (continuation.effect as Record<string, unknown> | undefined)?.kind === "draw_two";
+  return supported ? canonicalW07WindowDeadline(snapshot) : null;
+}
+
+function canonicalPermitResponseWindowDeadline(descriptor: CanonicalPermitDescriptor):
+  { windowId: string; deadlineAt: number } | null {
+  if (descriptor.kind === "w07_response_window" && typeof descriptor.windowId === "string"
+    && typeof descriptor.deadlineAt === "number") {
+    return { windowId: descriptor.windowId, deadlineAt: descriptor.deadlineAt };
+  }
+  if ((descriptor.kind === "w05_play" || descriptor.kind === "w09_window_settle") && descriptor.windowDeadline) {
+    return descriptor.windowDeadline;
+  }
+  return null;
+}
+
 function canonicalReadyWindowWake(snapshot: CanonicalSnapshot, now: number, claimId: string): CanonicalContinuationWake | null {
-  if (snapshot.protocol.kind !== "protected" || !hasCanonicalW07ResponseWindowSnapshot(snapshot, now)
+  if (snapshot.protocol.kind !== "protected" || !hasCanonicalResponseWindowSnapshot(snapshot, now)
     || !validMutationId(claimId)) return null;
   let pending: Record<string, unknown>;
   try {
@@ -2072,13 +2101,14 @@ export class BotProgressAlarm {
     const exactLobbyWait = snapshot.room.status === "lobby" && snapshot.room.pending_json === null
       && snapshot.room.turn_seat === null && snapshot.work.length === 0 && snapshot.scheduler === null
       && snapshot.scratchCount === 0;
-    const w07Current = hasCanonicalW07ResponseWindowSnapshot(snapshot, this.now());
+    const w07Current = hasCanonicalResponseWindowSnapshot(snapshot, this.now());
+    const supportedWindowDeadline = canonicalSupportedWindowDeadline(snapshot, this.now());
     const w07Operation = w07Current
       ? canonicalW07SubmissionOperation(snapshot) : null;
     let coverageKind: CanonicalPermitDescriptor["kind"] | null = exactLobbyWait ? "no_obligation_lobby"
       : hasCanonicalInitialDealSnapshot(snapshot) ? "w03_initial_deal"
         : hasCanonicalHeroSelectionSnapshot(snapshot) ? "w03_hero_selection"
-          : w07Current ? "w07_response_window"
+          : w07Current || supportedWindowDeadline ? "w07_response_window"
             : hasCanonicalW04Snapshot(snapshot) ? "w04_turn_progress" : null;
     let continuationDescriptor: Pick<CanonicalPermitDescriptor, "windowId" | "claimId" | "leaseUntil"> = {};
     const captured = await this.serialized(async () => {
@@ -2231,7 +2261,7 @@ export class BotProgressAlarm {
         && captured.record.descriptor.kind === "w07_response_window"
         && captured.record.descriptor.windowId === currentWindowId
         && captured.record.coveredS === control.scheduling_revision;
-      if (!hasCanonicalW07ResponseWindowSnapshot(snapshot, this.now())
+      if (!hasCanonicalResponseWindowSnapshot(snapshot, this.now())
         || (w07Operation !== null ? lastOperation !== w07Operation : permits.length > 0 && !isW07Operation)
         || permits.length === 0 && !sameExistingCoverage) {
         return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
@@ -2280,11 +2310,15 @@ export class BotProgressAlarm {
     if (coverageKind === "w07_response_window" && !w07Deadline) {
       return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
     }
+    const openedWindowDeadline = coverageKind === "w05_play" || coverageKind === "w09_window_settle"
+      ? canonicalSupportedWindowDeadline(snapshot, this.now()) : null;
     const coverageDescriptor: CanonicalPermitDescriptor = {
       kind: coverageKind,
       schedulingRevision: control.scheduling_revision,
       projectionRevision: control.projection_revision,
       ...(w07Deadline ?? {}),
+      ...(coverageKind === "w05_play" || coverageKind === "w09_window_settle"
+        ? { windowDeadline: openedWindowDeadline } : {}),
       ...continuationDescriptor,
     };
 
@@ -2296,6 +2330,8 @@ export class BotProgressAlarm {
       || coverageKind === "w07_response_window"
         && (captured.record.descriptor.windowId !== w07Deadline?.windowId
           || captured.record.descriptor.deadlineAt !== w07Deadline?.deadlineAt)
+      || (coverageKind === "w05_play" || coverageKind === "w09_window_settle")
+        && JSON.stringify(captured.record.descriptor.windowDeadline ?? null) !== JSON.stringify(openedWindowDeadline)
       || (coverageKind === "w08_window_claim" || coverageKind === "w09_window_settle")
         && (captured.record.descriptor.windowId !== continuationDescriptor.windowId
           || captured.record.descriptor.claimId !== continuationDescriptor.claimId
@@ -2749,13 +2785,13 @@ export class BotProgressAlarm {
     });
   }
 
-  private async transferCanonicalW07DeadlineContinuation(identity: BotRoomIdentity,
+  private async transferCanonicalWindowDeadlineContinuation(identity: BotRoomIdentity,
     attempt: StoredCanonicalPermitState): Promise<
     "scheduled" | "consumed" | "stale" | "superseded" | "unavailable"
   > {
     const descriptor = attempt.descriptor;
-    if (descriptor.kind !== "w07_response_window" || typeof descriptor.windowId !== "string"
-      || typeof descriptor.deadlineAt !== "number" || descriptor.deadlineAt > this.now()) return "stale";
+    const storedDeadline = canonicalPermitResponseWindowDeadline(descriptor);
+    if (!storedDeadline || storedDeadline.deadlineAt > this.now()) return "stale";
 
     let snapshotResult: Awaited<ReturnType<typeof this.canonicalPermitSnapshot>>;
     try { snapshotResult = await this.canonicalPermitSnapshot(identity); }
@@ -2765,8 +2801,13 @@ export class BotProgressAlarm {
     const control = snapshot.protocol.control;
     const observedWindow = canonicalW07WindowDeadline(snapshot);
     const continuationWake = canonicalReadyWindowWake(snapshot, this.now(), this.uuid());
-    const sameAcknowledgedWindow = observedWindow?.windowId === descriptor.windowId
-      && observedWindow.deadlineAt === descriptor.deadlineAt
+    const supportedDeadline = canonicalSupportedWindowDeadline(snapshot, storedDeadline.deadlineAt - 1);
+    const exactDeadlineSnapshot = descriptor.kind === "w07_response_window"
+      ? hasCanonicalResponseWindowSnapshot(snapshot, storedDeadline.deadlineAt - 1)
+      : supportedDeadline?.windowId === storedDeadline.windowId
+        && supportedDeadline.deadlineAt === storedDeadline.deadlineAt;
+    const sameAcknowledgedWindow = observedWindow?.windowId === storedDeadline.windowId
+      && observedWindow.deadlineAt === storedDeadline.deadlineAt
       && control.lifecycle === "active" && control.protocol === 1 && control.scheduler_initialized === 1
       && control.scheduling_revision === descriptor.schedulingRevision
       && control.projection_revision === descriptor.projectionRevision
@@ -2774,8 +2815,7 @@ export class BotProgressAlarm {
       && control.acked_through === attempt.confirmedAckThrough
       && attempt.allocatedHigh === attempt.coveredThrough
       && attempt.coveredThrough === attempt.confirmedAckThrough && attempt.entries.length === 0
-      && attempt.ackPending === null && attempt.coveredS === descriptor.schedulingRevision
-      && hasCanonicalW07ResponseWindowSnapshot(snapshot, descriptor.deadlineAt - 1);
+      && attempt.ackPending === null && attempt.coveredS === descriptor.schedulingRevision && exactDeadlineSnapshot;
     if (!sameAcknowledgedWindow) return "stale";
 
     return await this.serialized(async () => {
@@ -2783,8 +2823,11 @@ export class BotProgressAlarm {
       if (!current || current.blocked || current.initState !== "ready" || current.generation !== attempt.generation) {
         return "superseded" as const;
       }
-      if (current.descriptor.kind !== "w07_response_window" || current.descriptor.windowId !== descriptor.windowId
-        || current.descriptor.deadlineAt !== descriptor.deadlineAt || current.confirmedAckThrough !== attempt.confirmedAckThrough
+      const currentDeadline = canonicalPermitResponseWindowDeadline(current.descriptor);
+      if (current.descriptor.kind !== descriptor.kind || currentDeadline?.windowId !== storedDeadline.windowId
+        || currentDeadline.deadlineAt !== storedDeadline.deadlineAt
+        || current.descriptor.windowId !== descriptor.windowId || current.descriptor.deadlineAt !== descriptor.deadlineAt
+        || current.descriptor.claimId !== descriptor.claimId || current.confirmedAckThrough !== attempt.confirmedAckThrough
         || current.coveredThrough !== attempt.coveredThrough || current.allocatedHigh !== attempt.allocatedHigh
         || current.coveredS !== control.scheduling_revision || current.descriptor.schedulingRevision !== control.scheduling_revision
         || current.descriptor.projectionRevision !== control.projection_revision
@@ -2793,14 +2836,18 @@ export class BotProgressAlarm {
         || current.sendAttempts.length !== 0 || current.retryDue !== null || current.issuedAt !== null
         || current.finalGraceUntil !== null || current.entries.length !== 0 || current.ackPending !== null
         || control.reserved_high !== control.sealed_through || control.sealed_through !== control.acked_through
-        || continuationWake !== null && (continuationWake.windowId !== descriptor.windowId
-          || continuationWake.coveredS !== control.scheduling_revision || continuationWake.dueAt < descriptor.deadlineAt)) {
+        || continuationWake !== null && (continuationWake.windowId !== storedDeadline.windowId
+          || continuationWake.coveredS !== control.scheduling_revision || continuationWake.dueAt < storedDeadline.deadlineAt)) {
         return "superseded" as const;
       }
       // Transfer an eligible due window to its exact durable W08 wake in the
-      // same fenced storage update that retires the one-shot W07 deadline.
+      // same fenced storage update that retires its one-shot deadline.
+      const nextDescriptor: CanonicalPermitDescriptor = current.descriptor.kind === "w07_response_window"
+        ? { ...current.descriptor, deadlineAt: null }
+        : { kind: "w07_response_window", schedulingRevision: current.descriptor.schedulingRevision,
+          projectionRevision: current.descriptor.projectionRevision, windowId: storedDeadline.windowId, deadlineAt: null };
       const next: StoredCanonicalPermitState = { ...current, generation: current.generation + 1,
-        descriptor: { ...current.descriptor, deadlineAt: null }, recoveryDue: null, failures: 0,
+        descriptor: nextDescriptor, recoveryDue: null, failures: 0,
         ...(continuationWake ? { transportState: "scheduled" as const, nextWake: continuationWake } : {}) };
       await this.persistCanonicalPermit(next, await this.load(identity));
       return continuationWake ? "scheduled" as const : "consumed" as const;
@@ -2833,16 +2880,16 @@ export class BotProgressAlarm {
       return;
     }
     const f1AlarmAt = canonicalPermitNextAlarmAt(record, now);
-    const w07DeadlineDue = record.descriptor.kind === "w07_response_window"
-      && typeof record.descriptor.deadlineAt === "number" && record.descriptor.deadlineAt <= now;
-    if (w07DeadlineDue || f1AlarmAt !== null && f1AlarmAt <= now) {
+    const responseWindowDeadline = canonicalPermitResponseWindowDeadline(record.descriptor);
+    const responseWindowDeadlineDue = responseWindowDeadline !== null && responseWindowDeadline.deadlineAt <= now;
+    if (responseWindowDeadlineDue || f1AlarmAt !== null && f1AlarmAt <= now) {
       // Re-arm a durable watchdog before any D1 work. An exception, lost
       // response or Worker shutdown after this point therefore remains
       // recoverable without retaining the serializer over I/O.
       const attempt = await this.beginCanonicalPermitAlarmAttempt(identity, record.generation);
       if (!attempt) return;
-      const deadlineDisposition = w07DeadlineDue
-        ? await this.transferCanonicalW07DeadlineContinuation(identity, attempt) : "stale";
+      const deadlineDisposition = responseWindowDeadlineDue
+        ? await this.transferCanonicalWindowDeadlineContinuation(identity, attempt) : "stale";
       if (deadlineDisposition === "superseded") return;
       if (deadlineDisposition !== "scheduled") {
         const result = deadlineDisposition === "consumed" ? { status: 200 }

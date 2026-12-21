@@ -38,6 +38,8 @@ export type CanonicalPermitDescriptor = {
   /** Public W07 identity used only to arm and consume its bounded deadline wake. */
   windowId?: string;
   deadlineAt?: number | null;
+  /** Exact newly opened window timer carried alongside its W05/W09 receipt identity. */
+  windowDeadline?: { windowId: string; deadlineAt: number } | null;
   /** Public exact lease identity for a committed W08 claim or W09 result. */
   claimId?: string;
   leaseUntil?: number;
@@ -117,23 +119,40 @@ function validCanonicalPermitDescriptor(value: unknown): value is CanonicalPermi
   const descriptor = value as Record<string, unknown>;
   const baseKeys = ["kind", "schedulingRevision", "projectionRevision"];
   const hasW07Deadline = exactKeys(descriptor, [...baseKeys, "windowId", "deadlineAt"]);
+  const hasW05WindowDeadline = exactKeys(descriptor, [...baseKeys, "windowDeadline"]);
   const hasW08Claim = exactKeys(descriptor, [...baseKeys, "windowId", "claimId", "leaseUntil"]);
   const hasW09Settle = exactKeys(descriptor, [...baseKeys, "windowId", "claimId"]);
-  if (!exactKeys(descriptor, baseKeys) && !hasW07Deadline && !hasW08Claim && !hasW09Settle) return false;
+  const hasW09WindowDeadline = exactKeys(descriptor, [...baseKeys, "windowId", "claimId", "windowDeadline"]);
+  if (!exactKeys(descriptor, baseKeys) && !hasW07Deadline && !hasW05WindowDeadline
+    && !hasW08Claim && !hasW09Settle && !hasW09WindowDeadline) return false;
   if (!["no_obligation_lobby", "w03_hero_selection", "w03_initial_deal", "w04_turn_progress", "w05_play",
     "w07_response_window", "w08_window_claim", "w09_window_settle"].includes(String(descriptor.kind))
     || !safeCounter(descriptor.schedulingRevision) || !safeCounter(descriptor.projectionRevision)) return false;
   if (hasW07Deadline) return descriptor.kind === "w07_response_window"
     && typeof descriptor.windowId === "string" && descriptor.windowId.length > 0 && descriptor.windowId.length <= 128
     && (descriptor.deadlineAt === null || safeCounter(descriptor.deadlineAt));
+  if (hasW05WindowDeadline) return descriptor.kind === "w05_play" && validCanonicalWindowDeadline(descriptor.windowDeadline);
   if (hasW08Claim) return descriptor.kind === "w08_window_claim"
     && typeof descriptor.windowId === "string" && /^[0-9a-f-]{36}$/i.test(descriptor.windowId)
     && typeof descriptor.claimId === "string" && /^[0-9a-f-]{36}$/i.test(descriptor.claimId)
     && safeCounter(descriptor.leaseUntil);
+  if (hasW09WindowDeadline) return descriptor.kind === "w09_window_settle"
+    && typeof descriptor.windowId === "string" && /^[0-9a-f-]{36}$/i.test(descriptor.windowId)
+    && typeof descriptor.claimId === "string" && /^[0-9a-f-]{36}$/i.test(descriptor.claimId)
+    && validCanonicalWindowDeadline(descriptor.windowDeadline);
   if (hasW09Settle) return descriptor.kind === "w09_window_settle"
     && typeof descriptor.windowId === "string" && /^[0-9a-f-]{36}$/i.test(descriptor.windowId)
     && typeof descriptor.claimId === "string" && /^[0-9a-f-]{36}$/i.test(descriptor.claimId);
   return true; // Accept the prior v1 descriptor shape during rolling restarts.
+}
+
+function validCanonicalWindowDeadline(value: unknown): value is { windowId: string; deadlineAt: number } | null {
+  if (value === null) return true;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const deadline = value as Record<string, unknown>;
+  return exactKeys(deadline, ["windowId", "deadlineAt"])
+    && typeof deadline.windowId === "string" && deadline.windowId.length > 0 && deadline.windowId.length <= 128
+    && safeCounter(deadline.deadlineAt);
 }
 
 export function canonicalPermitRecord(value: unknown, identity: BotRoomIdentity): StoredCanonicalPermitState | null {
@@ -240,6 +259,9 @@ export function canonicalPermitNextAlarmAt(record: StoredCanonicalPermitState, n
   if (record.run) deadlines.push(record.run.watchdogAt);
   const w07Deadline = record.descriptor.kind === "w07_response_window" ? record.descriptor.deadlineAt : null;
   if (typeof w07Deadline === "number" && w07Deadline > now) deadlines.push(w07Deadline);
+  const openedWindowDeadline = record.descriptor.kind === "w05_play" || record.descriptor.kind === "w09_window_settle"
+    ? record.descriptor.windowDeadline : null;
+  if (openedWindowDeadline && openedWindowDeadline.deadlineAt > now) deadlines.push(openedWindowDeadline.deadlineAt);
   return deadlines.length ? Math.min(...deadlines) : null;
 }
 

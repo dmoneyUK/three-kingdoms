@@ -2224,6 +2224,20 @@ if (process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL) {
       "the test runner identifies the initial Worker process generation");
 
     const fixture = await openProtectedCanonicalResponseWindow("negation");
+    const initialNegationPending = parsePrivateState(query(`SELECT pending_json FROM rooms WHERE id=${quote(fixture.roomUuid)}`));
+    assert.equal(initialNegationPending?.kind === "negation_window"
+      && initialNegationPending.continuation?.effect?.kind === "draw_two", true,
+    "the lawful DrawTwo root opens its original Negation window");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM negation_window_submissions
+      WHERE room_id=${quote(fixture.roomUuid)} AND window_id=${quote(initialNegationPending.windowId)}`)), 0,
+    "the initial DrawTwo window has no W07 response receipt before its deadline is bound");
+    const initialNegationPermit = await localCanonicalPermitCall("init", fixture);
+    assert.equal(initialNegationPermit.status, 200);
+    assert.equal(initialNegationPermit.data.alarmAt, initialNegationPending.deadline,
+      "the W05 DrawTwo opening durably arms its exact new-window deadline before any W07 response");
+    assert.equal(initialNegationPermit.data.confirmedAckThrough, Number(query(`SELECT acked_through
+      FROM canonical_room_control WHERE room_uuid=${quote(fixture.roomUuid)}`)),
+    "the W05 opening's exact deadline is retained through canonical receipt ACK");
     const pendingBefore = query(`SELECT phase || ':' || pending_json FROM rooms WHERE id=${quote(fixture.roomUuid)}`);
     const negationPendingBefore = parsePrivateState(query(`SELECT pending_json FROM rooms WHERE id=${quote(fixture.roomUuid)}`));
     const ownHandBefore = query(`SELECT hand_json FROM players WHERE id=${quote(fixture.first.actorId)}`);
@@ -2283,6 +2297,20 @@ if (process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL) {
       "the exact W07 deadline Alarm is armed immediately after ACK");
 
     const sharedFixture = await openProtectedCanonicalResponseWindow("shared");
+    const initialSharedPending = parsePrivateState(query(`SELECT pending_json FROM rooms WHERE id=${quote(sharedFixture.roomUuid)}`));
+    assert.equal(initialSharedPending?.kind === "shared_response_window"
+      && initialSharedPending.continuation?.mode === "INFLUENCING_ATTACK", true,
+    "the lawful Liu Bei Jijiang root opens its initial shared response window");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM shared_response_window_submissions
+      WHERE room_id=${quote(sharedFixture.roomUuid)} AND window_id=${quote(initialSharedPending.windowId)}`)), 0,
+    "the initial Jijiang window has no W07 response receipt before its deadline is bound");
+    const initialSharedPermit = await localCanonicalPermitCall("init", sharedFixture);
+    assert.equal(initialSharedPermit.status, 200);
+    assert.equal(initialSharedPermit.data.alarmAt, initialSharedPending.deadline,
+      "the W05 Jijiang opening durably arms its exact new-window deadline before any W07 response");
+    assert.equal(initialSharedPermit.data.confirmedAckThrough, Number(query(`SELECT acked_through
+      FROM canonical_room_control WHERE room_uuid=${quote(sharedFixture.roomUuid)}`)),
+    "the W05 Jijiang opening's exact deadline is retained through canonical receipt ACK");
     const sharedRoomBeforeContinuation = query(`SELECT json_object('deck',deck_json,'discard',discard_json)
       FROM rooms WHERE id=${quote(sharedFixture.roomUuid)}`);
     const sharedPlayersBeforeContinuation = query(`SELECT json_group_array(json_object('id',id,'hand',hand_json,
@@ -2449,9 +2477,27 @@ if (process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL) {
       && negationPendingAfterWake.continuation?.kind === "negation"
       && negationPendingAfterWake.continuation.negated === !negationPendingBefore.continuation.negated,
     true, "the deadline successor is the real next Negation window with the correct toggled effect state");
+    const reopenedWindowId = negationPendingAfterWake.windowId;
+    const reopenedWindowDeadline = negationPendingAfterWake.deadline;
+    assert.equal(Number.isSafeInteger(reopenedWindowDeadline) && reopenedWindowDeadline > Date.now(), true,
+      "the W09-reopened DrawTwo window has a future deadline");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM negation_window_submissions
+      WHERE room_id=${quote(fixture.roomUuid)} AND window_id=${quote(reopenedWindowId)}`)), 0,
+    "the W09-reopened DrawTwo window starts with no W07 response receipts");
+    const reopenedRoomZonesBeforeExpiry = query(`SELECT json_object('deck',deck_json,'discard',discard_json)
+      FROM rooms WHERE id=${quote(fixture.roomUuid)}`);
+    const reopenedPlayersBeforeExpiry = query(`SELECT json_group_array(json_object('id',id,'hand',hand_json,
+      'equipment',equipment_json,'judgement',judgement_json)) FROM (SELECT id,hand_json,equipment_json,judgement_json
+        FROM players WHERE room_id=${quote(fixture.roomUuid)} ORDER BY seat,id)`);
+    const reopenedPermitBeforeExpiry = await localCanonicalPermitCall("init", fixture);
+    assert.equal(reopenedPermitBeforeExpiry.status, 200);
+    assert.equal(reopenedPermitBeforeExpiry.data.alarmAt, reopenedWindowDeadline,
+      "the W09 claim/settlement receipt retains the exact reopened-window deadline");
     const negationControlAfterWake = JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
       'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through) FROM canonical_room_control
       WHERE room_uuid=${quote(fixture.roomUuid)}`));
+    assert.equal(reopenedPermitBeforeExpiry.data.confirmedAckThrough, negationControlAfterWake.acked,
+      "the original W09 receipt is ACKed while its reopened-window timer remains armed");
     assert.equal(negationControlAfterWake.reserved === negationControlAfterWake.sealed
       && negationControlAfterWake.sealed === negationControlAfterWake.acked, true,
     "the deadline N W08/W09 receipts are both sealed and ACKed after restart");
@@ -2506,6 +2552,61 @@ if (process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL) {
     assert.equal(negationPermitAfterWake.status, 200);
     assert.equal(negationPermitAfterWake.data.confirmedAckThrough, negationControlAfterWake.acked,
       "the same N DO owner confirms the final W09 ACK watermark");
+
+    let reopenedNegationSettled = false;
+    const reopenedContinuationStopAt = reopenedWindowDeadline + 1_500;
+    while (Date.now() < reopenedContinuationStopAt) {
+      const terminal = query(`SELECT status='playing' AND phase='play' AND pending_json IS NULL FROM rooms
+        WHERE id=${quote(fixture.roomUuid)}`) === "1";
+      const control = JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+        'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through) FROM canonical_room_control
+        WHERE room_uuid=${quote(fixture.roomUuid)}`));
+      reopenedNegationSettled = terminal && control.reserved === control.sealed && control.sealed === control.acked;
+      if (reopenedNegationSettled) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(reopenedNegationSettled, true,
+      "the W09-reopened N window with no W07 responses expires autonomously to play/null without a client nudge");
+    const reopenedSubmissionsAfterExpiry = Number(query(`SELECT COUNT(*) FROM negation_window_submissions
+      WHERE room_id=${quote(fixture.roomUuid)} AND window_id=${quote(reopenedWindowId)}`));
+    assert.equal(reopenedSubmissionsAfterExpiry, 0, "no participant response is fabricated for the reopened N window");
+    const reopenedRoomZonesAfterExpiry = query(`SELECT json_object('deck',deck_json,'discard',discard_json)
+      FROM rooms WHERE id=${quote(fixture.roomUuid)}`);
+    const reopenedPlayersAfterExpiry = query(`SELECT json_group_array(json_object('id',id,'hand',hand_json,
+      'equipment',equipment_json,'judgement',judgement_json)) FROM (SELECT id,hand_json,equipment_json,judgement_json
+        FROM players WHERE room_id=${quote(fixture.roomUuid)} ORDER BY seat,id)`);
+    assert.equal(reopenedRoomZonesAfterExpiry === reopenedRoomZonesBeforeExpiry, true,
+      "no-winner expiry adds no draw, payment, or discard movement after the W09 window reopen");
+    assert.equal(reopenedPlayersAfterExpiry === reopenedPlayersBeforeExpiry, true,
+      "no-winner expiry leaves every physical player zone unchanged after the W09 window reopen");
+    const negationControlAfterEmptyExpiry = JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+      'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through) FROM canonical_room_control
+      WHERE room_uuid=${quote(fixture.roomUuid)}`));
+    assert.equal(negationControlAfterEmptyExpiry.reserved === negationControlAfterEmptyExpiry.sealed
+      && negationControlAfterEmptyExpiry.sealed === negationControlAfterEmptyExpiry.acked, true,
+    "the empty-window W08/W09 receipts are both sealed and ACKed");
+    for (const field of ["s", "p", "reserved", "sealed", "acked"]) {
+      assert.equal(negationControlAfterEmptyExpiry[field], negationControlAfterWake[field] + 2,
+        `the no-winner W08/W09 continuation advances ${field} exactly twice`);
+    }
+    const reopenedNoWinnerLog = query(`SELECT json_extract(log_json,'$[#-1]') FROM rooms WHERE id=${quote(fixture.roomUuid)}`);
+    const reopenedNoWinnerEvent = typeof reopenedNoWinnerLog === "string" && reopenedNoWinnerLog.startsWith("@event:")
+      ? JSON.parse(reopenedNoWinnerLog.slice("@event:".length)) : null;
+    assert.equal(reopenedNoWinnerEvent?.effect?.kind === "cancel_effect"
+      && reopenedNoWinnerEvent.effect.label === negationPendingAfterWake.continuation.cardName, true,
+    "the empty-window settlement records cancellation of the DrawTwo root");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(fixture.roomUuid)}`)), 0,
+      "the empty-window continuation leaves no canonical scratch");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(fixture.roomUuid)}`)), 0,
+      "the empty-window continuation reclaims its acknowledged permits");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(fixture.roomUuid)}`)), 0,
+      "the empty-window continuation creates no Bot Work");
+    const reopenedPermitAfterExpiry = await localCanonicalPermitCall("init", fixture);
+    assert.equal(reopenedPermitAfterExpiry.status, 200);
+    assert.equal(reopenedPermitAfterExpiry.data.confirmedAckThrough, negationControlAfterEmptyExpiry.acked,
+      "the same N DO owner confirms the empty-window W09 ACK without client-driven progression");
+    assert.equal(reopenedPermitAfterExpiry.data.alarmAt, null,
+      "the one-shot empty-window deadline is consumed without leaving another Alarm");
 
   });
 }
