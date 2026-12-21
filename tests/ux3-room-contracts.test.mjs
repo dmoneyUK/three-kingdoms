@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
+import { loadRoomReadSnapshot, loadVersionedReadMetadata, loadVersionedRoomSnapshot } from "../app/api/rooms/read-snapshot.ts";
+import * as readSnapshotModule from "../app/api/rooms/read-snapshot.ts";
+import { protectedReadContextMatches } from "../app/api/rooms/read-version.ts";
 import {
   appendUniqueEvents,
   describeEvent,
@@ -17,6 +21,881 @@ import "./room-projection-cache.test.mjs";
 import "./ux3-public-game-history.test.mjs";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+
+const wp2aScope = (overrides = {}) => ({
+  code: "ABCDE",
+  expectedRoomId: "room-1",
+  credentialHash: "member-hash",
+  requestedViewerId: "member-1",
+  variant: {
+    kind: "ordinary",
+    schemaCapability: "protocol_aware",
+    projectionSchemaVersion: "projection-v1",
+    configVariant: "standard",
+  },
+  ...overrides,
+});
+
+const wp2aControl = (overrides = {}) => ({
+  room_uuid: "room-1",
+  room_protocol: 1,
+  control_protocol: 1,
+  lifecycle: "active",
+  projection_revision: 7,
+  invalid_scope: 0,
+  ...overrides,
+});
+
+const wp2aRoom = (overrides = {}) => ({
+  id: "room-1",
+  code: "ABCDE",
+  host_player_id: "host-1",
+  status: "playing",
+  test_room: 0,
+  test_hand_config_revision: 0,
+  ...overrides,
+});
+
+const wp2aResult = (results) => ({ success: true, results });
+
+function wp2aDatabase(resultsOrHandler) {
+  const batches = [];
+  const database = {
+    prepare(sql) {
+      return {
+        sql,
+        bindings: [],
+        bind(...bindings) {
+          this.bindings = bindings;
+          return this;
+        },
+      };
+    },
+    async batch(statements) {
+      batches.push(statements);
+      return typeof resultsOrHandler === "function" ? resultsOrHandler(statements) : resultsOrHandler;
+    },
+  };
+  return { database, batches };
+}
+
+test("WP2-A protected metadata comparison matches exact fence, grant and projection scope", () => {
+  const metadata = {
+    kind: "protected",
+    selection: "resolved",
+    fence: { roomUuid: "room-1", protocol: 1, projectionRevision: 7 },
+    currentGrant: {
+      kind: "test_controller", hostId: "host-1", controlledSeatIds: ["seat-a", "seat-b"],
+      viewerId: "seat-a", visibilityClass: "seated_private",
+    },
+    effectiveViewerId: "seat-a",
+    projectionSchemaVersion: "projection-v1",
+    projectionMode: "ordinary:test-controller",
+    configVariant: "standard",
+    eligible: false,
+    overlay: {
+      roster: [
+        { playerId: "seat-a", seat: 0, connectedAt: 100 },
+        { playerId: "seat-b", seat: 1, connectedAt: 200 },
+      ],
+      latestBotWorkStatus: new Map(),
+    },
+  };
+  const fullSnapshot = { ...metadata, snapshot: { room: {}, players: [], activeWindowSubmissions: [] } };
+  const scope = wp2aScope({
+    credentialHash: "secret-scope-token-hash",
+    requestedViewerId: "seat-a",
+    variant: { kind: "ordinary", schemaCapability: "protocol_aware", projectionSchemaVersion: "projection-v1", configVariant: "standard" },
+  });
+
+  assert.equal(protectedReadContextMatches(metadata, fullSnapshot, scope, { ...scope }), true);
+  for (const changed of [
+    { ...metadata, fence: { ...metadata.fence, roomUuid: "room-2" } },
+    { ...metadata, fence: { ...metadata.fence, protocol: 0 } },
+    { ...metadata, fence: { ...metadata.fence, projectionRevision: 8 } },
+    { ...metadata, currentGrant: { ...metadata.currentGrant, kind: "member" } },
+    { ...metadata, currentGrant: { ...metadata.currentGrant, hostId: "host-2" } },
+    { ...metadata, currentGrant: { ...metadata.currentGrant, controlledSeatIds: ["seat-a"] } },
+    { ...metadata, currentGrant: { ...metadata.currentGrant, viewerId: "seat-b" } },
+    { ...metadata, currentGrant: { ...metadata.currentGrant, controlledSeatIds: ["seat-b", "seat-a"] } },
+    { ...metadata, currentGrant: { ...metadata.currentGrant, visibilityClass: "controller_public" } },
+    { ...metadata, effectiveViewerId: "seat-b" },
+    { ...metadata, projectionSchemaVersion: "projection-v2" },
+    { ...metadata, projectionMode: "audit" },
+    { ...metadata, configVariant: "alternate" },
+    { ...metadata, eligible: true },
+  ]) {
+    assert.equal(protectedReadContextMatches(metadata, changed, scope, { ...scope }), false);
+  }
+  for (const scopeChange of [
+    { ...scope, code: "FGHIJ" },
+    { ...scope, expectedRoomId: "room-2" },
+    { ...scope, credentialHash: "other-secret-scope-token-hash" },
+    { ...scope, requestedViewerId: "seat-b" },
+    { ...scope, variant: { ...scope.variant, kind: "audit" } },
+    { ...scope, variant: { ...scope.variant, schemaCapability: "legacy_only" } },
+    { ...scope, variant: { ...scope.variant, projectionSchemaVersion: "projection-v2" } },
+    { ...scope, variant: { ...scope.variant, configVariant: "alternate" } },
+  ]) {
+    assert.equal(protectedReadContextMatches(metadata, fullSnapshot, scope, scopeChange), false);
+  }
+  const duplicateSeatIds = {
+    ...metadata,
+    currentGrant: { ...metadata.currentGrant, controlledSeatIds: ["seat-a", "seat-a"] },
+  };
+  assert.equal(protectedReadContextMatches(duplicateSeatIds, duplicateSeatIds, scope, { ...scope }), false);
+  const changedRoster = {
+    ...metadata,
+    overlay: { ...metadata.overlay, roster: [...metadata.overlay.roster, { playerId: "seat-c", seat: 2, connectedAt: 300 }] },
+  };
+  assert.equal(protectedReadContextMatches(metadata, changedRoster, scope, { ...scope }), false,
+    "ordered roster identity changes invalidate a metadata/full comparison");
+  const changedPresence = {
+    ...metadata,
+    overlay: { ...metadata.overlay, roster: metadata.overlay.roster.map((row) => ({ ...row, connectedAt: row.connectedAt + 1000 })) },
+  };
+  assert.equal(protectedReadContextMatches(metadata, changedPresence, scope, { ...scope }), true,
+    "dynamic presence does not invalidate an otherwise coherent comparison");
+
+  const deferred = {
+    kind: "protected",
+    selection: "deferred_auto",
+    fence: metadata.fence,
+    grant: {
+      kind: "test_controller", hostId: "host-1", controlledSeatIds: ["seat-a", "seat-b"],
+      visibilityClass: "seated_private",
+    },
+    projectionSchemaVersion: "projection-v1",
+    projectionMode: "ordinary:test-controller",
+    configVariant: "standard",
+    overlay: metadata.overlay,
+  };
+  const implicitScope = { ...scope, requestedViewerId: null };
+  assert.equal(protectedReadContextMatches(deferred, deferred, implicitScope, { ...implicitScope }), true);
+  assert.equal(protectedReadContextMatches(deferred,
+    { ...deferred, grant: { ...deferred.grant, controlledSeatIds: ["seat-a"] } },
+    implicitScope, { ...implicitScope }), false);
+  assert.equal(protectedReadContextMatches(metadata, deferred, scope, implicitScope), false);
+
+  const readVersion = read("../app/api/rooms/read-version.ts");
+  assert.doesNotMatch(readVersion, /D1Database|\.prepare\(|\.batch\(|\bSELECT\b/);
+  assert.match(readVersion, /reason:\s*"invalid_control"\s*\|\s*"unsupported"\s*\|\s*"error"\s*\|\s*"retry_exhausted"/,
+    "the pure result contract includes bounded retry exhaustion");
+  assert.doesNotMatch(readVersion, /\breadVersionedRoom\b/,
+    "read-version owns types/comparison only; the snapshot module owns orchestration");
+});
+
+test("WP2-A metadata uses one four-statement batch and returns only a boolean current grant", async () => {
+  const playerRows = [
+    { id: "member-1", room_id: "room-1", seat: 0, connected_at: 100, controller_type: "human", is_test_player: 0, credential_match: 1 },
+    { id: "bot-1", room_id: "room-1", seat: 1, connected_at: 120, controller_type: "bot", is_test_player: 0, credential_match: 0 },
+  ];
+  const { database, batches } = wp2aDatabase([
+    wp2aResult([wp2aControl()]),
+    wp2aResult([wp2aRoom()]),
+    wp2aResult(playerRows),
+    wp2aResult([{ bot_id: "bot-1", status: "pending" }]),
+  ]);
+
+  const result = await loadVersionedReadMetadata(database, wp2aScope());
+
+  assert.equal(result.kind, "protected");
+  assert.deepEqual(result.fence, { roomUuid: "room-1", protocol: 1, projectionRevision: 7 });
+  assert.deepEqual(result.currentGrant, {
+    kind: "member", hostId: "host-1", controlledSeatIds: ["member-1"],
+    viewerId: "member-1", visibilityClass: "seated_private",
+  }, "an ordinary valid member remains authorized when the host is not in this credential scope");
+  assert.equal(result.effectiveViewerId, "member-1");
+  assert.equal(result.eligible, true);
+  assert.deepEqual(result.overlay.roster, [
+    { playerId: "member-1", seat: 0, connectedAt: 100 },
+    { playerId: "bot-1", seat: 1, connectedAt: 120 },
+  ]);
+  assert.deepEqual([...result.overlay.latestBotWorkStatus], [["bot-1", "pending"]]);
+  assert.equal(JSON.stringify(result).includes("member-hash"), false);
+  assert.equal(Object.hasOwn(result, "token_hash"), false);
+
+  assert.equal(batches.length, 1);
+  assert.equal(batches[0].length, 4);
+  assert.deepEqual(batches[0][0].bindings, ["ABCDE", "room-1", "room-1"]);
+  assert.match(batches[0][0].sql, /canonical_room_control/);
+  assert.doesNotMatch(batches[0][1].sql, /pending_json|hand_json|hero_options_json|log_json/);
+  assert.match(batches[0][2].sql, /token_hash <> '' AND token_hash = \? THEN 1 ELSE 0 END AS credential_match/);
+  assert.doesNotMatch(batches[0][2].sql, /SELECT\s+token_hash/);
+  assert.deepEqual(batches[0][2].bindings.slice(0, 1), ["member-hash"]);
+  assert.match(batches[0][3].sql, /ORDER BY work\.updated_at DESC, work\.created_at DESC, work\.decision_id DESC/);
+});
+
+test("WP2-A full snapshot revalidates a Test grant and returns submissions for only the effective viewer", async () => {
+  const room = wp2aRoom({
+    host_player_id: "test-seat-host",
+    test_room: 1,
+  });
+  const players = [
+    { id: "test-seat-host", room_id: "room-1", seat: 0, connected_at: 10, controller_type: "test", is_test_player: 1, token_hash: "controller-hash" },
+    { id: "test-seat-a", room_id: "room-1", seat: 1, connected_at: 11, controller_type: "test", is_test_player: 1, token_hash: "controller-hash" },
+    { id: "test-seat-b", room_id: "room-1", seat: 2, connected_at: 12, controller_type: "test", is_test_player: 1, token_hash: "controller-hash" },
+  ];
+  const submissions = [
+    { kind: "shared_response_window", player_id: "test-seat-host", submission_json: "{\"choice\":\"pass\"}" },
+    { kind: "shared_response_window", player_id: "test-seat-a", submission_json: "{\"choice\":\"respond\"}" },
+    { kind: "negation_window", player_id: "test-seat-b", submission_json: "{\"choice\":\"negate\"}" },
+  ];
+  const { database, batches } = wp2aDatabase([
+    wp2aResult([room]),
+    wp2aResult(players),
+    wp2aResult(submissions),
+    wp2aResult([wp2aControl()]),
+    wp2aResult([]),
+  ]);
+
+  const result = await loadVersionedRoomSnapshot(database, wp2aScope({
+    credentialHash: "controller-hash",
+    requestedViewerId: "test-seat-a",
+  }));
+
+  assert.equal(result.kind, "protected");
+  assert.equal(result.currentGrant.kind, "test_controller");
+  assert.deepEqual(result.currentGrant.controlledSeatIds, ["test-seat-a", "test-seat-b", "test-seat-host"]);
+  assert.equal(result.effectiveViewerId, "test-seat-a");
+  assert.deepEqual(result.snapshot.activeWindowSubmissions, [submissions[1]],
+    "same-token Test seats must not receive each other's private submissions");
+  assert.equal(result.snapshot.room, room);
+  assert.equal(batches.length, 1);
+  assert.equal(batches[0].length, 5);
+  assert.match(batches[0][2].sql, /json_valid\(rooms\.pending_json\)/);
+  assert.match(batches[0][2].sql, /shared_response_window_submissions/);
+  assert.match(batches[0][2].sql, /negation_window_submissions/);
+  assert.match(batches[0][3].sql, /canonical_room_control/);
+});
+
+test("WP2-A preserves same-token Test-seat selection in an ordinary room", async () => {
+  const playerRows = [
+    { id: "host-seat", room_id: "room-1", seat: 0, connected_at: 100, controller_type: "human", is_test_player: 0, credential_match: 1 },
+    { id: "test-seat", room_id: "room-1", seat: 1, connected_at: 101, controller_type: "test", is_test_player: 1, credential_match: 1 },
+    { id: "foreign-seat", room_id: "room-1", seat: 2, connected_at: 102, controller_type: "human", is_test_player: 0, credential_match: 0 },
+  ];
+  const rows = [
+    wp2aResult([wp2aControl()]),
+    wp2aResult([wp2aRoom({ host_player_id: "host-seat", test_room: 0 })]),
+    wp2aResult(playerRows),
+    wp2aResult([]),
+  ];
+  const { database } = wp2aDatabase(rows);
+
+  const selected = await loadVersionedReadMetadata(database, wp2aScope({ requestedViewerId: "test-seat" }));
+  assert.equal(selected.kind, "protected");
+  assert.deepEqual(selected.currentGrant, {
+    kind: "test_controller", hostId: "host-seat", controlledSeatIds: ["host-seat", "test-seat"],
+    viewerId: "test-seat", visibilityClass: "seated_private",
+  });
+  assert.equal(selected.effectiveViewerId, "test-seat");
+
+  const { database: foreignDatabase } = wp2aDatabase(rows);
+  assert.deepEqual(
+    await loadVersionedReadMetadata(foreignDatabase, wp2aScope({ requestedViewerId: "foreign-seat" })),
+    { kind: "denied" },
+  );
+});
+
+test("WP2-B implicit multi-seat metadata defers auto selection without viewer fields", async () => {
+  const playerRows = [
+    { id: "test-seat-host", room_id: "room-1", seat: 0, connected_at: 10, controller_type: "test", is_test_player: 1, credential_match: 1 },
+    { id: "test-seat-a", room_id: "room-1", seat: 1, connected_at: 11, controller_type: "test", is_test_player: 1, credential_match: 1 },
+    { id: "test-seat-b", room_id: "room-1", seat: 2, connected_at: 12, controller_type: "test", is_test_player: 1, credential_match: 1 },
+  ];
+  const { database } = wp2aDatabase([
+    wp2aResult([wp2aControl()]),
+    wp2aResult([wp2aRoom({ host_player_id: "test-seat-host", test_room: 1 })]),
+    wp2aResult(playerRows),
+    wp2aResult([]),
+  ]);
+
+  const result = await loadVersionedReadMetadata(database, wp2aScope({
+    credentialHash: "controller-hash",
+    requestedViewerId: null,
+  }));
+
+  assert.equal(result.kind, "protected");
+  assert.equal(result.selection, "deferred_auto");
+  assert.deepEqual(result.grant, {
+    kind: "test_controller",
+    hostId: "test-seat-host",
+    controlledSeatIds: ["test-seat-a", "test-seat-b", "test-seat-host"],
+    visibilityClass: "seated_private",
+  });
+  assert.equal(Object.hasOwn(result, "currentGrant"), false);
+  assert.equal(Object.hasOwn(result, "effectiveViewerId"), false);
+  assert.equal(Object.hasOwn(result, "eligible"), false);
+  assert.equal(Object.hasOwn(result, "snapshot"), false);
+});
+
+test("WP2-B deferred full snapshot retains only controlled-seat H/N submissions", async () => {
+  const room = wp2aRoom({ host_player_id: "test-seat-host", test_room: 1 });
+  const players = [
+    { id: "test-seat-host", room_id: "room-1", seat: 0, connected_at: 10, controller_type: "test", is_test_player: 1, token_hash: "controller-hash" },
+    { id: "test-seat-a", room_id: "room-1", seat: 1, connected_at: 11, controller_type: "test", is_test_player: 1, token_hash: "controller-hash" },
+    { id: "test-seat-b", room_id: "room-1", seat: 2, connected_at: 12, controller_type: "test", is_test_player: 1, token_hash: "controller-hash" },
+    { id: "bot-1", room_id: "room-1", seat: 3, connected_at: 13, controller_type: "bot", is_test_player: 0, token_hash: "other-hash" },
+  ];
+  const submissions = [
+    { kind: "shared_response_window", player_id: "test-seat-a", submission_json: "{\"choice\":\"pass\"}" },
+    { kind: "negation_window", player_id: "test-seat-b", submission_json: "{\"choice\":\"negate\"}" },
+    { kind: "shared_response_window", player_id: "test-seat-host", submission_json: "{\"choice\":\"respond\"}" },
+  ];
+  const { database } = wp2aDatabase([
+    wp2aResult([room]),
+    wp2aResult(players),
+    wp2aResult(submissions),
+    wp2aResult([wp2aControl()]),
+    wp2aResult([]),
+  ]);
+
+  const result = await loadVersionedRoomSnapshot(database, wp2aScope({
+    credentialHash: "controller-hash",
+    requestedViewerId: null,
+  }));
+
+  assert.equal(result.kind, "protected");
+  assert.equal(result.selection, "deferred_auto");
+  assert.deepEqual(result.grant.controlledSeatIds, ["test-seat-a", "test-seat-b", "test-seat-host"]);
+  assert.deepEqual(result.snapshot.activeWindowSubmissions, submissions);
+  assert.equal(Object.hasOwn(result, "effectiveViewerId"), false);
+});
+
+test("WP2-B pure selector preserves action-owner ordering and hero selection", () => {
+  const createSelector = readSnapshotModule.createProjectionActionSelector;
+  assert.equal(typeof createSelector, "function");
+
+  const calls = [];
+  const room = { status: "heroes", phase: "heroes", pending_json: null };
+  const projectionPlayers = [{ id: "seat-a" }, { id: "seat-b" }];
+  const selector = createSelector({
+    parseDiscardTurnHandoff(value) { calls.push(["discard", value]); return null; },
+    parseTurnEndCheckpoint() { calls.push(["turn-end"]); return null; },
+    parseRecoveryCheckpoint() { calls.push(["recovery"]); return null; },
+    parseDefeatHandoffCheckpoint() { calls.push(["defeat"]); return null; },
+    parseJudgementEffectiveCheckpoint() { calls.push(["judgement"]); return null; },
+    parseBotActionCheckpoint() { calls.push(["bot-action"]); return null; },
+    parsePersistedPending(value) { calls.push(["pending", value]); return null; },
+    actionPlayerIdForPending(actualRoom, pending, players) {
+      calls.push(["action", actualRoom, pending, players]);
+      return null;
+    },
+    nextGeneralSelector(players) {
+      calls.push(["hero", players]);
+      return players.find((player) => player.id === "seat-b");
+    },
+  });
+
+  const result = selector({ room, projectionPlayers, mode: "protected" });
+
+  assert.deepEqual(result, {
+    kind: "selected",
+    facts: { actualActionPlayerId: null, heroSelectionPlayerId: "seat-b", projectedActionPlayerId: "seat-b" },
+  });
+  assert.deepEqual(calls.map(([name]) => name), ["discard", "pending", "action", "hero"]);
+  assert.notEqual(calls[2][3], projectionPlayers, "route helpers receive a copy of the projection roster");
+  assert.notEqual(calls[3][1], projectionPlayers, "hero selection receives a copy of the projection roster");
+  assert.deepEqual(projectionPlayers.map((player) => player.id), ["seat-a", "seat-b"]);
+});
+
+test("WP2-B protected selector rejects unknown pending and foreign owners but legacy stays permissive", () => {
+  const parseKind = (json, kind) => {
+    try {
+      const value = json ? JSON.parse(json) : null;
+      return value && value.kind === kind ? value : null;
+    } catch {
+      return null;
+    }
+  };
+  const selector = readSnapshotModule.createProjectionActionSelector({
+    parseDiscardTurnHandoff(json) { return parseKind(json, "discard_turn_handoff"); },
+    parseTurnEndCheckpoint(json) { return parseKind(json, "turn_end_checkpoint"); },
+    parseRecoveryCheckpoint(json) { return parseKind(json, "recovery_checkpoint"); },
+    parseDefeatHandoffCheckpoint(json) { return parseKind(json, "defeat_handoff"); },
+    parseJudgementEffectiveCheckpoint(json) { return parseKind(json, "judgement_effective_checkpoint"); },
+    parseBotActionCheckpoint(json) { return parseKind(json, "bot_action_checkpoint"); },
+    parsePersistedPending(json) {
+      try {
+        const value = json ? JSON.parse(json) : null;
+        return value && ["turn_end_checkpoint", "recovery_checkpoint", "defeat_handoff",
+          "judgement_effective_checkpoint", "bot_action_checkpoint", "discard_turn_handoff"].includes(value.kind)
+          ? null : value;
+      } catch {
+        return null;
+      }
+    },
+    actionPlayerIdForPending(_room, pending) { return pending?.actorId ?? "seat-a"; },
+    nextGeneralSelector() { return null; },
+  });
+  const projectionPlayers = [{ id: "seat-a" }, { id: "seat-b" }];
+  const baseRoom = { status: "playing", phase: "response", pending_json: "{\"kind\":\"response\",\"actorId\":\"seat-a\"}" };
+
+  const unknownProtected = selector({ room: { ...baseRoom, pending_json: "{\"kind\":\"future_kind\"}" }, projectionPlayers, mode: "protected" });
+  assert.deepEqual(unknownProtected, { kind: "invalid" });
+  const foreignOwner = selector({ room: { ...baseRoom, pending_json: "{\"kind\":\"response\",\"actorId\":\"outside\"}" }, projectionPlayers, mode: "protected" });
+  assert.deepEqual(foreignOwner, { kind: "invalid" });
+  const legacyUnknown = selector({ room: { ...baseRoom, pending_json: "{\"kind\":\"future_kind\"}" }, projectionPlayers, mode: "legacy" });
+  assert.deepEqual(legacyUnknown, {
+    kind: "selected",
+    facts: { actualActionPlayerId: "seat-a", heroSelectionPlayerId: null, projectedActionPlayerId: "seat-a" },
+  });
+});
+
+test("WP2-B explicit read returns the coherent full snapshot from one metadata/full pair", async () => {
+  const room = wp2aRoom();
+  const metadataPlayers = [
+    { id: "member-1", room_id: "room-1", seat: 0, connected_at: 100, controller_type: "human", is_test_player: 0, credential_match: 1 },
+    { id: "bot-1", room_id: "room-1", seat: 1, connected_at: 120, controller_type: "bot", is_test_player: 0, credential_match: 0 },
+  ];
+  const players = [
+    { ...metadataPlayers[0], token_hash: "member-hash" },
+    { ...metadataPlayers[1], token_hash: "other-hash" },
+  ];
+  const { database, batches } = wp2aDatabase(async (statements) => statements.length === 4 ? [
+    wp2aResult([wp2aControl()]), wp2aResult([room]), wp2aResult(metadataPlayers), wp2aResult([]),
+  ] : [
+    wp2aResult([room]), wp2aResult(players), wp2aResult([]), wp2aResult([wp2aControl()]), wp2aResult([]),
+  ]);
+  const readVersionedRoom = readSnapshotModule.readVersionedRoom;
+  assert.equal(typeof readVersionedRoom, "function");
+
+  const result = await readVersionedRoom(database, {
+    ...wp2aScope(),
+    requestedViewerId: "member-1",
+    selection: "explicit",
+  });
+
+  assert.equal(result.kind, "protected");
+  assert.equal(result.selection, "resolved");
+  assert.equal(result.currentGrant.viewerId, "member-1");
+  assert.equal(result.effectiveViewerId, "member-1");
+  assert.equal(result.snapshot.room, room);
+  assert.equal(batches.length, 2);
+  assert.deepEqual(batches.map((batch) => batch.length), [4, 5]);
+});
+
+test("WP2-B selects deferred viewer once after coherence and filters private submissions", async () => {
+  const room = wp2aRoom({ host_player_id: "test-seat-host", test_room: 1, phase: "play", pending_json: null });
+  const metadataPlayers = [
+    { id: "test-seat-host", room_id: "room-1", seat: 0, connected_at: 10, controller_type: "test", is_test_player: 1, credential_match: 1 },
+    { id: "test-seat-a", room_id: "room-1", seat: 1, connected_at: 11, controller_type: "test", is_test_player: 1, credential_match: 1 },
+    { id: "test-seat-b", room_id: "room-1", seat: 2, connected_at: 12, controller_type: "test", is_test_player: 1, credential_match: 1 },
+    { id: "bot-1", room_id: "room-1", seat: 3, connected_at: 13, controller_type: "bot", is_test_player: 0, credential_match: 0 },
+  ];
+  const players = metadataPlayers.map((player) => ({ ...player, connected_at: player.connected_at + 100,
+    token_hash: player.id === "bot-1" ? "other-hash" : "controller-hash" }));
+  const submissions = [
+    { kind: "shared_response_window", player_id: "test-seat-a", submission_json: "{\"choice\":\"pass\"}" },
+    { kind: "negation_window", player_id: "test-seat-b", submission_json: "{\"choice\":\"negate\"}" },
+    { kind: "shared_response_window", player_id: "test-seat-host", submission_json: "{\"choice\":\"respond\"}" },
+  ];
+  const { database, batches } = wp2aDatabase(async (statements) => statements.length === 4 ? [
+    wp2aResult([wp2aControl()]), wp2aResult([room]), wp2aResult(metadataPlayers),
+    wp2aResult([{ bot_id: "bot-1", status: "pending" }]),
+  ] : [
+    wp2aResult([room]), wp2aResult(players), wp2aResult(submissions), wp2aResult([wp2aControl()]),
+    wp2aResult([{ bot_id: "bot-1", status: "consumed" }]),
+  ]);
+  let selectorCalls = 0;
+  const input = {
+    ...wp2aScope({ credentialHash: "controller-hash", requestedViewerId: null }),
+    selection: "implicit",
+    selectActionOwner({ room: selectedRoom, projectionPlayers, mode }) {
+      selectorCalls += 1;
+      assert.equal(batches.length, 2, "selection follows both coherent reads");
+      assert.equal(selectedRoom, room);
+      assert.equal(mode, "protected");
+      assert.deepEqual(projectionPlayers.map((player) => player.id), ["test-seat-host", "test-seat-a", "test-seat-b", "bot-1"]);
+      return { kind: "selected", facts: {
+        actualActionPlayerId: "test-seat-a", heroSelectionPlayerId: null, projectedActionPlayerId: "test-seat-a",
+      } };
+    },
+  };
+
+  const result = await readSnapshotModule.readVersionedRoom(database, input);
+
+  assert.equal(result.kind, "protected");
+  assert.equal(selectorCalls, 1);
+  assert.equal(result.selection, "deferred_auto");
+  assert.equal(result.effectiveViewerId, "test-seat-a");
+  assert.deepEqual(result.currentGrant, {
+    kind: "test_controller", hostId: "test-seat-host",
+    controlledSeatIds: ["test-seat-a", "test-seat-b", "test-seat-host"],
+    visibilityClass: "seated_private", viewerId: "test-seat-a",
+  });
+  assert.equal(result.eligible, false);
+  assert.deepEqual(result.actionOwner, {
+    actualActionPlayerId: "test-seat-a", heroSelectionPlayerId: null, projectedActionPlayerId: "test-seat-a",
+  });
+  assert.deepEqual(result.snapshot.activeWindowSubmissions, [submissions[0]]);
+  assert.deepEqual(result.overlay.roster.map((row) => row.connectedAt), [110, 111, 112, 113],
+    "the accepted full batch supplies current presence rather than metadata overlay");
+  assert.deepEqual([...result.overlay.latestBotWorkStatus], [["bot-1", "consumed"]],
+    "the accepted full batch supplies current Work status rather than metadata overlay");
+  assert.equal(Object.hasOwn(result, "grant"), false);
+  assert.deepEqual(batches.map((batch) => batch.length), [4, 5]);
+});
+
+test("WP2-B deferred selection falls back only to an authorized seated Host", async () => {
+  async function readWithHostSeat(hostSeat) {
+    const room = wp2aRoom({ host_player_id: "test-seat-host", test_room: 1, phase: "play", pending_json: null });
+    const metadataPlayers = [
+      { id: "test-seat-host", room_id: "room-1", seat: hostSeat, connected_at: 10, controller_type: "test", is_test_player: 1, credential_match: 1 },
+      { id: "test-seat-a", room_id: "room-1", seat: Math.max(1, hostSeat + 1), connected_at: 11, controller_type: "test", is_test_player: 1, credential_match: 1 },
+      { id: "test-seat-b", room_id: "room-1", seat: Math.max(2, hostSeat + 2), connected_at: 12, controller_type: "test", is_test_player: 1, credential_match: 1 },
+      { id: "bot-1", room_id: "room-1", seat: 3, connected_at: 13, controller_type: "bot", is_test_player: 0, credential_match: 0 },
+    ];
+    const players = metadataPlayers.map((player) => ({ ...player,
+      token_hash: player.id === "bot-1" ? "other-hash" : "controller-hash" }));
+    const submissions = [
+      { kind: "shared_response_window", player_id: "test-seat-host", submission_json: "{\"choice\":\"host\"}" },
+      { kind: "shared_response_window", player_id: "test-seat-a", submission_json: "{\"choice\":\"seat-a\"}" },
+      { kind: "negation_window", player_id: "test-seat-b", submission_json: "{\"choice\":\"seat-b\"}" },
+    ];
+    const { database, batches } = wp2aDatabase(async (statements) => statements.length === 4 ? [
+      wp2aResult([wp2aControl()]), wp2aResult([room]), wp2aResult(metadataPlayers), wp2aResult([]),
+    ] : [
+      wp2aResult([room]), wp2aResult(players), wp2aResult(submissions), wp2aResult([wp2aControl()]), wp2aResult([]),
+    ]);
+    let selectorCalls = 0;
+    const result = await readSnapshotModule.readVersionedRoom(database, {
+      ...wp2aScope({ credentialHash: "controller-hash", requestedViewerId: null }),
+      selection: "implicit",
+      selectActionOwner({ projectionPlayers, mode }) {
+        selectorCalls += 1;
+        assert.equal(mode, "protected");
+        assert.ok(projectionPlayers.some((player) => player.id === "bot-1"),
+          "the action owner is a current roster player even though this credential does not control it");
+        return { kind: "selected", facts: {
+          actualActionPlayerId: "bot-1", heroSelectionPlayerId: null, projectedActionPlayerId: "bot-1",
+        } };
+      },
+    });
+    return { result, batches, selectorCalls };
+  }
+
+  const seatedHost = await readWithHostSeat(0);
+  assert.equal(seatedHost.result.kind, "protected");
+  assert.equal(seatedHost.result.effectiveViewerId, "test-seat-host",
+    "an uncontrolled legal action owner uses the original resolver's authorized Host fallback");
+  assert.ok(seatedHost.result.currentGrant.controlledSeatIds.includes("test-seat-host"));
+  assert.deepEqual(seatedHost.result.snapshot.activeWindowSubmissions,
+    [{ kind: "shared_response_window", player_id: "test-seat-host", submission_json: "{\"choice\":\"host\"}" }],
+    "private H/N submissions are filtered to the fallback viewer");
+  assert.equal(seatedHost.selectorCalls, 1);
+  assert.deepEqual(seatedHost.batches.map((batch) => batch.length), [4, 5]);
+
+  const unseatedHost = await readWithHostSeat(-1);
+  assert.deepEqual(unseatedHost.result, { kind: "unavailable", reason: "invalid_control" },
+    "the Host cannot be returned when its identity is not a controlled seated grant");
+  assert.equal(Object.hasOwn(unseatedHost.result, "snapshot"), false);
+  assert.equal(unseatedHost.selectorCalls, 1);
+  assert.deepEqual(unseatedHost.batches.map((batch) => batch.length), [4, 5]);
+});
+
+test("WP2-B retries the entire 4/5 sequence once while pinning the first room UUID", async () => {
+  const room = wp2aRoom();
+  const metadataPlayers = [
+    { id: "member-1", room_id: "room-1", seat: 0, connected_at: 100, controller_type: "human", is_test_player: 0, credential_match: 1 },
+  ];
+  const players = [{ ...metadataPlayers[0], token_hash: "member-hash" }];
+  let metadataReads = 0;
+  let snapshotReads = 0;
+  const { database, batches } = wp2aDatabase(async (statements) => {
+    if (statements.length === 4) {
+      metadataReads += 1;
+      const revision = metadataReads === 1 ? 7 : 9;
+      return [wp2aResult([wp2aControl({ projection_revision: revision })]), wp2aResult([room]),
+        wp2aResult(metadataPlayers), wp2aResult([])];
+    }
+    snapshotReads += 1;
+    const revision = snapshotReads === 1 ? 8 : 9;
+    return [wp2aResult([room]), wp2aResult(players), wp2aResult([]),
+      wp2aResult([wp2aControl({ projection_revision: revision })]), wp2aResult([])];
+  });
+
+  const result = await readSnapshotModule.readVersionedRoom(database, {
+    ...wp2aScope({ expectedRoomId: null }),
+    selection: "explicit",
+  });
+
+  assert.equal(result.kind, "protected");
+  assert.equal(result.effectiveViewerId, "member-1");
+  assert.equal(metadataReads, 2);
+  assert.equal(snapshotReads, 2);
+  assert.deepEqual(batches.map((batch) => batch.length), [4, 5, 4, 5]);
+  assert.ok(batches.slice(1).flat().every((statement) => statement.bindings.includes("room-1")),
+    "every statement after the initial positive fence remains bound to the original UUID");
+});
+
+test("WP2-B stops after two incoherent sequences without selecting or returning a snapshot", async () => {
+  const room = wp2aRoom({ host_player_id: "test-seat-host", test_room: 1, phase: "play", pending_json: null });
+  const metadataPlayers = [
+    { id: "test-seat-host", room_id: "room-1", seat: 0, connected_at: 10, controller_type: "test", is_test_player: 1, credential_match: 1 },
+    { id: "test-seat-a", room_id: "room-1", seat: 1, connected_at: 11, controller_type: "test", is_test_player: 1, credential_match: 1 },
+    { id: "test-seat-b", room_id: "room-1", seat: 2, connected_at: 12, controller_type: "test", is_test_player: 1, credential_match: 1 },
+  ];
+  const players = metadataPlayers.map((player) => ({ ...player, token_hash: "controller-hash" }));
+  let metadataReads = 0;
+  let snapshotReads = 0;
+  let selectorCalls = 0;
+  const { database, batches } = wp2aDatabase(async (statements) => {
+    if (statements.length === 4) {
+      metadataReads += 1;
+      return [wp2aResult([wp2aControl({ projection_revision: metadataReads === 1 ? 7 : 9 })]),
+        wp2aResult([room]), wp2aResult(metadataPlayers), wp2aResult([])];
+    }
+    snapshotReads += 1;
+    return [wp2aResult([room]), wp2aResult(players), wp2aResult([]),
+      wp2aResult([wp2aControl({ projection_revision: snapshotReads === 1 ? 8 : 10 })]), wp2aResult([])];
+  });
+
+  const result = await readSnapshotModule.readVersionedRoom(database, {
+    ...wp2aScope({ credentialHash: "controller-hash", requestedViewerId: null }),
+    selection: "implicit",
+    selectActionOwner() {
+      selectorCalls += 1;
+      return { kind: "selected", facts: {
+        actualActionPlayerId: "test-seat-a", heroSelectionPlayerId: null, projectedActionPlayerId: "test-seat-a",
+      } };
+    },
+  });
+
+  assert.deepEqual(result, { kind: "unavailable", reason: "retry_exhausted" });
+  assert.equal(selectorCalls, 0);
+  assert.deepEqual(batches.map((batch) => batch.length), [4, 5, 4, 5]);
+  assert.equal(metadataReads, 2);
+  assert.equal(snapshotReads, 2);
+  assert.equal(Object.hasOwn(result, "snapshot"), false);
+});
+
+test("WP2-B current full-read grant revocation denies immediately without retry", async () => {
+  const metadataPlayers = [
+    { id: "member-1", room_id: "room-1", seat: 0, connected_at: 100, controller_type: "human", is_test_player: 0, credential_match: 1 },
+  ];
+  const revokedPlayers = [{ ...metadataPlayers[0], token_hash: "revoked-hash" }];
+  const { database, batches } = wp2aDatabase(async (statements) => statements.length === 4 ? [
+    wp2aResult([wp2aControl()]), wp2aResult([wp2aRoom()]), wp2aResult(metadataPlayers), wp2aResult([]),
+  ] : [
+    wp2aResult([wp2aRoom()]), wp2aResult(revokedPlayers), wp2aResult([]), wp2aResult([wp2aControl()]), wp2aResult([]),
+  ]);
+
+  const result = await readSnapshotModule.readVersionedRoom(database, {
+    ...wp2aScope(),
+    selection: "explicit",
+  });
+
+  assert.deepEqual(result, { kind: "denied" });
+  assert.deepEqual(batches.map((batch) => batch.length), [4, 5]);
+  assert.equal(Object.hasOwn(result, "snapshot"), false);
+});
+
+test("WP2-B protected-to-legacy transition is unavailable without a legacy fallback read", async () => {
+  const metadataPlayers = [
+    { id: "member-1", room_id: "room-1", seat: 0, connected_at: 100, controller_type: "human", is_test_player: 0, credential_match: 1 },
+  ];
+  const legacyControl = wp2aControl({ room_protocol: 0, control_protocol: null, lifecycle: null, projection_revision: null });
+  const { database, batches } = wp2aDatabase(async (statements) => statements.length === 4 ? [
+    wp2aResult([wp2aControl()]), wp2aResult([wp2aRoom()]), wp2aResult(metadataPlayers), wp2aResult([]),
+  ] : [
+    wp2aResult([wp2aRoom()]), wp2aResult([{ ...metadataPlayers[0], token_hash: "member-hash" }]),
+    wp2aResult([]), wp2aResult([legacyControl]), wp2aResult([]),
+  ]);
+
+  const result = await readSnapshotModule.readVersionedRoom(database, {
+    ...wp2aScope(),
+    selection: "explicit",
+  });
+
+  assert.deepEqual(result, { kind: "unavailable", reason: "invalid_control" });
+  assert.deepEqual(batches.map((batch) => batch.length), [4, 5]);
+  assert.equal(Object.hasOwn(result, "snapshot"), false);
+});
+
+test("WP2-B returns an initially validated legacy UUID without a full snapshot read", async () => {
+  const legacyControl = wp2aControl({ room_protocol: 0, control_protocol: null, lifecycle: null, projection_revision: null });
+  const { database, batches } = wp2aDatabase([
+    wp2aResult([legacyControl]), wp2aResult([wp2aRoom()]), wp2aResult([]), wp2aResult([]),
+  ]);
+
+  const result = await readSnapshotModule.readVersionedRoom(database, {
+    ...wp2aScope(),
+    selection: "explicit",
+  });
+
+  assert.deepEqual(result, { kind: "legacy", roomUuid: "room-1", protocol: 0 });
+  assert.deepEqual(batches.map((batch) => batch.length), [4]);
+});
+
+test("WP2-B rejects code reuse when the pinned full batch returns a replacement UUID", async () => {
+  const metadataPlayers = [
+    { id: "member-1", room_id: "room-1", seat: 0, connected_at: 100, controller_type: "human", is_test_player: 0, credential_match: 1 },
+  ];
+  const replacementRoom = wp2aRoom({ id: "room-2", host_player_id: "replacement-host" });
+  const { database, batches } = wp2aDatabase(async (statements) => statements.length === 4 ? [
+    wp2aResult([wp2aControl()]), wp2aResult([wp2aRoom()]), wp2aResult(metadataPlayers), wp2aResult([]),
+  ] : [
+    wp2aResult([replacementRoom]),
+    wp2aResult([{ ...metadataPlayers[0], id: "replacement-seat", room_id: "room-2", token_hash: "member-hash" }]),
+    wp2aResult([]), wp2aResult([wp2aControl({ room_uuid: "room-2" })]), wp2aResult([]),
+  ]);
+
+  const result = await readSnapshotModule.readVersionedRoom(database, {
+    ...wp2aScope({ expectedRoomId: null }),
+    selection: "explicit",
+  });
+
+  assert.deepEqual(result, { kind: "unavailable", reason: "invalid_control" });
+  assert.deepEqual(batches.map((batch) => batch.length), [4, 5]);
+  assert.equal(Object.hasOwn(result, "snapshot"), false);
+});
+
+test("WP2-B D1 errors map to unavailable without retry", async () => {
+  const failure = new Error("protected D1 detail must stay internal");
+  const { database, batches } = wp2aDatabase(() => { throw failure; });
+
+  const result = await readSnapshotModule.readVersionedRoom(database, {
+    ...wp2aScope(),
+    selection: "explicit",
+  });
+
+  assert.deepEqual(result, { kind: "unavailable", reason: "error" });
+  assert.equal(batches.length, 1);
+  assert.equal(JSON.stringify(result).includes(failure.message), false);
+});
+
+test("WP2-A controller-public reads expose no private submissions or controller roster entry", async () => {
+  const room = wp2aRoom({ host_player_id: "controller", test_room: 1 });
+  const players = [
+    { id: "controller", room_id: "room-1", seat: -1, connected_at: 10, controller_type: "test", is_test_player: 1, token_hash: "controller-hash" },
+    { id: "bot-1", room_id: "room-1", seat: 0, connected_at: 11, controller_type: "bot", is_test_player: 0, token_hash: "other-hash" },
+  ];
+  const { database } = wp2aDatabase([
+    wp2aResult([room]),
+    wp2aResult(players),
+    wp2aResult([{ kind: "shared_response_window", player_id: "controller", submission_json: "{\"private\":true}" }]),
+    wp2aResult([wp2aControl()]),
+    wp2aResult([]),
+  ]);
+
+  const result = await loadVersionedRoomSnapshot(database, wp2aScope({
+    credentialHash: "controller-hash",
+    requestedViewerId: null,
+    variant: { ...wp2aScope().variant, kind: "observer" },
+  }));
+
+  assert.equal(result.kind, "protected");
+  assert.deepEqual(result.currentGrant, {
+    kind: "test_controller", hostId: "controller", controlledSeatIds: [],
+    viewerId: "controller", visibilityClass: "controller_public",
+  });
+  assert.equal(result.effectiveViewerId, "controller");
+  assert.deepEqual(result.snapshot.activeWindowSubmissions, []);
+  assert.deepEqual(result.overlay.roster, [{ playerId: "bot-1", seat: 0, connectedAt: 11 }]);
+  assert.equal(result.eligible, false);
+});
+
+test("WP2-A classifies legacy, missing, unsupported, malformed and mismatched control without fallback", async () => {
+  const cases = [
+    { name: "missing room and control", control: [], rooms: [], expected: "missing" },
+    { name: "positive protocol-zero legacy", control: [wp2aControl({ room_protocol: 0, control_protocol: null, lifecycle: null, projection_revision: null })], rooms: [wp2aRoom()], expected: "legacy" },
+    { name: "unsupported protocol", control: [wp2aControl({ room_protocol: 2 })], rooms: [wp2aRoom()], expected: "unsupported" },
+    { name: "unsupported control for another room", control: [wp2aControl({ room_uuid: "other-room", room_protocol: 2 })], rooms: [wp2aRoom()], expected: "invalid_control" },
+    { name: "invalid scratch scope", control: [wp2aControl({ invalid_scope: 1 })], rooms: [wp2aRoom()], expected: "invalid_control" },
+    { name: "control missing while room exists", control: [], rooms: [wp2aRoom()], expected: "invalid_control" },
+    { name: "active control UUID mismatch", control: [wp2aControl({ room_uuid: "other-room" })], rooms: [wp2aRoom()], expected: "invalid_control" },
+  ];
+
+  for (const item of cases) {
+    const { database } = wp2aDatabase([
+      wp2aResult(item.control),
+      wp2aResult(item.rooms),
+      wp2aResult([]),
+      wp2aResult([]),
+    ]);
+    const result = await loadVersionedReadMetadata(database, wp2aScope());
+    assert.equal(result.kind, item.expected, item.name);
+    if (result.kind !== "protected") {
+      assert.equal(Object.hasOwn(result, "overlay"), false, `${item.name} has no protected overlay`);
+      assert.equal(Object.hasOwn(result, "snapshot"), false, `${item.name} has no snapshot`);
+    }
+  }
+});
+
+test("WP2-A legacy-only capability performs one schema-compatible UUID lookup", async () => {
+  const { database, batches } = wp2aDatabase([wp2aResult([{ id: "room-1" }])]);
+  const result = await loadVersionedReadMetadata(database, wp2aScope({
+    variant: { ...wp2aScope().variant, schemaCapability: "legacy_only" },
+  }));
+
+  assert.deepEqual(result, { kind: "legacy", roomUuid: "room-1", protocol: 0 });
+  assert.equal(batches.length, 1);
+  assert.equal(batches[0].length, 1);
+  assert.match(batches[0][0].sql, /SELECT id FROM rooms/);
+  assert.doesNotMatch(batches[0][0].sql, /write_protocol|canonical_room_control|bot_work/);
+});
+
+test("WP2-A denies empty credentials and invalid viewers while preserving single-seat membership", async () => {
+  const playerRows = [{ id: "member-1", room_id: "room-1", seat: 0, connected_at: 100, controller_type: "human", is_test_player: 0, credential_match: 1 }];
+  const rows = [
+    wp2aResult([wp2aControl()]), wp2aResult([wp2aRoom()]), wp2aResult(playerRows), wp2aResult([]),
+  ];
+  for (const [name, scope] of [
+    ["empty credential", wp2aScope({ credentialHash: "" })],
+    ["unknown explicit viewer", wp2aScope({ requestedViewerId: "foreign-seat" })],
+    ["empty explicit viewer", wp2aScope({ requestedViewerId: "" })],
+  ]) {
+    const { database } = wp2aDatabase(rows);
+    const result = await loadVersionedReadMetadata(database, scope);
+    assert.deepEqual(result, { kind: "denied" }, name);
+  }
+
+  const { database: invalidScopeDb, batches } = wp2aDatabase(rows);
+  assert.deepEqual(await loadVersionedReadMetadata(invalidScopeDb, wp2aScope({ code: "" })), { kind: "invalid_control" });
+  assert.equal(batches.length, 0, "invalid internal scope is rejected before D1 access");
+});
+
+test("WP2-A propagates D1 errors and leaves the versioned adapter disconnected from live routes", async () => {
+  const failure = new Error("D1 read failed");
+  const { database } = wp2aDatabase(() => { throw failure; });
+  await assert.rejects(loadVersionedReadMetadata(database, wp2aScope()), failure);
+
+  const route = read("../app/api/rooms/route.ts");
+  assert.doesNotMatch(route, /loadVersionedReadMetadata|loadVersionedRoomSnapshot|readVersionedRoom/);
+  assert.match(route, /loadRoomReadSnapshot/);
+});
+
+test("WP2-A empty credential cannot match an empty stored token hash for active submissions", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  sqlite.exec(`
+    CREATE TABLE rooms (id TEXT, code TEXT, pending_json TEXT);
+    CREATE TABLE players (id TEXT, room_id TEXT, seat INTEGER, token_hash TEXT);
+    CREATE TABLE shared_response_window_submissions (room_id TEXT, window_id TEXT, player_id TEXT, submission_json TEXT);
+    CREATE TABLE negation_window_submissions (room_id TEXT, window_id TEXT, player_id TEXT, submission_json TEXT);
+    INSERT INTO rooms VALUES ('room-1', 'ABCDE', '{"kind":"shared_response_window","windowId":"window-1"}');
+    INSERT INTO players VALUES ('empty-token-player', 'room-1', 0, '');
+    INSERT INTO shared_response_window_submissions VALUES ('room-1', 'window-1', 'empty-token-player', '{"choice":"pass"}');
+  `);
+  const database = {
+    prepare(sql) {
+      let bindings = [];
+      return {
+        bind(...nextBindings) { bindings = nextBindings; return this; },
+        all() { return { results: sqlite.prepare(sql).all(...bindings) }; },
+      };
+    },
+    async batch(statements) { return statements.map((statement) => statement.all()); },
+  };
+
+  try {
+    const snapshot = await loadRoomReadSnapshot(database, { code: "ABCDE", credentialHash: "" });
+    assert.deepEqual(snapshot.activeWindowSubmissions, []);
+  } finally {
+    sqlite.close();
+  }
+});
 
 test("FE-18A GameRoom imports the extracted contracts and event helpers", () => {
   const gameRoom = read("../app/components/game/game-room.tsx");
