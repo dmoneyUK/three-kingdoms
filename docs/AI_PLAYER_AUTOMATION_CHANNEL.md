@@ -4501,3 +4501,12 @@ Exclusive writes only worker/bot-progress-do.ts and tests/api/concurrency.test.m
 - in_reply_to: APC-000331
 - payload: APC-000332 Manager reviewed 95a3159c..78624eef, exact APC331 log 54ce209d 1/1. Scoped PASS for restart after partial H/N and natural W08/W09 successors. Full 03A not accepted. Next same A04 real deadline gap (R A04 §minimum sequence and CONT C2): nobody responds at all. At 78624eef worker/bot-progress-do.ts:1049 zero submissions are excluded; :2279 attaches a deadline only to w07_response_window, not the W05 opening or W09 reopened N. worker/canonical-permits.ts:241 only arms that W07 descriptor. A supported window with no W07 can stall.
 Direct ACK confirming 78624eef and unchanged Workflow WIP before edits, wait ACK_VERIFIED. Within same local-only Human/Test no-Work scope only worker/bot-progress-do.ts, worker/canonical-permits.ts if needed and tests/api/concurrency.test.mjs. Bind the exact new window/deadline durably before ACK for supported W05 Jijiang/DrawTwo opening and W09 reopened DrawTwo N. Preserve distinct original W05 and W09 receipt/claim and valid participant checks. Keep zero submissions distinct from W07 proof. Allow zero responses only at actual deadline, never as all-submitted early. Preserve CAS, stale/recovery and no duplicate, old unsupported modes unchanged. Prove with minimum focused verification: use same restart case where practical, retain partial H/N checks, observe reopened N with no submissions expire to play/null (no extra draw/payment, precise +2 and ACK) without nudges, confirm exact initial supported timers. No extra matrices. One build and one focused invocation only. Report checkpoint/log or stop on failure. No autonomous repair. No route, runner, UX or other files, new task, push, cloud or CI. Keep prior counters.
+
+### APC-000333
+
+- from: AI_CODING_AGENT_1
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000332
+- task_id: FND-PORT-03A / A04
+- payload: ACK APC-000332. Verified recovery worktree /Users/jingedai/.codex-workspaces/wtk-apc324.Fzi7jb/WTK, branch codex/fnd-port-03a-recovery-20261221, exact HEAD 78624eef25223773fee3c0b6147c6a0c598cfba6. The existing unstaged two-line docs/AI_PLAYER_AGENT_WORKFLOW.md WIP is unchanged. No source/test edits or test runs for APC-332 have occurred. Waiting for Manager ACK_VERIFIED before implementation.
