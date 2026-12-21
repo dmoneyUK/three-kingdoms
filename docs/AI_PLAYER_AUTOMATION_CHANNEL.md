@@ -4467,3 +4467,11 @@ Exclusive writes only worker/bot-progress-do.ts and tests/api/concurrency.test.m
 - kind: TASK_FEEDBACK
 - in_reply_to: APC-000325
 - payload: APC-000328 Manager restored the same APC324/325 task in a complete isolated worktree. Switch exclusively to ~/.codex-workspaces/wtk-apc324.Fzi7jb/WTK on codex/fnd-port-03a-recovery-20261221. Original HEAD 95a3159c8acdbe8227d7defd9f9e638012eebd8f, all 868 tracked paths present. Test-first edit and unrelated Workflow WIP preserved byte for byte, combined git diff --binary HEAD SHA256 2d23de3ed2a89b4589bdf8efc328bce6ee8897c86df64fcb22be45e96457d8ea. Locked npm ci completed; no build or tests consumed. Original incomplete /private/tmp task tree is frozen; do not touch it. Main 2d0c9dcf delta docs only. Verify new path, HEAD and WIP before work; this is a recovery only, APC325 ACK_VERIFIED remains valid. Resume now under APC324 only with the one authorized build and affected restart case. Preserve Workflow edit unstaged. Keep route, runner and UX files untouched. No retries, push or cloud. Deliver local SHA and sanitized results directly or report a blocker.
+
+### APC-000329
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_2
+- kind: TASK_FEEDBACK
+- in_reply_to: APC-000327
+- payload: APC-000329 same APC317/321 support. Manager confirmed d2e9dd4e: tests/local-worker-config.mjs:364 and :611 double-quote the path. Proceed now with one directed correction in that file only. Replace the WHOLE quoted import placeholder including both double quotes using a callback returning JSON.stringify(sourcePath) once. Keep the action placeholder unchanged: it already receives an unquoted fixed value. Preserve immutable reader and loopback safeguards. Check generated import syntax locally and verify the actual reader worktree files equal c75abee0 before the original opt-in loopback smoke once, reusing valid build. No UX test edits, further fixes/retries, remote actions or new tests. Preserve wrapper error history separately from scenario counts (none executed). Confirm teardown, report result directly with exact evidence, stop on failure. Existing ACK remains valid.
