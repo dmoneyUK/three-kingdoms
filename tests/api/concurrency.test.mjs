@@ -64,6 +64,10 @@ function assertPrivateStateEqual(actual, expected, label) {
   assert.equal(actual === expected, true, label);
 }
 
+function parsePrivateState(value) {
+  try { return typeof value === "string" ? JSON.parse(value) : null; } catch { return null; }
+}
+
 const PORT01C_ROOM_ID = "30000000-0000-4000-8000-000000000010";
 const PORT01C_HOST_ID = "30000000-0000-4000-8000-000000000001";
 const PORT01C_BOT_ID = "30000000-0000-4000-8000-000000000002";
@@ -2221,6 +2225,7 @@ if (process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL) {
 
     const fixture = await openProtectedCanonicalResponseWindow("negation");
     const pendingBefore = query(`SELECT phase || ':' || pending_json FROM rooms WHERE id=${quote(fixture.roomUuid)}`);
+    const negationPendingBefore = parsePrivateState(query(`SELECT pending_json FROM rooms WHERE id=${quote(fixture.roomUuid)}`));
     const ownHandBefore = query(`SELECT hand_json FROM players WHERE id=${quote(fixture.first.actorId)}`);
     const controlBeforeAck = JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
       'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through) FROM canonical_room_control
@@ -2242,6 +2247,11 @@ if (process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL) {
     const submissionBefore = query(`SELECT submission_json FROM negation_window_submissions
       WHERE room_id=${quote(fixture.roomUuid)} AND window_id=${quote(fixture.windowId)}
         AND player_id=${quote(fixture.first.actorId)}`);
+    const negationRoomZonesBefore = parsePrivateState(query(`SELECT json_object('deck',deck_json,'discard',discard_json)
+      FROM rooms WHERE id=${quote(fixture.roomUuid)}`));
+    const negationPlayerZonesBefore = parsePrivateState(query(`SELECT json_group_array(json_object('id',id,'hand',hand_json,
+      'equipment',equipment_json,'judgement',judgement_json)) FROM (SELECT id,hand_json,equipment_json,judgement_json
+        FROM players WHERE room_id=${quote(fixture.roomUuid)} ORDER BY seat,id)`));
     assertPrivateStateEqual(submissionBefore, JSON.stringify(fixture.first.choice),
       "the exact private response remains in its authorized D1 submission row");
     const pending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(fixture.roomUuid)}`));
@@ -2347,61 +2357,6 @@ if (process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL) {
     assert.equal(sharedPermitAfterRestart.data.alarmAt, sharedDeadline,
       "the H deadline Alarm survives same-store Worker restart");
 
-    for (const actorId of sharedFixture.participants) {
-      if (actorId === sharedFixture.first.actorId) continue;
-      const pass = await protectedRoomActAs("decline_response", sharedFixture, actorId,
-        { windowId: sharedFixture.windowId });
-      assert.equal(pass.status, 200, "each remaining eligible H seat records its legal pass after restart");
-    }
-    let sharedSettled = false;
-    const sharedStopAt = Date.now() + 2_000;
-    while (Date.now() < sharedStopAt) {
-      sharedSettled = query(`SELECT phase='play' AND pending_json IS NULL FROM rooms
-        WHERE id=${quote(sharedFixture.roomUuid)}`) === "1";
-      if (sharedSettled) break;
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    assert.equal(sharedSettled, true,
-      "W08/W09 autonomously settle the H no-winner continuation after restart without another client nudge");
-    assert.equal(query(`SELECT json_object('deck',deck_json,'discard',discard_json) FROM rooms
-      WHERE id=${quote(sharedFixture.roomUuid)}`) === sharedRoomBeforeContinuation, true,
-    "the restarted H no-winner continuation preserves deck and discard exactly");
-    assert.equal(query(`SELECT json_group_array(json_object('id',id,'hand',hand_json,'equipment',equipment_json,'judgement',judgement_json))
-      FROM (SELECT id,hand_json,equipment_json,judgement_json FROM players
-        WHERE room_id=${quote(sharedFixture.roomUuid)} ORDER BY seat,id)`) === sharedPlayersBeforeContinuation, true,
-    "the restarted H no-winner continuation preserves every physical player card zone");
-    assert.equal(Number(query(`SELECT COUNT(*) FROM shared_response_window_submissions
-      WHERE room_id=${quote(sharedFixture.roomUuid)} AND window_id=${quote(sharedFixture.windowId)}`)), 0,
-    "the exact H submission rows are retired by W09 after restart");
-    const sharedControlAfterSettlement = JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
-      'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through) FROM canonical_room_control
-      WHERE room_uuid=${quote(sharedFixture.roomUuid)}`));
-    const sharedExpectedCommits = sharedFixture.participants.length + 2;
-    assert.equal(sharedControlAfterSettlement.reserved === sharedControlAfterSettlement.sealed
-      && sharedControlAfterSettlement.sealed === sharedControlAfterSettlement.acked, true,
-    "the restarted H W07/W08/W09 receipts are all sealed and ACKed");
-    assert.equal(sharedControlAfterSettlement.reserved === sharedControlBefore.reserved + sharedExpectedCommits, true,
-      "each H submission plus W08 and W09 commits exactly once after restart");
-    assert.equal(sharedControlAfterSettlement.s === sharedControlBefore.s + sharedExpectedCommits, true,
-      "the restarted H continuation advances scheduling revision exactly once per commit");
-    assert.equal(sharedControlAfterSettlement.p === sharedControlBefore.p + sharedExpectedCommits, true,
-      "the restarted H continuation advances projection revision exactly once per commit");
-    const sharedLastLog = query(`SELECT json_extract(log_json,'$[#-1]') FROM rooms WHERE id=${quote(sharedFixture.roomUuid)}`);
-    const sharedLastEvent = typeof sharedLastLog === "string" && sharedLastLog.startsWith("@event:")
-      ? JSON.parse(sharedLastLog.slice("@event:".length)) : null;
-    assert.equal(sharedLastEvent?.message === "No Attack was provided with Influencing.", true,
-      "the restarted H continuation records its exact no-winner outcome");
-    assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(sharedFixture.roomUuid)}`)), 0,
-      "the restarted H continuation leaves no canonical scratch");
-    assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(sharedFixture.roomUuid)}`)), 0,
-      "the restarted H receipts are reclaimed after ACK");
-    assert.equal(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(sharedFixture.roomUuid)}`)), 0,
-      "the restarted Human/Test H continuation creates no Bot Work");
-    const sharedPermitAfterSettlement = await localCanonicalPermitCall("init", sharedFixture);
-    assert.equal(sharedPermitAfterSettlement.status, 200);
-    assert.equal(sharedPermitAfterSettlement.data.confirmedAckThrough, sharedControlAfterSettlement.acked,
-      "the same H DO owner durably confirms the final W09 ACK watermark");
-
     const pendingAfterRestart = query(`SELECT phase || ':' || pending_json FROM rooms WHERE id=${quote(fixture.roomUuid)}`);
     const submissionAfterRestart = query(`SELECT submission_json FROM negation_window_submissions
       WHERE room_id=${quote(fixture.roomUuid)} AND window_id=${quote(fixture.windowId)}
@@ -2426,33 +2381,132 @@ if (process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL) {
     }
     assert.equal(permitAfterRestart.data.alarmAt, windowDeadline,
       "the exact W07 deadline Alarm survives same-store Worker restart");
-    const resumedNextView = await state(fixture.code, fixture.token, false, eligibleNext);
-    assert.equal(resumedNextView.status, 200);
-    assert.equal(resumedNextView.data.currentAction?.negationWindowId, fixture.windowId);
-    assert.equal(resumedNextView.data.currentAction?.legalActions.includes("respond"), true,
-      "the next executable response obligation is preserved after restart");
 
-    await new Promise((resolve) => setTimeout(resolve, Math.max(0, windowDeadline - Date.now() + 1_500)));
-    const permitAfterNaturalWake = await localCanonicalPermitCall("init", fixture);
-    assert.equal(permitAfterNaturalWake.status, 200, "the native deadline Alarm leaves the canonical owner ready");
-    assert.ok(permitAfterNaturalWake.data.generation > permitAfterRestart.data.generation,
-      "the DO Alarm callback ran naturally after the deadline without a client nudge");
-    assert.equal(permitAfterNaturalWake.data.alarmAt, null,
-      "the one-shot W07 deadline wake is consumed without an immediate retry loop");
-    for (const field of ["allocatedHigh", "coveredThrough", "confirmedAckThrough", "coveredS", "entryCount"]) {
-      assert.equal(permitAfterNaturalWake.data[field], permitAfterRestart.data[field],
-        `the natural deadline wake preserves canonical ${field}`);
+    let sharedSettled = false;
+    let negationAdvanced = false;
+    const continuationStopAt = Math.max(windowDeadline, sharedDeadline) + 1_500;
+    while (Date.now() < continuationStopAt) {
+      const sharedTerminal = query(`SELECT phase='play' AND pending_json IS NULL FROM rooms
+        WHERE id=${quote(sharedFixture.roomUuid)}`) === "1";
+      const sharedAcked = JSON.parse(query(`SELECT json_object('reserved',reserved_high,'sealed',sealed_through,'acked',acked_through)
+        FROM canonical_room_control WHERE room_uuid=${quote(sharedFixture.roomUuid)}`));
+      sharedSettled = sharedTerminal && sharedAcked.reserved === sharedAcked.sealed
+        && sharedAcked.sealed === sharedAcked.acked;
+      const currentNegationPending = parsePrivateState(query(`SELECT pending_json FROM rooms WHERE id=${quote(fixture.roomUuid)}`));
+      const negationAcked = JSON.parse(query(`SELECT json_object('reserved',reserved_high,'sealed',sealed_through,'acked',acked_through)
+        FROM canonical_room_control WHERE room_uuid=${quote(fixture.roomUuid)}`));
+      negationAdvanced = currentNegationPending?.kind === "negation_window"
+        && currentNegationPending.windowId !== fixture.windowId && currentNegationPending.settlement == null
+        && negationAcked.reserved === negationAcked.sealed && negationAcked.sealed === negationAcked.acked;
+      if (sharedSettled && negationAdvanced) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
     }
-    assertPrivateStateEqual(query(`SELECT phase || ':' || pending_json FROM rooms WHERE id=${quote(fixture.roomUuid)}`), pendingBefore,
-      "the deadline wake preserves the window without settling or changing game state");
-    assertPrivateStateEqual(query(`SELECT submission_json FROM negation_window_submissions
-      WHERE room_id=${quote(fixture.roomUuid)} AND window_id=${quote(fixture.windowId)}
-        AND player_id=${quote(fixture.first.actorId)}`), submissionBefore,
-    "the deadline wake preserves the exact W07 submission");
-    assert.deepEqual(JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+    assert.equal(sharedSettled, true,
+      "the expired H window autonomously reaches its no-winner terminal state after restart without a client nudge");
+    assert.equal(negationAdvanced, true,
+      "the expired N window autonomously commits its exact W08/W09 successor after restart without a client nudge");
+    assert.equal(query(`SELECT json_object('deck',deck_json,'discard',discard_json) FROM rooms
+      WHERE id=${quote(sharedFixture.roomUuid)}`) === sharedRoomBeforeContinuation, true,
+    "the restarted H no-winner continuation preserves deck and discard exactly");
+    assert.equal(query(`SELECT json_group_array(json_object('id',id,'hand',hand_json,'equipment',equipment_json,'judgement',judgement_json))
+      FROM (SELECT id,hand_json,equipment_json,judgement_json FROM players
+        WHERE room_id=${quote(sharedFixture.roomUuid)} ORDER BY seat,id)`) === sharedPlayersBeforeContinuation, true,
+    "the restarted H no-winner continuation preserves every physical player card zone");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM shared_response_window_submissions
+      WHERE room_id=${quote(sharedFixture.roomUuid)} AND window_id=${quote(sharedFixture.windowId)}`)), 0,
+    "the exact H submission rows are retired by W09 after restart");
+    const sharedControlAfterSettlement = JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
       'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through) FROM canonical_room_control
-      WHERE room_uuid=${quote(fixture.roomUuid)}`)), controlAfterAck,
-    "the deadline wake does not settle or advance canonical S/P or ACK state");
+      WHERE room_uuid=${quote(sharedFixture.roomUuid)}`));
+    const sharedExpectedCommits = 3;
+    assert.equal(sharedControlAfterSettlement.reserved === sharedControlAfterSettlement.sealed
+      && sharedControlAfterSettlement.sealed === sharedControlAfterSettlement.acked, true,
+    "the restarted H W07/W08/W09 receipts are all sealed and ACKed");
+    assert.equal(sharedControlAfterSettlement.reserved === sharedControlBefore.reserved + sharedExpectedCommits, true,
+      "the H W07 submission plus one W08 and one W09 commit exactly once after restart");
+    assert.equal(sharedControlAfterSettlement.s === sharedControlBefore.s + sharedExpectedCommits, true,
+      "the expired H window advances scheduling revision once for W08 and once for W09");
+    assert.equal(sharedControlAfterSettlement.p === sharedControlBefore.p + sharedExpectedCommits, true,
+      "the expired H window advances projection revision once for W08 and once for W09");
+    const sharedLastLog = query(`SELECT json_extract(log_json,'$[#-1]') FROM rooms WHERE id=${quote(sharedFixture.roomUuid)}`);
+    const sharedLastEvent = typeof sharedLastLog === "string" && sharedLastLog.startsWith("@event:")
+      ? JSON.parse(sharedLastLog.slice("@event:".length)) : null;
+    assert.equal(sharedLastEvent?.message === "No Attack was provided with Influencing.", true,
+      "the restarted H continuation records its exact no-winner outcome");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(sharedFixture.roomUuid)}`)), 0,
+      "the restarted H continuation leaves no canonical scratch");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(sharedFixture.roomUuid)}`)), 0,
+      "the restarted H receipts are reclaimed after ACK");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(sharedFixture.roomUuid)}`)), 0,
+      "the restarted Human/Test H continuation creates no Bot Work");
+    const sharedPermitAfterSettlement = await localCanonicalPermitCall("init", sharedFixture);
+    assert.equal(sharedPermitAfterSettlement.status, 200);
+    assert.equal(sharedPermitAfterSettlement.data.confirmedAckThrough, sharedControlAfterSettlement.acked,
+      "the same H DO owner durably confirms the final W09 ACK watermark");
+
+    const negationPendingAfterWake = parsePrivateState(query(`SELECT pending_json FROM rooms WHERE id=${quote(fixture.roomUuid)}`));
+    assert.equal(negationPendingAfterWake.kind === "negation_window" && negationPendingAfterWake.windowId !== fixture.windowId
+      && negationPendingAfterWake.continuation?.kind === "negation"
+      && negationPendingAfterWake.continuation.negated === !negationPendingBefore.continuation.negated,
+    true, "the deadline successor is the real next Negation window with the correct toggled effect state");
+    const negationControlAfterWake = JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+      'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through) FROM canonical_room_control
+      WHERE room_uuid=${quote(fixture.roomUuid)}`));
+    assert.equal(negationControlAfterWake.reserved === negationControlAfterWake.sealed
+      && negationControlAfterWake.sealed === negationControlAfterWake.acked, true,
+    "the deadline N W08/W09 receipts are both sealed and ACKed after restart");
+    for (const field of ["s", "p", "reserved", "sealed", "acked"]) {
+      assert.equal(negationControlAfterWake[field], controlAfterAck[field] + 2,
+        `the N deadline commits exactly one W08 and one W09 after the acknowledged W07 submission (${field})`);
+    }
+    assert.equal(Number(query(`SELECT COUNT(*) FROM negation_window_submissions WHERE room_id=${quote(fixture.roomUuid)}
+      AND window_id=${quote(fixture.windowId)}`)), 0,
+    "the original N submission row is retired by W09 after restart");
+    const negationRoomZonesAfter = parsePrivateState(query(`SELECT json_object('deck',deck_json,'discard',discard_json)
+      FROM rooms WHERE id=${quote(fixture.roomUuid)}`));
+    const negationPlayerZonesAfter = parsePrivateState(query(`SELECT json_group_array(json_object('id',id,'hand',hand_json,
+      'equipment',equipment_json,'judgement',judgement_json)) FROM (SELECT id,hand_json,equipment_json,judgement_json
+        FROM players WHERE room_id=${quote(fixture.roomUuid)} ORDER BY seat,id)`));
+    const negationCardId = fixture.first.choice.cardIds[0];
+    const negationOwnerBefore = negationPlayerZonesBefore.find((player) => player.id === fixture.first.actorId);
+    const negationOwnerAfter = negationPlayerZonesAfter.find((player) => player.id === fixture.first.actorId);
+    const negationHandBefore = parsePrivateState(negationOwnerBefore?.hand) ?? [];
+    const negationHandAfter = parsePrivateState(negationOwnerAfter?.hand) ?? [];
+    const selectedNegation = negationHandBefore.find((physical) => physical.id === negationCardId);
+    assert.equal(Boolean(selectedNegation && negationOwnerAfter
+      && JSON.stringify(negationHandAfter) === JSON.stringify(negationHandBefore.filter((physical) => physical.id !== negationCardId))),
+    true, "the winning physical Negation is consumed from only its owner's hand exactly once");
+    const expectedNegationDiscard = [...parsePrivateState(negationRoomZonesBefore.discard), selectedNegation];
+    assert.equal(JSON.stringify(negationRoomZonesAfter.deck) === JSON.stringify(negationRoomZonesBefore.deck), true,
+      "the DrawTwo winner settlement does not change the draw deck");
+    assert.equal(JSON.stringify(parsePrivateState(negationRoomZonesAfter.discard)) === JSON.stringify(expectedNegationDiscard), true,
+      "the original DrawTwo and one winning Negation remain in discard with exact physical identity conservation");
+    const expectedNegationPlayers = negationPlayerZonesBefore.map((player) => player.id === fixture.first.actorId
+      ? { ...player, hand: JSON.stringify(parsePrivateState(player.hand).filter((physical) => physical.id !== negationCardId)) } : player);
+    assert.equal(JSON.stringify(negationPlayerZonesAfter) === JSON.stringify(expectedNegationPlayers), true,
+      "all N player card zones change only by the one winning Negation leaving its owner's hand");
+    const negationLog = parsePrivateState(query(`SELECT log_json FROM rooms WHERE id=${quote(fixture.roomUuid)}`));
+    const cancelFactObserved = negationLog.some((entry) => {
+      if (typeof entry !== "string" || !entry.startsWith("@event:")) return false;
+      try {
+        const event = JSON.parse(entry.slice("@event:".length));
+        return event?.publicFact?.category === "EFFECT_CANCELLED"
+          && event.publicFact.effect?.kind === "cancel_effect"
+          && event.publicFact.effect.label === negationPendingBefore.continuation.cardName;
+      } catch { return false; }
+    });
+    assert.equal(cancelFactObserved, true, "the autonomous N successor records the exact public cancellation result");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(fixture.roomUuid)}`)), 0,
+      "the autonomous N successor leaves no canonical scratch");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(fixture.roomUuid)}`)), 0,
+      "the autonomous N successor reclaims its acknowledged permits");
+    assert.equal(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(fixture.roomUuid)}`)), 0,
+      "the autonomous N successor creates no Bot Work");
+    const negationPermitAfterWake = await localCanonicalPermitCall("init", fixture);
+    assert.equal(negationPermitAfterWake.status, 200);
+    assert.equal(negationPermitAfterWake.data.confirmedAckThrough, negationControlAfterWake.acked,
+      "the same N DO owner confirms the final W09 ACK watermark");
+
   });
 }
 

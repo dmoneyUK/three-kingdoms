@@ -2749,8 +2749,9 @@ export class BotProgressAlarm {
     });
   }
 
-  private async consumeCanonicalW07Deadline(identity: BotRoomIdentity, attempt: StoredCanonicalPermitState): Promise<
-    "consumed" | "stale" | "superseded" | "unavailable"
+  private async transferCanonicalW07DeadlineContinuation(identity: BotRoomIdentity,
+    attempt: StoredCanonicalPermitState): Promise<
+    "scheduled" | "consumed" | "stale" | "superseded" | "unavailable"
   > {
     const descriptor = attempt.descriptor;
     if (descriptor.kind !== "w07_response_window" || typeof descriptor.windowId !== "string"
@@ -2763,6 +2764,7 @@ export class BotProgressAlarm {
     const snapshot = snapshotResult.snapshot;
     const control = snapshot.protocol.control;
     const observedWindow = canonicalW07WindowDeadline(snapshot);
+    const continuationWake = canonicalReadyWindowWake(snapshot, this.now(), this.uuid());
     const sameAcknowledgedWindow = observedWindow?.windowId === descriptor.windowId
       && observedWindow.deadlineAt === descriptor.deadlineAt
       && control.lifecycle === "active" && control.protocol === 1 && control.scheduler_initialized === 1
@@ -2770,6 +2772,7 @@ export class BotProgressAlarm {
       && control.projection_revision === descriptor.projectionRevision
       && control.reserved_high === attempt.allocatedHigh && control.sealed_through === attempt.coveredThrough
       && control.acked_through === attempt.confirmedAckThrough
+      && attempt.allocatedHigh === attempt.coveredThrough
       && attempt.coveredThrough === attempt.confirmedAckThrough && attempt.entries.length === 0
       && attempt.ackPending === null && attempt.coveredS === descriptor.schedulingRevision
       && hasCanonicalW07ResponseWindowSnapshot(snapshot, descriptor.deadlineAt - 1);
@@ -2777,15 +2780,30 @@ export class BotProgressAlarm {
 
     return await this.serialized(async () => {
       const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
-      if (!current || current.blocked || current.generation !== attempt.generation) return "superseded" as const;
+      if (!current || current.blocked || current.initState !== "ready" || current.generation !== attempt.generation) {
+        return "superseded" as const;
+      }
       if (current.descriptor.kind !== "w07_response_window" || current.descriptor.windowId !== descriptor.windowId
         || current.descriptor.deadlineAt !== descriptor.deadlineAt || current.confirmedAckThrough !== attempt.confirmedAckThrough
         || current.coveredThrough !== attempt.coveredThrough || current.allocatedHigh !== attempt.allocatedHigh
-        || current.entries.length !== 0 || current.ackPending !== null) return "superseded" as const;
+        || current.coveredS !== control.scheduling_revision || current.descriptor.schedulingRevision !== control.scheduling_revision
+        || current.descriptor.projectionRevision !== control.projection_revision
+        || current.transportState !== "idle" || current.nextWake !== null || current.run !== null
+        || current.ticketId !== null || current.issuedCoveredS !== null || current.ticketKind !== null
+        || current.sendAttempts.length !== 0 || current.retryDue !== null || current.issuedAt !== null
+        || current.finalGraceUntil !== null || current.entries.length !== 0 || current.ackPending !== null
+        || control.reserved_high !== control.sealed_through || control.sealed_through !== control.acked_through
+        || continuationWake !== null && (continuationWake.windowId !== descriptor.windowId
+          || continuationWake.coveredS !== control.scheduling_revision || continuationWake.dueAt < descriptor.deadlineAt)) {
+        return "superseded" as const;
+      }
+      // Transfer an eligible due window to its exact durable W08 wake in the
+      // same fenced storage update that retires the one-shot W07 deadline.
       const next: StoredCanonicalPermitState = { ...current, generation: current.generation + 1,
-        descriptor: { ...current.descriptor, deadlineAt: null }, recoveryDue: null, failures: 0 };
+        descriptor: { ...current.descriptor, deadlineAt: null }, recoveryDue: null, failures: 0,
+        ...(continuationWake ? { transportState: "scheduled" as const, nextWake: continuationWake } : {}) };
       await this.persistCanonicalPermit(next, await this.load(identity));
-      return "consumed" as const;
+      return continuationWake ? "scheduled" as const : "consumed" as const;
     });
   }
 
@@ -2823,30 +2841,33 @@ export class BotProgressAlarm {
       // recoverable without retaining the serializer over I/O.
       const attempt = await this.beginCanonicalPermitAlarmAttempt(identity, record.generation);
       if (!attempt) return;
-      const deadlineDisposition = w07DeadlineDue ? await this.consumeCanonicalW07Deadline(identity, attempt) : "stale";
+      const deadlineDisposition = w07DeadlineDue
+        ? await this.transferCanonicalW07DeadlineContinuation(identity, attempt) : "stale";
       if (deadlineDisposition === "superseded") return;
-      const result = deadlineDisposition === "consumed" ? { status: 200 }
-        : deadlineDisposition === "unavailable" ? { status: 503 }
-          : attempt.initState === "awaiting_latch"
-            ? await this.initializeCanonicalPermit(identity)
-            : attempt.ackPending ? await this.coverAndAckCanonicalPermit(identity)
-              : await this.reconcileCanonicalPermit(identity);
-      if (result.status >= 400) await this.scheduleCanonicalPermitRecovery(identity, attempt.generation);
-      else await this.finishCanonicalPermitAlarmAttempt(identity, attempt.generation);
-      const afterReconcile = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
-      if (result.status < 400 && afterReconcile && !afterReconcile.blocked && afterReconcile.initState === "ready"
-        && !afterReconcile.ackPending && afterReconcile.coveredThrough < afterReconcile.allocatedHigh) {
-        const coverageAttempt = await this.beginCanonicalPermitAlarmAttempt(identity, afterReconcile.generation);
-        if (!coverageAttempt) return;
-        const snapshot = await this.canonicalPermitSnapshot(identity);
-        if (snapshot.kind !== "snapshot" || snapshot.snapshot.protocol.kind !== "protected") {
-          await this.scheduleCanonicalPermitRecovery(identity, coverageAttempt.generation);
-        } else if (snapshot.snapshot.protocol.control.sealed_through > coverageAttempt.confirmedAckThrough) {
-          const covered = await this.coverAndAckCanonicalPermit(identity);
-          if (covered.status >= 400) await this.scheduleCanonicalPermitRecovery(identity, coverageAttempt.generation);
-          else await this.finishCanonicalPermitAlarmAttempt(identity, coverageAttempt.generation);
-        } else {
-          await this.finishCanonicalPermitAlarmAttempt(identity, coverageAttempt.generation);
+      if (deadlineDisposition !== "scheduled") {
+        const result = deadlineDisposition === "consumed" ? { status: 200 }
+          : deadlineDisposition === "unavailable" ? { status: 503 }
+            : attempt.initState === "awaiting_latch"
+              ? await this.initializeCanonicalPermit(identity)
+              : attempt.ackPending ? await this.coverAndAckCanonicalPermit(identity)
+                : await this.reconcileCanonicalPermit(identity);
+        if (result.status >= 400) await this.scheduleCanonicalPermitRecovery(identity, attempt.generation);
+        else await this.finishCanonicalPermitAlarmAttempt(identity, attempt.generation);
+        const afterReconcile = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+        if (result.status < 400 && afterReconcile && !afterReconcile.blocked && afterReconcile.initState === "ready"
+          && !afterReconcile.ackPending && afterReconcile.coveredThrough < afterReconcile.allocatedHigh) {
+          const coverageAttempt = await this.beginCanonicalPermitAlarmAttempt(identity, afterReconcile.generation);
+          if (!coverageAttempt) return;
+          const snapshot = await this.canonicalPermitSnapshot(identity);
+          if (snapshot.kind !== "snapshot" || snapshot.snapshot.protocol.kind !== "protected") {
+            await this.scheduleCanonicalPermitRecovery(identity, coverageAttempt.generation);
+          } else if (snapshot.snapshot.protocol.control.sealed_through > coverageAttempt.confirmedAckThrough) {
+            const covered = await this.coverAndAckCanonicalPermit(identity);
+            if (covered.status >= 400) await this.scheduleCanonicalPermitRecovery(identity, coverageAttempt.generation);
+            else await this.finishCanonicalPermitAlarmAttempt(identity, coverageAttempt.generation);
+          } else {
+            await this.finishCanonicalPermitAlarmAttempt(identity, coverageAttempt.generation);
+          }
         }
       }
     }
