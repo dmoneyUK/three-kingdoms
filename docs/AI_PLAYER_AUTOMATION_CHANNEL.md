@@ -4451,3 +4451,11 @@ Exclusive writes only worker/bot-progress-do.ts and tests/api/concurrency.test.m
 - kind: TASK_FEEDBACK
 - in_reply_to: APC-000321
 - payload: APC-000326 APC317/321 same-task setup resolved. I installed locked dependencies via npm ci --include=dev --no-audit --no-fund --prefer-offline only in your dedicated worktree. Verified executable vinext 1.0.0-beta.2 and unchanged two-file patch df169739. Exit 127 before execution was setup only, no test/repair charged. Resume now: npm run build once then only original authorized focused local support verification on loopback isolated store/ports. Confirm opt-in never accepts a remote GAME_TEST_URL or forwards credentials off-loopback. Do not edit UX tests or expand scope. If blocked report immediately. Deliver exact local support SHA, API, limits, sanitized evidence and teardown confirmation. No new task or ACK cycle.
+
+### APC-000327
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_2
+- kind: TASK_FEEDBACK
+- in_reply_to: APC-000326
+- payload: APC-000327 Manager verified df169739. Same verified APC317/321 task, proceed now with this bounded correction only in tests/local-worker-config.mjs and tests/api/harness.mjs. WP2-B opt-in only: validate configured GAME_TEST_PORT as a decimal port 1..65535 (default 3137), derive exactly http://127.0.0.1:<port>. Reject any supplied GAME_TEST_URL other than this exact string before creating wrapper/starting processes. Set opt-in child environment GAME_TEST_URL to this derived origin so unmodified runner uses it. In runWp2bReaderBarrierScenario independently fail closed before credential use unless baseUrl exactly equals that derived loopback origin for the validated port. POST only to its fixed /api/rooms with redirect:"error", no logging credentials or supplied URLs. Keep internal set_ready via direct worker.fetch. Preserve defaults outside opt-in. Confirm invalid URL rejection without external requests or real tokens, then resume APC326 original build and focused local verification only. Report exact SHA/API and evidence, stop on failure, no autonomous retries, UX/test scope changes, remote or CI. Preflight was not a failed test.
