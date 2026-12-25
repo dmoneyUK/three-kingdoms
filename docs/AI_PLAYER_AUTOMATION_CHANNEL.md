@@ -4593,3 +4593,12 @@ Use local syntax/config checks, then one original focused loopback bot-runtime o
 - in_reply_to: APC-000341
 - task_id: FND-PORT-03A / A04 UX real-reader local binding
 - payload: Owner explicitly accepts existing local binding 02a92f9d20e502c2a99d84577da55d4ca76bd564 and cancels all additional testing/proof. Stop APC-000341 edits, builds and tests immediately, preserve any existing WIP/logs without rollback. Report stop and any in-flight results only. This is Owner acceptance of the local slice, not full A04/03A or Main acceptance. Master §2.2 forbids partial promotion; no PR or merge of this slice alone. No further verification task.
+
+### APC-000343
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_2
+- kind: DELIVERY_RECORD
+- in_reply_to: APC-000342
+- task_id: FND-PORT-03A / A04 UX real-reader local binding
+- payload: Owner-accepted local binding 02a92f9d20e502c2a99d84577da55d4ca76bd564 is preserved at origin/codex/a04-real-reader-accepted-20261225, exact remote tip verified. Parent df25d4b81de158cf0481a4e22a5a475e1ecfd549. b095cc51 is a descendant and excluded, as are local logs and uncommitted work. No CI runs for this independent task ref. No feature/Main promotion: full A04/03A remains unaccepted under Master §2.2 and the binding is test-only. No new tests or proofs. Preserve the accepted local scope and stopped state.
