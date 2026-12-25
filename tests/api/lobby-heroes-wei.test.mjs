@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { derivePublicInteractionNarration } from "../../game/public-activity.ts";
 import { projectPresentationV2 } from "../../game/presentation-v2.ts";
 import { assertPublicOutcomeHasH4Owner } from "./public-outcome-h4-assertions.mjs";
-import { baseUrl } from "./harness.mjs";
+import { baseUrl, runWp2bReaderBarrierScenario } from "./harness.mjs";
 import {
   assert, card, createHumanGame, createHumanSetupGame, createTestGame, createTestLobby, discardIds, distributeLegacy, drainEmptyPrivateDecisions, markReady, normalizeRoomData, openBorrowedSwordScenario, openFankuiAttack, openGanglieAttack, openGanglieGroup, openGuoDamage, openHujiaScenario, passNegationWindows, prepareGuoJudgement, query, quote, request, requestAndSettle, roomCardCount, runBotStep, seedPlayingGame, setDeck, setEquipment, setHand, setJudgement, setTurn, sql, state, takeDamageIfPending, waitForState,
 } from "./test-support.mjs";
@@ -1092,6 +1092,63 @@ registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: returns the committed seat
     "the exact acknowledged permit was retired after receipt validation");
   assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(roomId)}`), "0");
   assert.equal(query(`SELECT COUNT(*) FROM bot_room_scheduler WHERE room_id=${quote(roomId)}`), "0");
+});
+
+registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: proves WP2-B reader retry and side effects on D1", async () => {
+  for (const scenario of ["retry_success", "retry_exhaustion", "same_value_replay"]) {
+    const response = await fetch(`${baseUrl}/__test/canonical`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "create-protected-lobby", hostName: "Reader Barrier Host" }),
+    });
+    const created = await response.json();
+    assert.equal(response.status, 201, protectedApiStatusDiagnostic("reader fixture create", response));
+    const joined = await request("join", { code: created.room.code, name: "Reader Barrier Guest" });
+    assert.equal(joined.status, 201, protectedApiStatusDiagnostic("reader fixture join", joined));
+    const code = created.room.code;
+    const roomUuid = query(`SELECT id FROM rooms WHERE code=${quote(code)}`);
+    const viewerId = joined.data.room.meId;
+    assert.equal(viewerId !== created.room.meId && joined.data.room.players[1].ready === false, true,
+      "the reader fixture is a distinct unready non-host");
+    if (scenario === "same_value_replay") {
+      const ready = await request("set_ready", { code, token: joined.data.token, ready: true });
+      assert.equal(ready.status, 200, protectedApiStatusDiagnostic("reader fixture readiness", ready));
+    }
+    const result = await runWp2bReaderBarrierScenario({ scenario, code, roomUuid, viewerId, guestToken: joined.data.token });
+    assert.equal(result.status, 200, `${scenario}: support status`);
+    const data = result.data;
+    assert.equal(data?.kind === "wp2b_reader_support" && data.scenario === scenario, true, `${scenario}: support result`);
+    assert.equal(data.readerCalls === 1 && data.roomUuidPinned === true, true, `${scenario}: one UUID-pinned reader`);
+    assert.deepEqual(data.batchStatementCounts, scenario === "same_value_replay" ? [4, 5] : [4, 5, 4, 5],
+      `${scenario}: actual metadata/full batches`);
+    const expectedDeltas = scenario === "retry_success" ? [1] : scenario === "retry_exhaustion" ? [1, 1] : [0];
+    assert.deepEqual(data.projectionRevisionDeltas, expectedDeltas, `${scenario}: writer projection changes`);
+    assert.deepEqual(data.readerProjectionRevisionDeltas,
+      scenario === "retry_success" ? [0, 1, 1, 1] : scenario === "retry_exhaustion" ? [0, 1, 1, 2] : [0, 0],
+      `${scenario}: reader observes the fenced revisions`);
+    assert.equal(data.writerProbeReads === expectedDeltas.length * 2
+      && Array.isArray(data.writerTransitions) && data.writerTransitions.length === expectedDeltas.length, true,
+    `${scenario}: separate writer probes and transitions`);
+    for (const [index, transition] of data.writerTransitions.entries()) {
+      assert.equal(transition.acknowledged && transition.roomMeIdMatched && transition.roomCodeMatched
+        && transition.readyStateMatched && transition.beforeFenceMatched && transition.sameRoomUuid
+        && transition.databaseReadyMatched && transition.receiptAcknowledged && transition.fullBatchMatchesReadback
+        && transition.projectionRevisionDelta === expectedDeltas[index]
+        && transition.expectedProjectionRevisionDelta === expectedDeltas[index] && transition.ackedThroughDelta === 1
+        && transition.permitCountAfter === 0 && transition.scratchCountAfter === 0, true,
+      `${scenario}: authenticated writer transition and receipt ${index + 1}`);
+    }
+    assert.equal(data.readerWriteAttempts === 0 && data.readerUnbatchedQueries === 0
+      && data.readerUnknownStatements === 0 && data.nonDatabaseBindingsPassedToReader === 0, true,
+    `${scenario}: reader has no writes or side operations`);
+    assert.equal(data.readerOutcomeMatches === true, true, `${scenario}: expected reader outcome`);
+    if (scenario === "retry_exhaustion") {
+      assert.equal(data.resultKind === "unavailable" && data.resultReason === "retry_exhausted"
+        && data.exhaustedWithoutSnapshot && !data.finalSnapshotMatchesFence, true, "exhaustion returns no snapshot");
+    } else {
+      assert.equal(data.resultKind === "protected" && data.resultReason === null && data.resolvedMemberGrantMatches
+        && data.selectedGuest && data.finalSnapshotMatchesFence, true, `${scenario}: authorized coherent snapshot`);
+    }
+  }
 });
 
 registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: lets an authenticated non-host update readiness with an exact no-op replay", async () => {
