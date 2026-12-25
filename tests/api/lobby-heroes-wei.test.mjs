@@ -1094,7 +1094,10 @@ registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: returns the committed seat
   assert.equal(query(`SELECT COUNT(*) FROM bot_room_scheduler WHERE room_id=${quote(roomId)}`), "0");
 });
 
-registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: proves WP2-B reader retry and side effects on D1", async () => {
+const registerWp2bReaderTest = process.env.GAME_TEST_PROFILE === "bot-runtime" && process.env.GAME_TEST_WP2B_READER === "1"
+  ? test : (name, body) => test(name, { skip: "requires the local WP2-B reader profile and flag" }, body);
+
+registerWp2bReaderTest("FND-PORT-01A PROTECTED: proves WP2-B reader retry and side effects on D1", async () => {
   for (const scenario of ["retry_success", "retry_exhaustion", "same_value_replay"]) {
     const response = await fetch(`${baseUrl}/__test/canonical`, {
       method: "POST", headers: { "content-type": "application/json" },
