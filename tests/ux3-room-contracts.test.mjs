@@ -18,6 +18,252 @@ import "./ux3-public-game-history.test.mjs";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 
+test("WP3-A A01 rejects roster and overlay scope mismatches", async () => {
+  const projection = await import("../app/api/rooms/read-projection.ts").catch((error) => {
+    if (error?.code === "ERR_MODULE_NOT_FOUND") return null;
+    throw error;
+  });
+  assert.ok(projection, "the released WP3-A projection seam exists");
+
+  const freshDto = {
+    serverNow: 50_000,
+    code: "ABCDE",
+    status: "playing",
+    actionPlayerId: null, meId: "seat-a", isHost: true, isTestController: true,
+    players: [
+      { id: "seat-a", name: "A", seat: 0, alive: true, isBot: false, connected: true, botStatus: null },
+      { id: "seat-b", name: "B", seat: 1, alive: true, isBot: true, connected: false, botStatus: "waiting_for_human" },
+    ],
+  };
+  const facts = { roomUuid: "room-a", viewerId: "seat-a", hostId: "seat-a",
+    isTestController: true, controllerOnly: false, sessionPlayerIds: ["seat-a"] };
+  const scope = projection.createViewerProjectionScope(facts);
+  const overlay = {
+    scope,
+    roomStatus: "playing",
+    actionPlayerId: null,
+    controlledPlayerIds: ["seat-a"],
+    roster: [
+      { playerId: "seat-a", seat: 0, connectedAt: 0 },
+      { playerId: "seat-b", seat: 1, connectedAt: 0 },
+    ],
+    latestBotWorkStatus: new Map(),
+  };
+  const split = projection.splitViewerProjection(freshDto, true, scope);
+  assert.equal(split.kind, "viewer_core");
+  assert.equal(Object.hasOwn(split.viewerCore, "serverNow"), false);
+  assert.equal(Object.hasOwn(split.viewerCore.players[0], "connected"), false);
+  assert.equal(Object.hasOwn(split.viewerCore.players[1], "botStatus"), false);
+  assert.equal(projection.assembleViewerProjection(split, overlay, 50_000).kind, "assembled",
+    "the exact current roster remains a valid assembly scope");
+  assert.deepEqual(projection.assembleViewerProjection(split, {
+    ...overlay,
+    roster: [...overlay.roster].reverse(),
+  }, 50_000), { kind: "scope_mismatch" }, "reordered current roster cannot attach to this viewer core");
+  assert.deepEqual(projection.assembleViewerProjection(split, {
+    ...overlay,
+    roster: overlay.roster.map((row, index) => index === 1 ? { ...row, playerId: "other-seat" } : row),
+  }, 50_000), { kind: "scope_mismatch" }, "a different current player identity cannot attach to this viewer core");
+  for (const changed of [
+    {},
+    { roomUuid: "room-b" },
+    { viewerId: "seat-b", sessionPlayerIds: ["seat-a", "seat-b"] },
+    { sessionPlayerIds: ["seat-a", "seat-b"] },
+  ]) {
+    const other = projection.createViewerProjectionScope({ ...facts, ...changed });
+    assert.ok(other);
+    assert.deepEqual(projection.assembleViewerProjection(split, { ...overlay, scope: other }, 50_000),
+      { kind: "scope_mismatch" }, "a distinct invocation or identity cannot attach even with the same roster");
+  }
+  assert.deepEqual(projection.assembleViewerProjection(split, { ...overlay, controlledPlayerIds: [] }, 50_000),
+    { kind: "scope_mismatch" }, "presence must use the exact controlled membership");
+  for (const change of [{ roomStatus: "finished" }, { actionPlayerId: "seat-b" }]) {
+    assert.deepEqual(projection.assembleViewerProjection(split, { ...overlay, ...change }, 50_000),
+      { kind: "scope_mismatch" }, "stable projection facts cannot be replaced by overlay copies");
+  }
+  const wrongViewer = projection.splitViewerProjection({ ...freshDto, meId: "seat-b" }, true, scope);
+  assert.equal(wrongViewer.kind, "viewer_core");
+  assert.deepEqual(projection.assembleViewerProjection(wrongViewer, overlay, 50_000), { kind: "scope_mismatch" });
+  assert.equal(projection.splitViewerProjection(freshDto, true, null).kind, "bypass");
+  assert.ok(Object.isFrozen(scope) && Object.isFrozen(scope.sessionPlayerIds));
+});
+
+test("WP3-A A02 rebuilds strict presence boundaries and current bot status precedence", async () => {
+  const projection = await import("../app/api/rooms/read-projection.ts");
+  const now = 200_000;
+  const sourcePlayers = [
+    { id: "presence-89999", name: "A", seat: 0, alive: true, connected: false, isBot: false, botStatus: null },
+    { id: "presence-90000", name: "B", seat: 1, alive: true, connected: true, isBot: false, botStatus: null },
+    { id: "controlled-stale", name: "C", seat: 2, alive: true, connected: false, isBot: false, botStatus: null },
+    { id: "bot-unsupported", name: "D", seat: 3, alive: true, connected: true, isBot: true, botStatus: null },
+    { id: "bot-failed", name: "E", seat: 4, alive: true, connected: true, isBot: true, botStatus: null },
+    { id: "bot-pending", name: "F", seat: 5, alive: true, connected: true, isBot: true, botStatus: null },
+    { id: "bot-claimed", name: "G", seat: 6, alive: true, connected: true, isBot: true, botStatus: null },
+    { id: "bot-actor", name: "H", seat: 7, alive: true, connected: true, isBot: true, botStatus: null },
+    { id: "bot-waiting", name: "I", seat: 8, alive: true, connected: true, isBot: true, botStatus: null },
+    { id: "human-current", name: "J", seat: 9, alive: true, connected: true, isBot: false, botStatus: null },
+  ];
+  const scope = projection.createViewerProjectionScope({ roomUuid: "room", viewerId: "controlled-stale",
+    hostId: "host", isTestController: false, controllerOnly: false, sessionPlayerIds: ["controlled-stale"] });
+  const dto = { serverNow: now, status: "playing", actionPlayerId: "bot-actor", meId: "controlled-stale",
+    isHost: false, isTestController: false, players: sourcePlayers };
+  const split = projection.splitViewerProjection(dto, true, scope);
+  assert.equal(split.kind, "viewer_core");
+  const overlay = {
+    scope,
+    roomStatus: "playing",
+    actionPlayerId: "bot-actor",
+    controlledPlayerIds: ["controlled-stale"],
+    roster: sourcePlayers.map((player) => ({
+      playerId: player.id,
+      seat: player.seat,
+      connectedAt: player.id === "presence-89999" ? now - 89_999
+        : player.id === "presence-90000" ? now - 90_000
+          : player.id === "controlled-stale" ? now - 500_000 : now,
+    })),
+    latestBotWorkStatus: new Map([
+      ["bot-unsupported", "unsupported"], ["bot-failed", "failed"],
+      ["bot-pending", "pending"], ["bot-claimed", "claimed"], ["bot-actor", "running"],
+      ["human-current", "pending"],
+    ]),
+  };
+  const assembled = projection.assembleViewerProjection(split, overlay, now);
+  assert.equal(assembled.kind, "assembled");
+  assert.deepEqual(assembled.dto.players.map((player) => [player.id, player.connected, player.botStatus]), [
+    ["presence-89999", true, null], ["presence-90000", false, null], ["controlled-stale", true, null],
+    ["bot-unsupported", true, "unsupported"], ["bot-failed", true, "error"],
+    ["bot-pending", true, "thinking"], ["bot-claimed", true, "thinking"],
+    ["bot-actor", true, "thinking"], ["bot-waiting", true, "waiting_for_human"],
+    ["human-current", true, null],
+  ]);
+  const failedActor = projection.assembleViewerProjection(projection.splitViewerProjection({
+    ...dto, actionPlayerId: "bot-failed",
+  }, true, scope), {
+    ...overlay,
+    actionPlayerId: "bot-failed",
+  }, now);
+  assert.equal(failedActor.kind, "assembled");
+  assert.equal(failedActor.dto.players[4].botStatus, "error", "failed runtime status outranks current actor status");
+
+  for (const roomStatus of ["lobby", "finished"]) {
+    const statusOverlay = {
+      ...overlay,
+      roomStatus,
+      latestBotWorkStatus: new Map([["bot-unsupported", "pending"], ["bot-failed", "failed"]]),
+      actionPlayerId: "bot-unsupported",
+    };
+    const statusResult = projection.assembleViewerProjection(projection.splitViewerProjection({
+      ...dto, status: roomStatus, actionPlayerId: "bot-unsupported",
+    }, true, scope), statusOverlay, now);
+    assert.equal(statusResult.kind, "assembled");
+    assert.equal(statusResult.dto.players[3].botStatus, null, `${roomStatus} suppresses bot status`);
+    assert.equal(statusResult.dto.players[4].botStatus, null, `${roomStatus} suppresses bot status`);
+  }
+});
+
+test("WP3-A A03 keeps raw private-proof candidates out of viewer-core admission", async () => {
+  const projection = await import("../app/api/rooms/read-projection.ts");
+  const route = read("../app/api/rooms/route.ts");
+  assert.equal(typeof projection.hasPrivateProofCandidate, "function");
+  const candidateCheck = route.indexOf("const privateProofCandidatePresent = hasPrivateProofCandidate(rawLog)");
+  const splitCall = route.indexOf("const split = splitViewerProjection(freshDto, eligible, projectionScope)");
+  assert.ok(candidateCheck >= 0 && candidateCheck < splitCall,
+    "the route derives candidate eligibility locally before creating a viewer core");
+  assert.match(route, /if\s*\(!eligible\s*\|\|\s*includeAttackDodgeDiagnostics\)\s*return\s+freshDto/,
+    "a candidate returns the complete current fresh DTO without passing private proof values into the split helper");
+  assert.match(route, /const\s+eligible\s*=\s*!privateProofCandidatePresent[\s\S]{0,200}privateStealParticipantResult\s*==\s*null/,
+    "only a request-local boolean reaches the split helper when both private result fields are absent");
+  const now = 10_000;
+  const candidates = [
+    ["lower boundary", `@card:${JSON.stringify({ privateStealParticipantResult: { committedAt: now, eligibleUntil: now + 10_000 } })}`],
+    ["upper boundary", `@card:${JSON.stringify({ privateStealParticipantResult: { committedAt: now - 10_000, eligibleUntil: now } })}`],
+    ["future", `@card:${JSON.stringify({ privateStealParticipantResult: { committedAt: now + 1, eligibleUntil: now + 10_001 } })}`],
+    ["expired", `@card:${JSON.stringify({ privateStealParticipantResult: { committedAt: now - 10_001, eligibleUntil: now - 1 } })}`],
+    ["malformed", "@card:{\"privateStealParticipantResult\":{\"committedAt\":"],
+    ["other viewer", `@card:${JSON.stringify({ privateToPlayerId: "other-viewer", privateStealParticipantResult: { viewerId: "other-viewer" } })}`],
+    ["hidden", `@card:${JSON.stringify({ presentation: false, privateStealResult: { semantics: "PRIVATE_PROVEN" } })}`],
+  ];
+  const freshDto = { serverNow: 10_000, status: "playing", privateStealResult: null,
+    privateStealParticipantResult: null, players: [] };
+  for (const [label, entry] of candidates) {
+    const eligible = !projection.hasPrivateProofCandidate([entry]);
+    assert.equal(eligible, false, `${label} candidate conservatively disables viewer-core split`);
+    const split = projection.splitViewerProjection(freshDto, eligible);
+    assert.equal(split.kind, "bypass", `${label} candidate returns the complete current DTO`);
+    assert.equal(split.dto, freshDto, `${label} candidate preserves the original current projection object`);
+  }
+  assert.equal(projection.hasPrivateProofCandidate(["@card:{malformed unrelated record"]), true,
+    "an unparseable candidate line fails closed because its private fields cannot be classified");
+  assert.equal(projection.hasPrivateProofCandidate(["ordinary public log", "@card:{\"id\":\"public-only\"}"]), false);
+});
+
+test("WP3-A A04 preserves the full serialized fresh projection and fails closed on unclassified fields", async () => {
+  const projection = await import("../app/api/rooms/read-projection.ts");
+  const freshDto = {
+    serverNow: 12_000,
+    code: "ABCDE",
+    status: "playing",
+    meId: "viewer", isHost: true, isTestController: false, actionPlayerId: null,
+    currentAction: { kind: "response", options: [{ providerId: "card", cardId: "physical-card" }] },
+    presentationSnapshot: { rootAction: { eventId: "root-event", resolutionId: "root-resolution" } },
+    presentationV2: { stableBoundary: { kind: "CHOICE", eventId: "choice-event" } },
+    causalEnvelope: { interactionId: "interaction-1", activeFrameId: "frame-1" },
+    timeline: [{ id: "physical-event-1", card: { id: "physical-card" } }],
+    publicPresentationTurn: { epoch: 2, startPublicSequence: 17 },
+    myHand: [{ id: "private-card-1", kind: "Dodge" }],
+    privateStealResult: null,
+    privateStealParticipantResult: null,
+    myRole: undefined,
+    players: [
+      { id: "viewer", name: "VIEWER", seat: 0, hp: undefined, maxHp: null, alive: true,
+        connected: true, isBot: false, botStatus: null },
+      { id: "bot", name: "BOT", seat: 1, hp: 3, maxHp: 4, alive: true,
+        connected: true, isBot: true, botStatus: "error" },
+    ],
+  };
+  const scope = projection.createViewerProjectionScope({ roomUuid: "room", viewerId: "viewer", hostId: "viewer",
+    isTestController: false, controllerOnly: false, sessionPlayerIds: ["viewer"] });
+  const split = projection.splitViewerProjection(freshDto, true, scope);
+  assert.equal(split.kind, "viewer_core");
+  const overlay = {
+    scope,
+    roomStatus: "playing",
+    actionPlayerId: null,
+    controlledPlayerIds: ["viewer"],
+    roster: [
+      { playerId: "viewer", seat: 0, connectedAt: 0 },
+      { playerId: "bot", seat: 1, connectedAt: 11_000 },
+    ],
+    latestBotWorkStatus: new Map([["bot", "failed"]]),
+  };
+  const assembled = projection.assembleViewerProjection(split, overlay, freshDto.serverNow);
+  assert.equal(assembled.kind, "assembled");
+  assert.equal(JSON.stringify(assembled.dto), JSON.stringify(freshDto),
+    "all stable/private/current fields and array order serialize exactly at the same time sample");
+  assert.equal(Object.hasOwn(assembled.dto, "myRole"), true, "undefined own properties remain distinct from null in memory");
+  assert.equal(JSON.stringify(assembled.dto).includes("myRole"), false, "JSON retains the existing omission behavior");
+
+  const addedTimeField = { ...freshDto, projectedAt: freshDto.serverNow };
+  const unknownSplit = projection.splitViewerProjection(addedTimeField, true, scope);
+  assert.equal(unknownSplit.kind, "bypass", "an unclassified changing field disables split admission");
+  assert.equal(unknownSplit.dto, addedTimeField);
+  const route = read("../app/api/rooms/route.ts");
+  assert.match(route, /JSON\.stringify\(assembled\.dto\)\s*===\s*JSON\.stringify\(freshDto\)/,
+    "the live route compares the complete assembled DTO against its direct fresh result before publication");
+});
+
+test("WP3-A A05 projection decomposition stays pure and does not mount a runtime cache or HTTP path", () => {
+  const projection = read("../app/api/rooms/read-projection.ts");
+  const route = read("../app/api/rooms/route.ts");
+  assert.doesNotMatch(projection, /^\s*import\s/m, "the projection module has no module dependencies");
+  assert.doesNotMatch(projection, /\b(?:D1Database|prepare\s*\(|batch\s*\(|fetch\s*\(|Request|Response|Headers|Date\.now|caches\.|ViewerCoreCache)\b/,
+    "the projection module has no storage, clock authority, network, or cache access");
+  assert.match(route, /loadRoomReadSnapshot<RoomRow,\s*PlayerRow>\(env\.DB/,
+    "the existing full room snapshot remains the route's canonical producer");
+  assert.doesNotMatch(route, /readVersionedRoom|ViewerCoreCache|projection-cache\.ts/,
+    "WP3-A does not mount WP2-B versioning or a runtime cache");
+});
+
 test("FE-18A GameRoom imports the extracted contracts and event helpers", () => {
   const gameRoom = read("../app/components/game/game-room.tsx");
   const contracts = read("../app/room-session/room-contracts.ts");
