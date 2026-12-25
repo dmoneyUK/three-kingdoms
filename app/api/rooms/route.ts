@@ -4,6 +4,7 @@ import { createSharedResponseWindow, sharedResponseForPlayer } from "../../../ga
 import type { SharedResponseWindowPending } from "../../../game/pending";
 import { responseWindowRows, insertResponseWindowChoice, type ResponseSubmissionTable } from "../private-response-window-store";
 import { loadRoomReadSnapshot, resolveRoomStateViewer, viewerActiveWindowSubmission, type RoomReadSnapshot } from "./read-snapshot";
+import { assembleViewerProjection, createViewerProjectionScope, hasPrivateProofCandidate, splitViewerProjection, type ViewerProjectionOverlay } from "./read-projection";
 import { parsePrivateWindowSubmission, allWindowParticipantsSubmitted, selectFirstValidIntent, SHARED_RESPONSE_SETTLEMENT_LEASE_MS, type PrivateWindowSubmission } from "../../../game/shared-response-window";
 import { provenEntourageDecision, type EntourageInvocation, type EntourageHelper } from "../../../game/entourage-presentation";
 import { env } from "cloudflare:workers";
@@ -10431,6 +10432,10 @@ async function buildRoomProjection(
     requestedViewerId,
     projectedActionPlayerId,
   });
+  const projectionScope = me ? createViewerProjectionScope({
+    roomUuid: room.id, viewerId: me.id, hostId: room.host_player_id,
+    isTestController, controllerOnly, sessionPlayerIds: sessionPlayers.map((player) => player.id),
+  }) : null;
   const ownSharedSubmission = sharedWindow && me
     ? viewerActiveWindowSubmission(snapshot, "shared_response_window", me.id) : null;
   const ownSharedChoice = ownSharedSubmission ? parsePrivateWindowSubmission(ownSharedSubmission.submission_json) : null;
@@ -10574,6 +10579,7 @@ async function buildRoomProjection(
     ...(!concealPrivateTriggerDecision && presentation ? { presentation } : {}),
   };
   const viewerTimeline = roomLogTimeline(rawLog, me?.id, decodedLog);
+  const privateProofCandidatePresent = hasPrivateProofCandidate(rawLog);
   const privateStealResultEvents = viewerTimeline.filter((event) => event.privateStealResult !== undefined);
   const projectedTimeline = viewerTimeline.flatMap((event) => {
     const participantProof = record(event.privateStealParticipantResult);
@@ -10676,7 +10682,7 @@ async function buildRoomProjection(
     players.map((player) => ({ id: player.id, name: player.name, hero: player.hero })),
   );
   const presentationSnapshot = composePresentationSnapshot({ presentationV2, currentAction, actionRevision, viewerId: me?.id ?? null, publicNextDecision, publicDrawPhaseDecision, viewerNegationChoice, publicJudgementPresentations });
-  return {
+  const freshDto = {
     ...(attackDodgeProjectionDiagnostics ? { attackDodgeProjectionDiagnostics } : {}),
     serverNow,
     code: room.code, status: room.status, maxPlayers: room.max_players, isTestController, isTestRoom: Boolean(room.test_room), botDemoEnabled: botDemoEnabled(), testHandPreset: hostTestHandPreset, responseCountdownVisibleAt: concealPrivateTriggerDecision ? 0 : responseCountdownVisibleAt, actionRevision, causalEnvelope, pending: pending && !concealPrivateTriggerDecision && !discardTurnHandoff ? { kind: sharedWindow ? sharedWindow.continuation.mode === "DYING_PEACH" ? "dying" : "response" : responsePending || negationWindow ? "response" : triggerPending ? "trigger" : pending.kind } : null, currentAction, presentationSnapshot,
@@ -10720,6 +10726,29 @@ async function buildRoomProjection(
       return { id: player.id, name: player.name, seat: player.seat, hero: room.status === "heroes" && !(room.test_room && isTestController) && player.role !== "Lord" && player.id !== me?.id ? null : player.hero, generalReady: Boolean(player.hero), ready: Boolean(player.ready), hp: room.status === "heroes" ? null : player.hp, maxHp: room.status === "heroes" ? null : player.max_hp, alive: Boolean(player.alive), connected: viewerPlayerIds.has(player.id) || serverNow - player.connected_at < 90_000, handCount: parse<Card[]>(player.hand_json, []).length, handCards: [], judgementCards: parse<Card[]>(player.judgement_json, []), equipmentCards: equipmentCards(player), attackRange: attackRangeFor(player), distance: me ? attackDistance(players, me.id, player.id) : null, isHost: player.id === room.host_player_id, isTestPlayer: Boolean(player.is_test_player), isBot: player.controller_type === "bot", botStatus, role: player.role === "Lord" || !player.alive || room.status === "finished" || player.id === me?.id ? publicRoleName(player.role) : null };
     }),
   };
+
+  const eligible = !privateProofCandidatePresent
+    && freshDto.privateStealResult == null
+    && freshDto.privateStealParticipantResult == null;
+  if (!eligible || includeAttackDodgeDiagnostics) return freshDto;
+
+  const split = splitViewerProjection(freshDto, eligible, projectionScope);
+  if (split.kind !== "viewer_core") return freshDto;
+  const currentOverlay: ViewerProjectionOverlay = {
+    scope: split.scope,
+    roomStatus: room.status,
+    actionPlayerId: freshDto.actionPlayerId,
+    controlledPlayerIds: [...viewerPlayerIds],
+    roster: players.map((player) => ({ playerId: player.id, seat: player.seat, connectedAt: player.connected_at })),
+    latestBotWorkStatus,
+  };
+  const assembled = assembleViewerProjection<typeof freshDto>(split, currentOverlay, serverNow);
+  if (assembled.kind !== "assembled") return freshDto;
+  try {
+    return JSON.stringify(assembled.dto) === JSON.stringify(freshDto) ? assembled.dto : freshDto;
+  } catch {
+    return freshDto;
+  }
 }
 
 type RoomStateResult = NonNullable<Awaited<ReturnType<typeof roomState>>>;
