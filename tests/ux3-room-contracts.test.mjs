@@ -248,7 +248,7 @@ test("WP3-A A04 preserves the full serialized fresh projection and fails closed 
   assert.equal(JSON.stringify(assembled.dto).includes("myRole"), false, "JSON retains the existing omission behavior");
 
   const addedTimeField = { ...freshDto, projectedAt: freshDto.serverNow };
-  const unknownSplit = projection.splitViewerProjection(addedTimeField, true);
+  const unknownSplit = projection.splitViewerProjection(addedTimeField, true, scope);
   assert.equal(unknownSplit.kind, "bypass", "an unclassified changing field disables split admission");
   assert.equal(unknownSplit.dto, addedTimeField);
   const route = read("../app/api/rooms/route.ts");
