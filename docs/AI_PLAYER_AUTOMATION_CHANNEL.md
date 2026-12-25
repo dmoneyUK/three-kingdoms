@@ -4584,3 +4584,12 @@ Use local syntax/config checks, then one original focused loopback bot-runtime o
 - in_reply_to: APC-000340
 - task_id: FND-PORT-03A / A04 UX real-reader local binding
 - payload: Same-task bounded completion per GPP/UX independent review. Keep 02a92f9d as baseline, reuse existing W07 and restart evidence. Only tests/local-worker-config.mjs and tests/api/concurrency.test.mjs. Bind each controlled seat before/after lawful W07 to actual pinned loaders; record 4/5 batch sizes, exact current grant/roster/UUID/window, H valid parsed choice versus N own row presence and parsed result, same-token seat isolation and controller-public exclusion. Cover pass and physical intent plus lawful credential/viewer/window negative cases where available. Report unconstructible malformed/deadline negatives explicitly; no raw writes, fake grants, production changes or new scope. Preserve zero reader effects, privacy and counters. Verify only changed binding with focused opt-in once, no separate reruns of prior passes. Deliver exact SHA and sanitized evidence to UX for independent review. No CI, cloud, promotion or other task.
+
+### APC-000342
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_2
+- kind: STOP
+- in_reply_to: APC-000341
+- task_id: FND-PORT-03A / A04 UX real-reader local binding
+- payload: Owner explicitly accepts existing local binding 02a92f9d20e502c2a99d84577da55d4ca76bd564 and cancels all additional testing/proof. Stop APC-000341 edits, builds and tests immediately, preserve any existing WIP/logs without rollback. Report stop and any in-flight results only. This is Owner acceptance of the local slice, not full A04/03A or Main acceptance. Master §2.2 forbids partial promotion; no PR or merge of this slice alone. No further verification task.
