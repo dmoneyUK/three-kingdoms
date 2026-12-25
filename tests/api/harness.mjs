@@ -7,6 +7,8 @@ import { pathToFileURL } from "node:url";
 export const baseUrl = process.env.GAME_TEST_URL ?? "http://localhost:3137";
 const testStatePath = process.env.GAME_TEST_STATE_PATH ?? resolve(new URL("../", import.meta.url).pathname, ".wrangler/test-state");
 const d1Directory = pathToFileURL(join(testStatePath, "v3/d1/miniflare-D1DatabaseObject/"));
+const WP2B_READER_SUPPORT_ACTION = "__wp2b_read_support_v1";
+const WP2B_READER_SCENARIOS = new Set(["retry_success", "retry_exhaustion", "same_value_replay"]);
 export const membersByCode = new Map();
 
 export async function drainEmptyPrivateDecisions(code, fallbackToken) {
@@ -78,6 +80,63 @@ export async function request(action, values = {}) {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   throw new Error(`${action} did not return a response`);
+}
+
+/**
+ * @typedef {"retry_success" | "retry_exhaustion" | "same_value_replay"} Wp2bReaderBarrierScenario
+ * @param {Readonly<{
+ *   scenario: Wp2bReaderBarrierScenario,
+ *   code: string,
+ *   roomUuid: string,
+ *   viewerId: string,
+ *   guestToken: string,
+ * }>} input
+ * @returns {Promise<{status: number, data: Record<string, unknown> | null}>}
+ */
+export async function runWp2bReaderBarrierScenario(input) {
+  if (process.env.GAME_TEST_PROFILE !== "bot-runtime" || process.env.GAME_TEST_WP2B_READER !== "1") {
+    throw new Error("WP2-B reader support requires the isolated bot-runtime profile.");
+  }
+  const portValue = process.env.GAME_TEST_PORT ?? "3137";
+  if (!/^\d+$/.test(portValue)) {
+    throw new Error("WP2-B reader support requires a decimal loopback port from 1 through 65535.");
+  }
+  const port = Number(portValue);
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
+    throw new Error("WP2-B reader support requires a decimal loopback port from 1 through 65535.");
+  }
+  const origin = `http://127.0.0.1:${port}`;
+  if (baseUrl !== origin) {
+    throw new Error("WP2-B reader support requires its exact derived loopback origin.");
+  }
+  const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const supportSecret = process.env.GAME_TEST_WP2B_SUPPORT_SECRET;
+  if (typeof supportSecret !== "string" || !uuidPattern.test(supportSecret)) {
+    throw new Error("WP2-B reader support requires a fresh local run secret.");
+  }
+  if (!input || !WP2B_READER_SCENARIOS.has(input.scenario)
+    || typeof input.code !== "string" || !/^[A-Z0-9]{5}$/i.test(input.code)
+    || typeof input.roomUuid !== "string" || !uuidPattern.test(input.roomUuid)
+    || typeof input.viewerId !== "string" || !uuidPattern.test(input.viewerId)
+    || typeof input.guestToken !== "string" || input.guestToken.length < 16 || input.guestToken.length > 256) {
+    throw new Error("WP2-B reader barrier input is invalid.");
+  }
+  const response = await fetch(`${origin}/__test/canonical`, {
+    method: "POST",
+    redirect: "error",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      action: WP2B_READER_SUPPORT_ACTION,
+      supportSecret,
+      scenario: input.scenario,
+      code: input.code,
+      roomUuid: input.roomUuid,
+      viewerId: input.viewerId,
+      guestToken: input.guestToken,
+    }),
+  });
+  const data = await response.json().catch(() => null);
+  return { status: response.status, data: data && typeof data === "object" && !Array.isArray(data) ? data : null };
 }
 
 export async function runBotStep(code, botId, options = {}) {
