@@ -1,6 +1,11 @@
 # UX3 Coding Agent Handover
 
-## UX3-WP3A-D:g2 — D_ACCEPTED_LOCAL/UX3
+## UX3-WP3A-D:g3 — PENDING_MANAGER_REVIEW
+
+- Fast-forwarded the clean task worktree to UX3 `1ebae53ddf0f4a779bd2bc705b5ea6ce6c6babe3`. Main remains `e0e544bc90fccdeb7e9e8938644449673f81def1`. Source correction `0e02fb9148db18638009086bb6bbc84435ce53de` passes the existing valid scope to A04's added-field split. The existing normal split assertion proves viewer-core admission before the bypass and identity checks.
+- A04 ran once with `node --import tsx --test --test-name-pattern='^WP3-A A04' tests/ux3-room-contracts.test.mjs` and passed 1/1 (7 ms, runner 270 ms). Diff-check passed. Earlier evidence below is reused. No production change, additional test, push or remote CI was run. STOP for Manager review.
+
+### Prior g2 disposition — D_ACCEPTED_LOCAL/UX3
 
 - Base and task ref: `f1e5f87404a7310810039f24984bc9ade0aa1f5f` on `codex/ux3-wp3a-d-sync-20261225`. Main `e0e544bc90fccdeb7e9e8938644449673f81def1` is an ancestor. Released route blob `2348aaea11b570aa01c0364a4fd0cdb3bc3f62fe`. Design D22.82/94 and D22.91 fresh scope govern this atomic D unit.
 - Source `03d0f46e1ce44936517d70542535b8029ec4cd0f` adds a frozen per-invocation scope and binds both internal envelopes by object identity. Assembly checks viewer, host/controller flags, exact controlled membership, ordered roster and stable status/action facts. Mismatch returns the direct fresh DTO. The route retains same-sample serialized parity and private-proof bypass.
