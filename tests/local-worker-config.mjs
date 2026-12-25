@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -36,6 +37,7 @@ const LOCAL_ONLY_ENV_KEYS = new Set([
   "GAME_TEST_BOT_TIMING_EXPECT_HEROES",
   "GAME_TEST_EXPECT_TARGET_CARD_ISSUE_LOGS",
   "GAME_TEST_BOT_FLAGS_VARIANT",
+  "GAME_TEST_A04_READER",
 ]);
 const PROFILE_ENV_KEYS = Object.freeze({
   "legacy-api": new Set([
@@ -45,6 +47,7 @@ const PROFILE_ENV_KEYS = Object.freeze({
     "GAME_TEST_BOT_DECK_SEED",
   ]),
   "bot-runtime": new Set([
+    "GAME_TEST_A04_READER",
     "GAME_TEST_BOT_FAST_PACING",
     "GAME_TEST_BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT",
     "GAME_TEST_BOT_DECK_SEED",
@@ -310,6 +313,82 @@ function assertLocalTestConfig(config, profile) {
   }
 }
 
+function createA04ReaderEntry(baseConfigPath) {
+  const readerSha = "36867b6f8397aa36af2a7934533cc88bc9eb8351";
+  const directory = mkdtempSync(join(tmpdir(), "wtk-a04-reader-"));
+  const entry = join(dirname(baseConfigPath), `wtk-a04-reader-${randomUUID()}.js`);
+  try {
+    for (const path of ["read-snapshot.ts", "read-version.ts", "canonical/read-control.ts", "canonical/types.ts"]) {
+      const source = spawnSync("git", ["show", `${readerSha}:app/api/rooms/${path}`], { cwd: REPOSITORY_ROOT, encoding: "utf8" });
+      if (source.status !== 0) fail("The pinned A04 reader is unavailable.");
+      const target = join(directory, path);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, source.stdout);
+    }
+    const source = `
+import worker from "./index.js";
+export { BotProgressAlarm } from "./index.js";
+import { loadVersionedReadMetadata, loadVersionedRoomSnapshot } from ${JSON.stringify(join(directory, "read-snapshot.ts"))};
+export default { ...worker, async fetch(request, env, ctx) {
+  const url = new URL(request.url);
+  if (request.method !== "POST" || url.pathname !== "/__test/a04-reader") return worker.fetch(request, env, ctx);
+  const reply = (data, status = 200) => Response.json(data, { status, headers: { "cache-control": "no-store" } });
+  if (env.WTK_TEST_CAPABILITIES !== "1" || env.WTK_A04_READER !== "1" || url.hostname !== "127.0.0.1") return reply({ kind: "denied" }, 403);
+  try {
+    const body = await request.json();
+    if (!body || typeof body.code !== "string" || typeof body.roomUuid !== "string" || typeof body.viewerId !== "string"
+      || typeof body.token !== "string" || !["shared", "negation"].includes(body.kind)) return reply({ kind: "invalid" }, 400);
+    const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body.token));
+    const credentialHash = Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
+    const scope = { code: body.code, expectedRoomId: body.roomUuid, credentialHash, requestedViewerId: body.viewerId,
+      variant: { kind: "ordinary", schemaCapability: "protocol_aware", projectionSchemaVersion: "a04-local", configVariant: "a04-local" } };
+    let batches = 0, writes = 0;
+    const tracked = new WeakMap();
+    const wrap = (raw, sql) => {
+      const proxy = new Proxy(raw, { get(target, key) {
+        if (key === "bind") return (...args) => wrap(target.bind(...args), sql);
+        return () => { writes++; throw new Error("blocked"); };
+      } });
+      tracked.set(proxy, { raw, sql });
+      return proxy;
+    };
+    const db = { prepare(sql) { return wrap(env.DB.prepare(sql), sql); }, async batch(statements) {
+      const rows = statements.map(s => tracked.get(s));
+      if (rows.some(r => !r || !/^\\s*SELECT\\b/i.test(r.sql))) { writes++; throw new Error("blocked"); }
+      batches++;
+      return env.DB.batch(rows.map(r => r.raw));
+    } };
+    const meta = await loadVersionedReadMetadata(db, scope);
+    const full = await loadVersionedRoomSnapshot(db, scope);
+    const valid = meta.kind === "protected" && full.kind === "protected"
+      && meta.fence.roomUuid === body.roomUuid && full.fence.roomUuid === body.roomUuid
+      && meta.fence.projectionRevision === full.fence.projectionRevision
+      && meta.currentGrant.kind === "test_controller" && full.currentGrant.kind === "test_controller"
+      && meta.effectiveViewerId === body.viewerId && full.effectiveViewerId === body.viewerId
+      && meta.currentGrant.viewerId === body.viewerId && full.currentGrant.viewerId === body.viewerId;
+    const rows = full.kind === "protected" ? full.snapshot.activeWindowSubmissions : [];
+    const selected = rows.filter(r => r.player_id === body.viewerId
+      && r.kind === (body.kind === "shared" ? "shared_response_window" : "negation_window"));
+    let choiceMatches = false;
+    if (selected.length === 1) {
+      const choice = JSON.parse(selected[0].submission_json);
+      choiceMatches = JSON.stringify(choice) === JSON.stringify(body.choice);
+    }
+    return reply({ kind: "a04-reader", valid, batches, writes, selectedRows: selected.length, choiceMatches });
+  } catch { return reply({ kind: "reader-error" }, 503); }
+} };
+`;
+    createRequire(import.meta.url)("esbuild").buildSync({ stdin: { contents: source, resolveDir: dirname(baseConfigPath) },
+      outfile: entry, bundle: true, format: "esm", platform: "neutral", target: "es2022", external: ["./index.js"] });
+    return entry;
+  } catch (error) {
+    rmSync(entry, { force: true });
+    throw error;
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
 export function createLocalWorkerConfig({ profile, sourceEnv = process.env, baseConfigPath = DEFAULT_PRODUCTION_BUILD_CONFIG } = {}) {
   if (!LOCAL_WORKER_PROFILES.includes(profile)) fail(`unsupported profile ${JSON.stringify(profile)}.`);
   const build = inspectProductionBuild(baseConfigPath);
@@ -323,9 +402,18 @@ export function createLocalWorkerConfig({ profile, sourceEnv = process.env, base
   assertLocalTestConfig(config, profile);
   const configPath = join(dirname(baseConfigPath), `wrangler.local-${profile}-${process.pid}-${randomUUID()}.json`);
   const statePath = mkdtempSync(join(tmpdir(), `wtk-${profile}-state-`));
+  let readerEntry;
   try {
+    if (sourceEnv.GAME_TEST_A04_READER === "1") {
+      if (profile !== "bot-runtime" || sourceEnv.CI === "true" || sourceEnv.CI === "1"
+        || resolve(baseConfigPath) !== DEFAULT_PRODUCTION_BUILD_CONFIG) fail("A04 reader requires isolated local bot-runtime.");
+      readerEntry = createA04ReaderEntry(baseConfigPath);
+      config.main = readerEntry.split("/").at(-1);
+      config.vars = { ...config.vars, WTK_A04_READER: "1" };
+    }
     writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, { flag: "wx" });
   } catch (error) {
+    if (readerEntry) rmSync(readerEntry, { force: true });
     rmSync(statePath, { recursive: true, force: true });
     throw error;
   }
@@ -335,6 +423,7 @@ export function createLocalWorkerConfig({ profile, sourceEnv = process.env, base
     if (cleaned) return;
     cleaned = true;
     rmSync(configPath, { force: true });
+    if (readerEntry) rmSync(readerEntry, { force: true });
     rmSync(statePath, { recursive: true, force: true });
   };
   return {

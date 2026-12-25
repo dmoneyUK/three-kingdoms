@@ -50,6 +50,21 @@ async function localCanonicalPermitCall(action, room) {
   return { status: response.status, data: await response.json().catch(() => null) };
 }
 
+async function assertA04RealReader(fixture, kind) {
+  if (process.env.GAME_TEST_A04_READER !== "1") return;
+  const response = await fetch(`${baseUrl}/__test/a04-reader`, {
+    method: "POST", redirect: "error", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ code: fixture.code, roomUuid: fixture.roomUuid, token: fixture.token,
+      viewerId: fixture.first.actorId, kind, choice: fixture.first.choice }),
+  });
+  const result = await response.json();
+  assert.equal(response.status === 200 && result.kind === "a04-reader", true, "the pinned local reader completes");
+  assert.equal(result.valid === true && result.batches === 2 && result.writes === 0, true,
+    "the reader resolves the selected Test viewer without writes");
+  assert.equal(result.selectedRows === 1 && result.choiceMatches === true, true,
+    "the selected viewer's lawful response is present");
+}
+
 async function restartLocalWorker() {
   const controlUrl = process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL;
   const controlToken = process.env.GAME_TEST_WORKER_RESTART_CONTROL_TOKEN;
@@ -1819,12 +1834,13 @@ registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: FND-PORT-03A A04 DrawTwo N
   assert.equal(JSON.parse(winnerBefore.hand).filter((card) => card.id === winningCardId).length, 1,
     "the selected winner owns the exact physical Negation before submission");
 
-  for (const actorId of fixture.participants) {
+  for (const actorId of [winner.actorId, ...fixture.participants.filter(id => id !== winner.actorId)]) {
     const response = actorId === winner.actorId
       ? await protectedRoomActAs("respond", fixture, actorId, { windowId: fixture.windowId,
         providerId: winner.choice.providerId, cardIds: winner.choice.cardIds, cardId: winningCardId })
       : await protectedRoomActAs("decline_response", fixture, actorId, { windowId: fixture.windowId });
     assert.equal(response.status, 200, "each authentic Test seat submits its legal Negation choice or pass");
+    if (actorId === winner.actorId) await assertA04RealReader(fixture, "negation");
   }
 
   let nextWindow = null;
@@ -1986,12 +2002,13 @@ registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: FND-PORT-03A A04 CONT Infl
   assert.equal(Boolean(winnerBefore && typeof winningCardId === "string"), true,
     "the actual eligible Shu responder has a legal physical Attack intent");
 
-  for (const actorId of fixture.participants) {
+  for (const actorId of [winner.actorId, ...fixture.participants.filter(id => id !== winner.actorId)]) {
     const response = actorId === winner.actorId
       ? await protectedRoomActAs("respond", fixture, actorId, { windowId: fixture.windowId,
         providerId: winner.choice.providerId, cardIds: winner.choice.cardIds, cardId: winningCardId })
       : await protectedRoomActAs("decline_response", fixture, actorId, { windowId: fixture.windowId });
     assert.equal(response.status, 200, "each authentic eligible seat records its legal response through the protected route");
+    if (actorId === winner.actorId) await assertA04RealReader(fixture, "shared");
   }
 
   let finalRoom = null;
