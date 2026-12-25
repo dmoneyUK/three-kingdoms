@@ -4,8 +4,9 @@ import { projectPublicJudgementPresentations } from "../../game/public-judgement
 import { composePresentationSnapshot } from "../../game/presentation-snapshot.ts";
 import { buildPresentationClientView } from "../../game/presentation-client.ts";
 import { oathRecipientIds } from "../../game/oath.ts";
+import { hasPrivateProofCandidate } from "../../app/api/rooms/read-projection.ts";
 import {
-  restoreSequentialDyingFixture, advanceNegationWindow, assert, card, createHumanGame, discardIds, openBorrowedSwordScenario, openGanglieGroup, passNegationWindows, prepareGuoJudgement, query, quote, request, requestAndSettle, roomCardCount, setDeck, setEquipment, setHand, setTurn, sql, state, waitForState,
+  restoreSequentialDyingFixture, advanceNegationWindow, assert, card, createHumanGame, discardIds, openBorrowedSwordScenario, openFankuiAttack, openGanglieGroup, passNegationWindows, prepareGuoJudgement, query, quote, request, requestAndSettle, roomCardCount, setDeck, setEquipment, setHand, setTurn, sql, state, waitForState,
 } from "./test-support.mjs";
 
 function authoritativePending(code) {
@@ -3451,4 +3452,54 @@ test("engine-backed Oath exposes a viewer-equal living wounded recipient scope a
   assert.equal(resolved.data.room.players.find((player) => player.id === wounded.id)?.hp, 2);
   assert.equal(resolved.data.room.players.find((player) => player.id === healthy.id)?.hp, 4);
   assert.equal(resolved.data.room.players.find((player) => player.id === defeated.id)?.hp, 0);
+});
+
+test("WP3-A A03 real private acquisition retains participant proof while marking the request ineligible", { timeout: 30_000 }, async () => {
+  const stolen = card("Dodge", "wp3a-private-proof-card", "♣", "J");
+  const game = await openFankuiAttack({ sourceCards: [card("Attack", "wp3a-private-proof-root"), stolen] });
+  const omitDynamicOverlay = (room) => {
+    const stable = { ...room };
+    delete stable.serverNow;
+    stable.players = room.players.map((player) => {
+      const stablePlayer = { ...player };
+      delete stablePlayer.connected;
+      delete stablePlayer.botStatus;
+      return stablePlayer;
+    });
+    return stable;
+  };
+  const before = await assertProjectionMatchesEngine(game.code, game.targetMember.token);
+  assert.equal(before.currentAction.kind, "trigger");
+  assert.ok((before.currentAction.triggerOptions ?? []).length > 0, "the exact private option remains viewer-authorized");
+  const beforeReload = await assertProjectionMatchesEngine(game.code, game.targetMember.token);
+  assert.equal(JSON.stringify(omitDynamicOverlay(before)) === JSON.stringify(omitDynamicOverlay(beforeReload)), true,
+    "CurrentAction, causal IDs, event IDs, PV2, hand and all other stable fields serialize identically across fresh protected reads");
+
+  const acquired = await requestAndSettle("trigger", {
+    code: game.code, token: game.targetMember.token, providerId: "sima_yi_fankui", cardKeys: ["hand:0"],
+  });
+  assert.equal(acquired.status, 200, "private acquisition request succeeds");
+  assert.equal(acquired.data.room.privateStealParticipantResult?.role === "TAKER", true,
+    "the acquiring viewer receives the expected private participant result");
+  assert.equal(acquired.data.room.privateStealParticipantResult?.card?.id === stolen.id, true,
+    "the acquiring viewer receives the selected private card identity");
+  assert.ok(acquired.data.room.presentationSnapshot.cardAcquisitionSettlements.some((entry) => entry.acquisitionKind === "RETALIATION"),
+    "the public H4/PAC acquisition owner remains present in the fresh DTO");
+  const acquiredReload = await assertProjectionMatchesEngine(game.code, game.targetMember.token);
+  assert.equal(JSON.stringify(omitDynamicOverlay(acquired.data.room)) === JSON.stringify(omitDynamicOverlay(acquiredReload)), true,
+    "the complete same-room fresh response preserves serialized omission and visible field parity");
+
+  const formerOwner = (await state(game.code, game.sourceMember.token)).data;
+  assert.equal(formerOwner.privateStealParticipantResult?.role === "FORMER_OWNER", true,
+    "the former owner receives the expected private participant result");
+  assert.equal(formerOwner.privateStealParticipantResult?.card?.id === stolen.id, true,
+    "the former owner receives the selected private card identity");
+  const observer = (await state(game.code, game.members[2].token)).data;
+  assert.equal(observer.privateStealParticipantResult === null, true,
+    "an unrelated observer receives no private participant result");
+  assert.equal(JSON.stringify(observer).includes(stolen.id), false, "the public fresh projection still excludes the hidden card identity");
+
+  const rawLog = JSON.parse(query(`SELECT log_json FROM rooms WHERE code=${quote(game.code)}`));
+  assert.equal(hasPrivateProofCandidate(rawLog), true,
+    "the actual persisted participant proof produces only the conservative request-local eligibility bit");
 });
