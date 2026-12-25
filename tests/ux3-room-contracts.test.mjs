@@ -5,7 +5,8 @@ import test from "node:test";
 
 import { loadRoomReadSnapshot, loadVersionedReadMetadata, loadVersionedRoomSnapshot } from "../app/api/rooms/read-snapshot.ts";
 import * as readSnapshotModule from "../app/api/rooms/read-snapshot.ts";
-import { protectedReadContextMatches } from "../app/api/rooms/read-version.ts";
+import { protectedReadContextMatches, viewerCoreKeyForRead } from "../app/api/rooms/read-version.ts";
+import { ViewerCoreCache } from "../app/api/rooms/projection-cache.ts";
 import {
   appendUniqueEvents,
   describeEvent,
@@ -324,6 +325,236 @@ function wp2aDatabase(resultsOrHandler) {
   };
   return { database, batches };
 }
+
+function wp3bFixture(overrides = {}) {
+  const state = {
+    roomId: "room-1", hostId: "member-1", viewerId: "member-1", revision: 7,
+    connectedAt: 10_000, work: "pending", bot: true, denied: false, log: "[]", now: 100_000,
+    metadataReads: 0, fullReads: 0, builds: 0, gets: 0, clockReads: 0,
+    reserves: 0, publications: 0, published: false, eligible: false, ...overrides,
+  };
+  const cache = new ViewerCoreCache();
+  const access = {
+    get(key) { state.gets++; return cache.get(key); },
+    reserve(key) { state.reserves++; return cache.reserve(key); },
+    publish(ticket, value) { state.publications++; state.published = cache.publish(ticket, value); return state.published; },
+    abort: (ticket) => cache.abort(ticket),
+  };
+  const { database, batches } = wp2aDatabase(async (statements) => {
+    const metadata = statements.length === 4;
+    if (metadata) state.metadataReads++;
+    else state.fullReads++;
+    const revision = state.revisionForBatch?.(metadata, state) ?? state.revision;
+    const room = wp2aRoom({
+      id: state.roomId, host_player_id: state.hostId, phase: "play", pending_json: null, log_json: state.log,
+    });
+    const control = wp2aControl({ room_uuid: state.roomId, projection_revision: revision });
+    const roster = [
+      { id: "member-1", room_id: state.roomId, seat: 0, connected_at: 0, controller_type: "human", is_test_player: 0 },
+      { id: "member-2", room_id: state.roomId, seat: 1, connected_at: 0, controller_type: "human", is_test_player: 0 },
+      { id: "bot-1", room_id: state.roomId, seat: 2, connected_at: state.connectedAt,
+        controller_type: state.bot ? "bot" : "human", is_test_player: 0 },
+    ];
+    const work = state.bot && state.work ? [{ bot_id: "bot-1", status: state.work }] : [];
+    const isMember = (player) => !state.denied && player.id === state.viewerId;
+    if (metadata) return [
+      wp2aResult([control]), wp2aResult([room]),
+      wp2aResult(roster.map((player) => ({ ...player, credential_match: Number(isMember(player)) }))),
+      wp2aResult(work),
+    ];
+    return [wp2aResult([room]),
+      wp2aResult(roster.map((player) => ({ ...player, token_hash: isMember(player) ? "member-hash" : "other-hash" }))),
+      wp2aResult([]), wp2aResult([control]), wp2aResult(work)];
+  });
+  async function read(inputOverrides = {}) {
+    const input = { ...wp2aScope({
+      expectedRoomId: state.roomId, requestedViewerId: state.viewerId,
+    }), selection: "explicit", ...inputOverrides };
+    return readSnapshotModule.readVersionedViewerProjection(database, input, {
+      cache: access,
+      now() { state.clockReads++; return state.now; },
+      async project(full, serverNow) {
+        const build = ++state.builds;
+        state.eligible = full.eligible;
+        await state.beforeProject?.(full, build);
+        const grant = full.currentGrant;
+        return {
+          serverNow, code: full.snapshot.room.code, status: full.snapshot.room.status,
+          isTestController: false, isHost: grant.viewerId === grant.hostId, meId: grant.viewerId,
+          actionPlayerId: null, privateStealResult: null, privateStealParticipantResult: null,
+          players: full.snapshot.players.map((player) => {
+            const isBot = player.controller_type === "bot";
+            const status = full.overlay.latestBotWorkStatus.get(player.id);
+            const botStatus = !isBot || full.snapshot.room.status === "lobby" || full.snapshot.room.status === "finished" ? null
+              : status === "unsupported" ? "unsupported" : status === "failed" ? "error"
+                : status === "pending" || status === "claimed" ? "thinking" : "waiting_for_human";
+            return {
+              id: player.id, seat: player.seat, alive: true,
+              connected: grant.controlledSeatIds.includes(player.id) || serverNow - player.connected_at < 90_000,
+              isBot, botStatus,
+            };
+          }),
+        };
+      },
+    });
+  }
+  return { state, cache, database, batches, read };
+}
+
+test("WP3-B B01/B04 authorizes before an exact hit and rebuilds only current overlay", async () => {
+  const fixture = wp3bFixture();
+  const first = await fixture.read();
+  assert.equal(first.kind, "projected");
+  assert.deepEqual(fixture.batches.map((batch) => batch.length), [4, 5]);
+  assert.equal(fixture.state.builds, 1);
+  assert.deepEqual({ eligible: fixture.state.eligible, reserves: fixture.state.reserves,
+    publications: fixture.state.publications, published: fixture.state.published },
+  { eligible: true, reserves: 1, publications: 1, published: true }, "the first eligible build is admitted");
+  assert.equal(first.dto.players[2].connected, false);
+  assert.equal(first.dto.players[2].botStatus, "thinking");
+
+  fixture.state.connectedAt = 10_001;
+  fixture.state.work = "failed";
+  const hit = await fixture.read();
+  assert.equal(hit.kind, "projected");
+  assert.deepEqual(fixture.batches.map((batch) => batch.length), [4, 5, 4]);
+  assert.equal(fixture.state.builds, 1, "an exact hit never reads or rebuilds the full snapshot");
+  assert.equal(hit.dto.players[2].connected, true, "presence uses the current metadata at the strict boundary");
+  assert.equal(hit.dto.players[2].botStatus, "error", "current work status is overlaid");
+  fixture.state.denied = true;
+  const gets = fixture.state.gets;
+  assert.deepEqual(await fixture.read(), { kind: "denied" });
+  assert.equal(fixture.state.gets, gets, "revocation is checked before any cache lookup");
+  assert.equal(fixture.state.clockReads, 2);
+});
+
+test("WP3-B B02 current revision, viewer, grant, UUID and variants isolate cached values", async () => {
+  const fixture = wp3bFixture();
+  assert.equal((await fixture.read()).kind, "projected");
+  for (const change of [
+    { revision: 8 },
+    { hostId: "member-2" },
+    { viewerId: "member-2" },
+    { roomId: "room-2" },
+    { bot: false },
+  ]) {
+    Object.assign(fixture.state, change);
+    const builds = fixture.state.builds;
+    assert.equal((await fixture.read()).kind, "projected");
+    assert.equal(fixture.state.builds, builds + 1, "a changed current identity cannot reuse the previous core");
+  }
+  for (const variant of [
+    { kind: "ordinary", schemaCapability: "protocol_aware", projectionSchemaVersion: "projection-v2", configVariant: "standard" },
+    { kind: "ordinary", schemaCapability: "protocol_aware", projectionSchemaVersion: "projection-v2", configVariant: "other" },
+  ]) {
+    const builds = fixture.state.builds;
+    assert.equal((await fixture.read({ variant })).kind, "projected");
+    assert.equal(fixture.state.builds, builds + 1, "schema and configuration partition the core");
+  }
+  const gets = fixture.state.gets;
+  const audit = { ...wp2aScope().variant, kind: "audit" };
+  assert.equal((await fixture.read({ variant: audit })).kind, "projected");
+  assert.equal(fixture.state.gets, gets, "nonordinary projections bypass the cache");
+});
+
+test("WP3-B B03 late publication cannot replace a newer accepted fence", async () => {
+  const fixture = wp3bFixture();
+  let release;
+  let started;
+  const entered = new Promise((resolve) => { started = resolve; });
+  const gate = new Promise((resolve) => { release = resolve; });
+  fixture.state.beforeProject = async (_full, build) => {
+    if (build === 1) { started(); await gate; }
+  };
+  const older = fixture.read();
+  await entered;
+  fixture.state.revision = 8;
+  const newer = await fixture.read();
+  assert.equal(newer.kind, "projected");
+  release();
+  assert.equal((await older).kind, "projected", "the older request may finish at its own read fence");
+  const builds = fixture.state.builds;
+  assert.equal((await fixture.read()).kind, "projected");
+  assert.equal(fixture.state.builds, builds, "the late older ticket did not replace the newer core");
+  assert.equal(fixture.cache.stats().reservations, 0);
+});
+
+test("WP3-B B03 invalid cached scope falls back and failed projection aborts its reservation", async () => {
+  const fixture = wp3bFixture();
+  let key;
+  fixture.state.beforeProject = (full) => { key = viewerCoreKeyForRead(full); };
+  assert.equal((await fixture.read()).kind, "projected");
+  const invalid = wp3bFixture();
+  const ticket = invalid.cache.reserve(key);
+  assert.ok(ticket, "the controlled invalid entry can be reserved");
+  assert.equal(invalid.cache.publish(ticket, { status: "playing", actionPlayerId: null, players: [] }), true);
+  const result = await invalid.read();
+  assert.equal(result.kind, "projected");
+  assert.equal(result.dto.players.length, 3, "a mismatched cached roster is never returned");
+  assert.deepEqual(invalid.batches.map((batch) => batch.length), [4, 5]);
+
+  const failure = wp3bFixture({ beforeProject() { throw new Error("projection failed"); } });
+  assert.deepEqual(await failure.read(), { kind: "unavailable", reason: "error" });
+  assert.equal(failure.cache.stats().reservations, 0, "a failed build releases its exact reservation");
+  assert.equal(failure.cache.stats().slots, 0);
+});
+
+test("WP3-B B04 proof candidates bypass admission at every time boundary", async () => {
+  const fixture = wp3bFixture({ log: '@invalid' });
+  for (const log of [
+    JSON.stringify(['@card:{"privateStealResult":{"committedAt":100000}}']),
+    JSON.stringify(['@card:{"privateStealParticipantResult":{"eligibleUntil":100000}}']),
+    JSON.stringify(['@card:{malformed']),
+    "{malformed",
+  ]) {
+    fixture.state.log = log;
+    for (const now of [99_999, 100_000, 110_000]) {
+      fixture.state.now = now;
+      const builds = fixture.state.builds;
+      assert.equal((await fixture.read()).kind, "projected");
+      assert.equal(fixture.state.builds, builds + 1);
+      assert.equal(fixture.cache.stats().slots, 0, "proof candidates are never retained");
+    }
+  }
+});
+
+test("WP3-B B05 concurrent calls do not share in-flight work", async () => {
+  const fixture = wp3bFixture();
+  let release;
+  let started;
+  const entered = new Promise((resolve) => { started = resolve; });
+  const gate = new Promise((resolve) => { release = resolve; });
+  fixture.state.beforeProject = async (_full, build) => {
+    if (build === 1) { started(); await gate; }
+  };
+  const first = fixture.read();
+  await entered;
+  const second = await fixture.read();
+  assert.equal(second.kind, "projected", "the second request completes without waiting on the first");
+  assert.equal(fixture.state.builds, 2);
+  release();
+  const completed = await first;
+  assert.ok(JSON.stringify(completed.dto) === JSON.stringify(second.dto), "independent requests return the same wire projection");
+  assert.equal((await fixture.read()).kind, "projected");
+  assert.deepEqual(fixture.batches.map((batch) => batch.length), [4, 5, 4, 5, 4]);
+});
+
+test("WP3-B B06 bounded reader retry reuses the first metadata and publishes only the accepted fence", async () => {
+  const fixture = wp3bFixture({
+    revisionForBatch(metadata, state) {
+      if (state.metadataReads === 1) return metadata ? 7 : 8;
+      return 9;
+    },
+  });
+  assert.equal((await fixture.read()).kind, "projected");
+  assert.deepEqual(fixture.batches.map((batch) => batch.length), [4, 5, 4, 5]);
+  assert.equal(fixture.state.builds, 1);
+  fixture.state.revision = 9;
+  assert.equal((await fixture.read()).kind, "projected");
+  assert.deepEqual(fixture.batches.map((batch) => batch.length), [4, 5, 4, 5, 4]);
+  assert.equal(fixture.state.builds, 1);
+  assert.ok(fixture.cache.stats().bytes > 0, "the bounded U2 cache contains serialized derived bytes");
+});
 
 test("WP2-A protected metadata comparison matches exact fence, grant and projection scope", () => {
   const metadata = {

@@ -1,4 +1,29 @@
 import type { RoomReadSnapshot } from "./read-snapshot";
+import type { ViewerCoreCache, ViewerCoreKey } from "./projection-cache";
+
+/** The caller owns the one per-isolate cache. Readers never create one. */
+export type ProjectionCacheAccess = Pick<ViewerCoreCache, "get" | "reserve" | "publish" | "abort">;
+
+/** Only current, resolved and explicitly eligible reader metadata can name a core. */
+export function viewerCoreKeyForRead(metadata: ProtectedReadMetadata): ViewerCoreKey | null {
+  if (metadata.selection !== "resolved" || !metadata.eligible) return null;
+  const grant = metadata.currentGrant;
+  if (grant.kind !== "member" || grant.visibilityClass !== "seated_private"
+    || !metadata.effectiveViewerId || grant.viewerId !== metadata.effectiveViewerId
+    || grant.controlledSeatIds.length !== 1 || grant.controlledSeatIds[0] !== grant.viewerId
+    || !grant.hostId || metadata.fence.protocol !== 1
+    || !Number.isSafeInteger(metadata.fence.projectionRevision) || metadata.fence.projectionRevision < 0) return null;
+  return {
+    roomUuid: metadata.fence.roomUuid,
+    protocol: metadata.fence.protocol,
+    projectionRevision: metadata.fence.projectionRevision,
+    effectiveViewerId: metadata.effectiveViewerId,
+    visibilityScope: JSON.stringify([grant.kind, grant.hostId, grant.controlledSeatIds, grant.viewerId, grant.visibilityClass]),
+    projectionSchemaVersion: metadata.projectionSchemaVersion,
+    projectionMode: metadata.projectionMode,
+    configVariant: metadata.configVariant,
+  };
+}
 
 export type ReadVariant = Readonly<{
   kind: "ordinary" | "audit" | "observer" | "trace";

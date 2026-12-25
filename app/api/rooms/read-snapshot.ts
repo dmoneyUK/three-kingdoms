@@ -1,19 +1,31 @@
 import { prepareReadControl, validateReadControl } from "./canonical/read-control";
 import type { Control, ReadControlRow } from "./canonical/types";
 import {
+  assembleViewerProjection,
+  createViewerProjectionScope,
+  hasPrivateProofCandidate,
+  splitViewerProjection,
+  type ViewerProjectionCore,
+  type ViewerProjectionOverlay,
+} from "./read-projection";
+import {
   isReadRecord,
   isTestControllerPlayer,
   protectedMetadata,
   protectedReadContextMatches,
   resolveProtectedGrant,
+  viewerCoreKeyForRead,
 } from "./read-version";
 import type {
   LegacyRead,
   ProjectionActionResult,
   ProjectionActionSelector,
+  ProjectionCacheAccess,
+  ProtectedRoomSnapshot,
   ReadFence,
   ReadScope,
   ReadTerminal,
+  ResolvedReadMetadata,
   VersionedMetadataResult,
   VersionedPlayerIdentity,
   VersionedReadInput,
@@ -413,6 +425,15 @@ export async function readVersionedRoom<
   TRoom extends VersionedRoomRow & { phase: string | null; pending_json: string | null },
   TPlayer extends VersionedPlayerIdentity & { token_hash: string },
 >(database: D1Database, input: VersionedReadInput<TRoom, TPlayer>): Promise<VersionedRoomResult<TRoom, TPlayer>> {
+  return readVersionedRoomFromMetadata(database, input);
+}
+
+// A supplied first batch must have been read with this request's input by the
+// caller below. Subsequent batches always use the same pinned scope and retry.
+async function readVersionedRoomFromMetadata<
+  TRoom extends VersionedRoomRow & { phase: string | null; pending_json: string | null },
+  TPlayer extends VersionedPlayerIdentity & { token_hash: string },
+>(database: D1Database, input: VersionedReadInput<TRoom, TPlayer>, initialMetadata?: VersionedMetadataResult): Promise<VersionedRoomResult<TRoom, TPlayer>> {
   const scope: ReadScope = {
     code: input.code,
     expectedRoomId: input.expectedRoomId,
@@ -431,7 +452,8 @@ export async function readVersionedRoom<
     const metadataScope = attempt === 0 ? scope : { ...scope, expectedRoomId: pinnedRoomId };
     let metadata: VersionedMetadataResult;
     try {
-      metadata = await loadVersionedReadMetadata(database, metadataScope);
+      metadata = attempt === 0 && initialMetadata
+        ? initialMetadata : await loadVersionedReadMetadata(database, metadataScope);
     } catch {
       return unavailableRead("error");
     }
@@ -517,6 +539,134 @@ export async function readVersionedRoom<
     };
   }
   return unavailableRead("retry_exhausted");
+}
+
+type ProjectionRecord = Record<string, unknown>;
+
+function projectionScopeForRead(metadata: ResolvedReadMetadata) {
+  if (!viewerCoreKeyForRead(metadata)) return null;
+  const grant = metadata.currentGrant;
+  return createViewerProjectionScope({
+    roomUuid: metadata.fence.roomUuid,
+    viewerId: metadata.effectiveViewerId,
+    hostId: grant.hostId,
+    isTestController: grant.kind === "test_controller",
+    controllerOnly: grant.visibilityClass === "controller_public",
+    sessionPlayerIds: grant.controlledSeatIds,
+  });
+}
+
+function projectionOverlayForRead(
+  metadata: ResolvedReadMetadata,
+  core: ProjectionRecord,
+  scope = projectionScopeForRead(metadata),
+): ViewerProjectionOverlay | null {
+  if (!scope || typeof core.status !== "string"
+    || core.actionPlayerId !== null && typeof core.actionPlayerId !== "string") return null;
+  return {
+    scope,
+    roomStatus: core.status,
+    actionPlayerId: core.actionPlayerId,
+    controlledPlayerIds: metadata.currentGrant.controlledSeatIds,
+    roster: metadata.overlay.roster,
+    latestBotWorkStatus: metadata.overlay.latestBotWorkStatus,
+  };
+}
+
+function hasUncacheableProof(log: string | null): boolean {
+  if (log === null) return false;
+  try {
+    const entries: unknown = JSON.parse(log);
+    return !Array.isArray(entries) || entries.some((entry) => typeof entry !== "string")
+      || hasPrivateProofCandidate(entries);
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Inactive GET composition. The caller must supply the single isolate-local
+ * cache and the actual projector. No live route currently invokes this.
+ * Each call performs its own authorization read; only completed JSON is shared.
+ */
+export async function readVersionedViewerProjection<
+  TRoom extends VersionedRoomRow & { phase: string | null; pending_json: string | null; log_json: string | null },
+  TPlayer extends VersionedPlayerIdentity & { token_hash: string },
+  T extends ProjectionRecord,
+>(database: D1Database, input: VersionedReadInput<TRoom, TPlayer>, options: Readonly<{
+  cache: ProjectionCacheAccess;
+  project: (read: ProtectedRoomSnapshot<TRoom, TPlayer>, serverNow: number) => T | Promise<T>;
+  now?: () => number;
+}>): Promise<Readonly<{ kind: "projected"; dto: T }> | Exclude<VersionedRoomResult<TRoom, TPlayer>, { kind: "protected" }>> {
+  const selector = input.requestedViewerId === null && "selectActionOwner" in input
+    && typeof input.selectActionOwner === "function";
+  if (!isValidReadScope(input) || input.requestedViewerId === null && !selector) return unavailableRead("invalid_control");
+
+  let metadata: VersionedMetadataResult;
+  try {
+    metadata = await loadVersionedReadMetadata(database, input);
+  } catch {
+    return unavailableRead("error");
+  }
+
+  const key = metadata.kind === "protected" ? viewerCoreKeyForRead(metadata) : null;
+  if (key && metadata.kind === "protected" && metadata.selection === "resolved") {
+    const serialized = options.cache.get(key);
+    if (serialized !== null) {
+      try {
+        const core: unknown = JSON.parse(serialized);
+        if (isReadRecord(core) && Array.isArray(core.players)
+          && core.privateStealResult == null && core.privateStealParticipantResult == null) {
+          const overlay = projectionOverlayForRead(metadata, core);
+          if (overlay) {
+            const split = { kind: "viewer_core", viewerCore: core as ViewerProjectionCore, scope: overlay.scope } as const;
+            // Validate the stored core against the current roster before sampling time.
+            if (assembleViewerProjection<T>(split, overlay, 0).kind === "assembled") {
+              const assembled = assembleViewerProjection<T>(split, overlay, (options.now ?? Date.now)());
+              if (assembled.kind === "assembled") return { kind: "projected", dto: assembled.dto };
+            }
+          }
+        }
+      } catch {
+        // A malformed entry never replaces a coherent full read.
+      }
+    }
+  }
+
+  // Reuse the just-read metadata. The existing reader pins the UUID, checks
+  // the full batch and permits exactly one complete retry on a mismatch.
+  const full = await readVersionedRoomFromMetadata(database, input, metadata);
+  if (full.kind !== "protected") return full;
+  const fullKey = full.selection === "resolved" ? viewerCoreKeyForRead(full) : null;
+  const scope = full.selection === "resolved" ? projectionScopeForRead(full) : null;
+  const ticket = fullKey && scope && !hasUncacheableProof(full.snapshot.room.log_json)
+    ? options.cache.reserve(fullKey) : null;
+  try {
+    const serverNow = (options.now ?? Date.now)();
+    const dto = await options.project(full, serverNow);
+    if (ticket && scope && full.selection === "resolved") {
+      try {
+        const split = splitViewerProjection(dto, true, scope);
+        const overlay = projectionOverlayForRead(full, dto, scope);
+        if (split.kind === "viewer_core" && overlay) {
+          const assembled = assembleViewerProjection<T>(split, overlay, serverNow);
+          if (assembled.kind === "assembled" && JSON.stringify(assembled.dto) === JSON.stringify(dto)) {
+            // Cache JSON wire values only, preserving the existing omission of
+            // undefined properties. No raw rows or timed proof enter U2.
+            const value = JSON.parse(JSON.stringify(split.viewerCore)) as Parameters<ProjectionCacheAccess["publish"]>[1];
+            options.cache.publish(ticket, value);
+          }
+        }
+      } catch {
+        // Serialization or assembly failure leaves the coherent fresh DTO intact.
+      }
+    }
+    return { kind: "projected", dto };
+  } catch {
+    return unavailableRead("error");
+  } finally {
+    if (ticket) options.cache.abort(ticket);
+  }
 }
 
 export function resolveRoomStateViewer<TPlayer extends { id: string; token_hash: string }>(input: {
