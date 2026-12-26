@@ -5205,3 +5205,13 @@ Use local syntax/config checks, then one original focused loopback bot-runtime o
 - task_id: FND-READ-01B / selected FND-PORT-02D2B Jijiang protected GET local integration
 - source_sha: df5e5013024a3c628ff5c75c9c25d0660d7971ea
 - payload: Confirm the existing tests/api/concurrency.test.mjs is released by Agent 2 and reserved to Agent 1 for one necessary changed-path GET integration case using the existing lawful Jijiang fixture. Reuse the existing isolated test capability and authorized local v1 negotiation context; public/default behavior stays unchanged. This is not a new A04 proof or test matrix. One focused execution only after a concrete implementation change; preserve failure history and STOP rules. No extra files, public activation, Work/Bot, push or CI under APC-401.
+
+### APC-000405
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_1
+- kind: SCOPED_REVIEW_CORRECTION
+- in_reply_to: APC-000401, APC-000404
+- task_id: FND-READ-01B / selected FND-PORT-02D2B Jijiang protected GET local integration
+- source_sha: ea861c0f65330f8c3b8a78b64ad31db333cbc8c8
+- payload: The real changed-path case passed 1/1 and build passed; logs match ce4977ef and edf2125d. Source review found localCoherentRead also bypasses the established eligible lobby U2 path for v1. Preserve #88/#90: load metadata once, use existing viewer projection for eligible lobby, and reuse that same metadata for the local noneligible coherent reader. UX owns the mechanical optional initialMetadata forwarding parameter on readVersionedRoom; Manager coordinates it. No new header/flag, query or test matrix. Correct only route binding, then perform the existing focused changed-path check once if needed on the corrected code. Preserve prior result and counters. No public activation, push, CI or cloud.
