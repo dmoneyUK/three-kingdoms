@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import React from "react";
 import TestRenderer, { act } from "react-test-renderer";
 import { usePrivateHandArrivals } from "../app/presentation/lifecycle/use-private-hand-arrivals.ts";
-import { selectPrivateHandDockCards } from "../app/presentation/lifecycle/private-hand-arrival-model.ts";
+import { admitPrivateHandArrivals, emptyPrivateHandArrivalState, privateTransferInClockWindow, selectPrivateHandDockCards } from "../app/presentation/lifecycle/private-hand-arrival-model.ts";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -98,6 +98,22 @@ function transfer(transferId, cardId, revealUntil = 30_000) {
 }
 
 function card(id) { return { id, kind: "Attack", suit: "heart", rank: 7 }; }
+
+test("protected arrival proof uses both server bounds and retains its first local cap", () => {
+  const proof = { transferId: "transfer", cardId: "card", committedAt: 1000, revealUntil: 4000 };
+  assert.equal(privateTransferInClockWindow(proof, { lower: 1000, upper: 1100 }), true);
+  assert.equal(privateTransferInClockWindow(proof, { lower: 999, upper: 1100 }), false);
+  assert.equal(privateTransferInClockWindow(proof, { lower: 3900, upper: 4000 }), false);
+  assert.equal(privateTransferInClockWindow({ ...proof, revealUntil: 4001 }, { lower: 1000, upper: 1100 }), false);
+  const options = { scopeKey: "scope", transfers: [proof], cards: [card("card")], serverNow: 1100, wallNow: 50,
+    clockBounds: { lower: 1000, upper: 1100 } };
+  const first = admitPrivateHandArrivals(emptyPrivateHandArrivalState("scope"), options);
+  assert.equal(first.receipts[0].proofExpiresAtWallMs, 2950);
+  const repeated = admitPrivateHandArrivals(first, { ...options, wallNow: 1000, serverNow: 1200,
+    clockBounds: { lower: 1100, upper: 1200 } });
+  assert.equal(repeated, first, "repeated proof cannot extend the receipt");
+  assert.equal(admitPrivateHandArrivals(emptyPrivateHandArrivalState("scope"), { ...options, clockBounds: null }).receipts.length, 0);
+});
 
 test("mounted generic arrival survives identical 1s/2s polling and releases the exact hand card after its first-visible hold", () => {
   const clock = installFakeClock();
