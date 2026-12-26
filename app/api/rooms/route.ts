@@ -218,7 +218,7 @@ type GetRoomRequestContext = {
   readEvidence?: GetRoomReadEvidence | null;
   readEvidenceHeaderEligible?: boolean;
   pinnedRoomId?: string;
-  legacySelector?: RoomActionSelector;
+  allowPublicLegacyRead?: boolean;
 };
 type GetRoomReadEvidenceOperation = { roundTrips: number; statements: number };
 type GetRoomReadEvidence = {
@@ -257,7 +257,6 @@ type RoomStateProjectionContext = Readonly<{
   requestedViewerId?: string | null;
   latestBotWorkStatus: ReadonlyMap<string, string>;
   protectedAuthority?: ProtectedProjectionAuthority;
-  legacySelector?: RoomActionSelector;
 }>;
 type CausalCreation<T> = { value: T; createdEnvelope: CausalEnvelope | null };
 
@@ -10364,7 +10363,7 @@ async function roomState(
   token?: string,
   includeAttackDodgeDiagnostics = false,
   requestedViewerId?: string | null,
-  readContext?: { credentialHash: string; expectedRoomId?: string | null; readEvidence?: GetRoomReadEvidence | null; legacySelector?: RoomActionSelector },
+  readContext?: { credentialHash: string; expectedRoomId?: string | null; readEvidence?: GetRoomReadEvidence | null },
 ) {
   const projectionContext = compactProjectionContext(code, token);
   incrementBotRuntimeCounter(projectionContext?.runtimeCounters, "roomStateCalls");
@@ -10394,7 +10393,7 @@ async function roomState(
     for (const work of botWork.results ?? []) latestBotWorkStatus.set(work.bot_id, work.status);
   }
   const serverNow = Date.now();
-  return buildRoomProjection(snapshot, { credentialHash, requestedViewerId, latestBotWorkStatus, legacySelector: readContext?.legacySelector }, serverNow, includeAttackDodgeDiagnostics);
+  return buildRoomProjection(snapshot, { credentialHash, requestedViewerId, latestBotWorkStatus }, serverNow, includeAttackDodgeDiagnostics);
 }
 
 async function buildRoomProjection(
@@ -10447,19 +10446,14 @@ async function buildRoomProjection(
     && record(parse<unknown>(room.pending_json, null))?.kind === "judgement_effective_checkpoint";
   const internalCheckpointInProgress = turnEndInProgress || recoveryInProgress || defeatHandoffInProgress || judgementCheckpointInProgress;
   const authority = viewerContext.protectedAuthority;
-  const legacySelection = !authority && viewerContext.legacySelector
-    ? viewerContext.legacySelector({ room, projectionPlayers: players, mode: "legacy" }) : null;
-  const legacyFacts = legacySelection?.kind === "selected" ? legacySelection.facts : null;
   const actualActionPlayerId = authority ? authority.actionOwner.actualActionPlayerId
-    : legacyFacts && !internalCheckpointInProgress ? legacyFacts.actualActionPlayerId
     : discardTurnHandoff || internalCheckpointInProgress ? null : actionPlayerIdForPending(room, pending, players);
   // A host token may control the host plus generated test seats. In a mixed
   // room, only project an active seat when that seat belongs to this token;
   // otherwise keep the host as the private fallback perspective.
-  const heroSelectionPlayer = !authority && !legacyFacts && room.status === "heroes" ? nextGeneralSelector(players) : null;
+  const heroSelectionPlayer = room.status === "heroes" ? nextGeneralSelector(players) : null;
   const projectedActionPlayerId = authority ? authority.actionOwner.projectedActionPlayerId
-    : legacyFacts && !internalCheckpointInProgress ? legacyFacts.projectedActionPlayerId
-    : internalCheckpointInProgress ? null : heroSelectionPlayer?.id ?? actualActionPlayerId;
+    : heroSelectionPlayer?.id ?? actualActionPlayerId;
   const { sessionPlayers, isTestController, me } = authority
     ? {
       sessionPlayers: allPlayers.filter((player) => authority.controlledSeatIds.includes(player.id)
@@ -10908,10 +10902,11 @@ async function getRoomCore(request: Request, readContext?: GetRoomRequestContext
         LIMIT 1`).bind(code, credentialHash, requestedViewerId || null, requestedViewerId || null)
         .first<{ room_id: string; handoff_pending_json: string | null }>();
       authenticated = Boolean(membership);
-      if (expectedRoomId && membership?.room_id !== expectedRoomId) return json({ error: "Room not found." }, 404);
-      expectedRoomId = membership?.room_id;
+      if (expectedRoomId && membership && membership.room_id !== expectedRoomId) return json({ error: "Room not found." }, 404);
+      expectedRoomId = membership?.room_id ?? expectedRoomId;
     }
-    if (readContext?.pinnedRoomId && membership?.room_id !== readContext.pinnedRoomId) {
+    if (readContext?.pinnedRoomId && membership?.room_id !== readContext.pinnedRoomId
+      && !(readContext.allowPublicLegacyRead && !membership)) {
       return json({ error: "Room not found." }, 404);
     }
     if (membership?.handoff_pending_json) {
@@ -10938,7 +10933,7 @@ async function getRoomCore(request: Request, readContext?: GetRoomRequestContext
     }
   }
   const state = await roomState(code, token, authenticated && Boolean(uxTraceId), requestedViewerId, credentialHash || readContext?.pinnedRoomId
-    ? { credentialHash: credentialHash ?? "", expectedRoomId, readEvidence: readContext?.readEvidence, legacySelector: readContext?.legacySelector } : undefined);
+    ? { credentialHash: credentialHash ?? "", expectedRoomId, readEvidence: readContext?.readEvidence } : undefined);
   if (!state) return json({ error: "Room not found." }, 404);
   if (requestedViewerId && state.meId !== requestedViewerId) {
     return json({ error: "That test viewer is not controlled by this session." }, 403);
@@ -17521,8 +17516,10 @@ async function buildProtectedRoomProjection(
   }, serverNow, includeAttackDodgeDiagnostics);
 }
 
-async function guardOriginalRoomRead(read: { roomUuid: string }, context: ControlledRoomReadContext, selector?: RoomActionSelector) {
-  const readContext = { ...context.readContext, pinnedRoomId: read.roomUuid, ...(selector ? { legacySelector: selector } : {}) };
+async function guardOriginalRoomRead(read: { roomUuid: string }, context: ControlledRoomReadContext, legacy = false) {
+  const readContext = context.readContext;
+  readContext.pinnedRoomId = read.roomUuid;
+  readContext.allowPublicLegacyRead = legacy;
   const identity = await authenticatedBotRoomIdentity(context.request, undefined, readContext);
   if ((identity && identity.roomId !== read.roomUuid) || (readContext.evidence && readContext.evidence.roomId !== read.roomUuid)) {
     return roomReadFailure(404);
@@ -17536,8 +17533,8 @@ function readUnselectedProtectedRoom(read: { roomUuid: string }, context: Contro
   return guardOriginalRoomRead(read, context);
 }
 
-function guardLegacyRoomRead(read: { roomUuid: string }, selector: RoomActionSelector, context: ControlledRoomReadContext) {
-  return guardOriginalRoomRead(read, context, selector);
+function guardLegacyRoomRead(read: { roomUuid: string }, _selector: RoomActionSelector, context: ControlledRoomReadContext) {
+  return guardOriginalRoomRead(read, context, true);
 }
 
 // The reader and the route share the same pure action selector.
