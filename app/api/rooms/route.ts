@@ -64,7 +64,7 @@ import { executeCanonicalPlayTransition } from "./canonical/play";
 import { executeCanonicalStratagemContinueTransition, executeCanonicalStratagemRootTransition } from "./canonical/operations/play-root";
 import { canonicalCultivationHoldsRoot, canonicalCultivationResume, bindPaidHandLossRestore } from "./canonical/registry";
 import { executeCanonicalPaidHandLossRestore } from "./canonical/writer";
-import { hasPaidHandLossResume, removePrivatePaidContinuations, suspendPaidCheckpoint, type PaidCheckpoint } from "./canonical/paid-checkpoint";
+import { hasPaidHandLossResume, isPaidCheckpointRecord, removePrivatePaidContinuations, suspendPaidCheckpoint, type PaidCheckpoint } from "./canonical/paid-checkpoint";
 import { executeCanonicalHeartbeat } from "./canonical/heartbeat";
 import { readCanonicalSnapshot } from "./canonical/room-snapshot";
 import type { CanonicalSnapshot, CanonicalW04TransitionInput, CanonicalW05PlayInput, CanonicalW05StratagemContinueInput, CanonicalW05StratagemRootInput } from "./canonical/contracts";
@@ -10443,13 +10443,17 @@ async function buildRoomProjection(
   const defeatHandoffInProgress = room.phase === "resolving" && Boolean(parseDefeatHandoffCheckpoint(room.pending_json));
   const judgementCheckpointInProgress = room.phase === "resolving"
     && record(parse<unknown>(room.pending_json, null))?.kind === "judgement_effective_checkpoint";
-  const internalCheckpointInProgress = turnEndInProgress || recoveryInProgress || defeatHandoffInProgress || judgementCheckpointInProgress;
+  // The reserved tag remains private even if the stored checkpoint is malformed.
+  const paidCheckpointInProgress = room.phase === "resolving"
+    && isPaidCheckpointRecord(parse<unknown>(room.pending_json, null));
+  const internalCheckpointInProgress = turnEndInProgress || recoveryInProgress || defeatHandoffInProgress
+    || judgementCheckpointInProgress || paidCheckpointInProgress;
   const actualActionPlayerId = discardTurnHandoff || internalCheckpointInProgress ? null : actionPlayerIdForPending(room, pending, players);
   // A host token may control the host plus generated test seats. In a mixed
   // room, only project an active seat when that seat belongs to this token;
   // otherwise keep the host as the private fallback perspective.
   const heroSelectionPlayer = room.status === "heroes" ? nextGeneralSelector(players) : null;
-  const projectedActionPlayerId = heroSelectionPlayer?.id ?? actualActionPlayerId;
+  const projectedActionPlayerId = internalCheckpointInProgress ? null : heroSelectionPlayer?.id ?? actualActionPlayerId;
   const { sessionPlayers, isTestController, me } = resolveRoomStateViewer({
     allPlayers,
     projectionPlayers: players,
@@ -10584,7 +10588,7 @@ async function buildRoomProjection(
   const currentAction: CurrentAction = {
     version: 3,
     kind: sharedWindow ? sharedWindow.continuation.mode === "DYING_PEACH" ? "dying" : "response" : concealPrivateTriggerDecision || discardTurnHandoff || internalCheckpointInProgress ? "none" : responsePending || negationWindow ? "response" : triggerPending ? "trigger" : legacyResponsePending ? "none" : pending?.kind ?? (actualActionPlayerId ? "turn" : "none"),
-    actorId: sharedWindow ? sharedPendingForViewer ? me?.id ?? null : null : concealPrivateTriggerDecision ? null : room.status === "heroes" ? projectedActionPlayerId : negationWindow ? me?.id ?? null : actionPlayerId,
+    actorId: internalCheckpointInProgress ? null : sharedWindow ? sharedPendingForViewer ? me?.id ?? null : null : concealPrivateTriggerDecision ? null : room.status === "heroes" ? projectedActionPlayerId : negationWindow ? me?.id ?? null : actionPlayerId,
     deadline: concealPrivateTriggerDecision ? 0 : responseDeadline,
     reason: actionReason,
     ...(sharedWindow ? { sharedWindow: { windowId: sharedWindow.windowId, locked: Boolean(ownSharedChoice), choice: ownSharedChoice?.kind ?? null } } : {}),
@@ -10717,7 +10721,7 @@ async function buildRoomProjection(
     isHost: isRoomHost, meId: me?.id ?? null,
     myRole: room.status !== "lobby" ? publicRoleName(me?.role) : null,
     myHeroOptions,
-    turnSeat: room.turn_seat, phase: room.phase, deckCount: parse<Card[]>(room.deck_json, []).length, discardTop: parse<Card[]>(room.discard_json, []).at(-1) ?? null,
+    turnSeat: paidCheckpointInProgress ? null : room.turn_seat, phase: room.phase, deckCount: parse<Card[]>(room.deck_json, []).length, discardTop: parse<Card[]>(room.discard_json, []).at(-1) ?? null,
     log: legacyLogMessages(decodedLog),
     timeline: projectedTimeline, publicPresentationTimeline, publicPresentationTurn, presentationV2, privateStealResult, privateStealParticipantResult, myHand: me ? parse<Card[]>(me.hand_json, []) : [], isMyTurn: room.status === "playing" && !discardTurnHandoff && !internalCheckpointInProgress && me?.seat === room.turn_seat, actionPlayerId: concealPrivateTriggerDecision || discardTurnHandoff || internalCheckpointInProgress ? null : actionPlayerId, actionReason, isMyAction: room.status === "heroes" ? me?.id === projectedActionPlayerId : room.status === "playing" && !discardTurnHandoff && !internalCheckpointInProgress && (sharedWindow ? Boolean(sharedPendingForViewer) : negationWindow ? Boolean(sharedWindowResponse) : me?.id === actualActionPlayerId),
     pendingAttack,

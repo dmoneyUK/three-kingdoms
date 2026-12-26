@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { derivePublicInteractionNarration } from "../../game/public-activity.ts";
 import { canonicalIntentDigest, compileCanonicalPlan } from "../../app/api/rooms/canonical/registry.ts";
 import * as canonicalRegistry from "../../app/api/rooms/canonical/registry.ts";
+import { isPaidCheckpointRecord } from "../../app/api/rooms/canonical/paid-checkpoint.ts";
 import { CanonicalPermitStore } from "../../app/api/rooms/canonical/permit-store.ts";
 import { canonicalOperationStatements } from "../../app/api/rooms/canonical/sql.ts";
 import { parseCanonicalOperationInput } from "../../worker/canonical-permits.ts";
@@ -100,6 +101,14 @@ test("FND-PORT-02D2A round-trips the private stage union and rejects malformed c
 
   const nested = Array.from({ length: 32 }).reduce((previous) => ({ ...damage, resumeDamageSuffered: previous }), damage);
   assert.equal(read(checkpoint("damage_suffered", { continuation: nested, mode: "next" })), null);
+  const paidStratagem = checkpoint("stratagem_use", stages.stratagem_use);
+  for (const patch of [{ rootEventId: null }, { paidEventId: null }, { rootEventId: null, paidEventId: null }]) {
+    assert.equal(read({ ...paidStratagem, ...patch }), null, "a paid stratagem requires both event identities");
+  }
+  const structural = checkpoint("phase_resume", { phase: "play", playerId: actor });
+  assert.ok(read({ ...structural, rootEventId: null, paidEventId: null }), "structural identities may be absent");
+  assert.ok(isPaidCheckpointRecord({ kind: "canonical_paid_checkpoint", version: -1 }),
+    "a malformed reserved checkpoint remains private");
   assert.equal(read(checkpoint("stratagem_use", { continuation: { ...stages.stratagem_use.continuation,
     targetName: "中".repeat(40_000) } })), null, "the capacity fence is measured in UTF-8 bytes");
 });
@@ -3876,6 +3885,16 @@ registerProtectedRuntimeTest("FND-PORT-02D2A PROTECTED: Lu Xun committed W06 rec
   const top = JSON.parse(suspended.deck)[0];
   assert.ok(JSON.parse(actor.hand).length === 1 && same(JSON.parse(actor.hand)[0], top)
     && same(physical(committed, readPlayers(id)), ids), "W06 paid the draw once before restart");
+  const actorView = await state(auth.code, auth.token, false, pending.actorId);
+  const other = readPlayers(id).find((player) => player.id !== pending.actorId);
+  const otherView = await state(auth.code, auth.token, false, other.id);
+  const checkpointId = JSON.parse(committed.pending).id;
+  assert.ok([actorView, otherView].every(({ status, data }) => status === 200
+    && data.phase === "resolving" && data.pending === null && data.currentAction?.kind === "none"
+    && data.currentAction.actorId === null && data.currentAction.legalActions.length === 0
+    && data.actionPlayerId === null && data.turnSeat === null && !data.isMyTurn && !data.isMyAction
+    && !JSON.stringify(data).includes('"canonicalResume"') && !JSON.stringify(data).includes(checkpointId)),
+  "the interrupted private checkpoint exposes no action, actor or turn ownership to either viewer");
   const generation = Number(process.env.GAME_TEST_WORKER_RESTART_GENERATION);
   const restarted = await restartLocalWorker();
   assert.ok(restarted.previousGeneration === generation && restarted.generation === generation + 1

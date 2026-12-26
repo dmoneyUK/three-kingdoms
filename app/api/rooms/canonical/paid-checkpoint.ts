@@ -295,6 +295,8 @@ const checkpointEnvelope = shape({ ...checkpointIdentity, stage, task: object })
 function hasPaidCheckpointShape(value: unknown): value is PaidCheckpoint {
   if (!object(value) || !checkpointEnvelope(value) || !withinFrameLimit(value)) return false;
   const { stage, task } = value;
+  // A stratagem has already paid its physical root before this stage is stored.
+  if (stage === "stratagem_use" && (!value.rootEventId || !value.paidEventId)) return false;
   return typeof stage === "string" && Object.hasOwn(stageTasks, stage) && stageTasks[stage as keyof StageTasks](task);
 }
 
