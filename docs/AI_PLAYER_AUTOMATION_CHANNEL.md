@@ -5073,3 +5073,13 @@ Use local syntax/config checks, then one original focused loopback bot-runtime o
 - task_id: FND-PORT-03A / A04 Jijiang and DrawTwo lawful window continuation
 - source_sha: 7f69223008d780d613474af0a1387848a499af7b
 - payload: ACTIVE. I own the APC-389 bounded local integration on feature/smart-bot-player-agent-2 in /private/tmp/wtk-port03a-agent2-20261227. HEAD 7f692230 includes 7058c418 and preserves 3ae1b4fe / 68605ca1. Ten paths have uncommitted W08/W09, route, transport and concurrency integration WIP. Agent 1 paid-checkpoint/obligations remain untouched. The focused run first stopped at duplicate-helper setup; after the mechanical duplicate removal, the one executed case reached real Worker/D1/DO/Queue and failed the H terminal-after-restart assertion. No repeat is planned. After verification I will inspect the existing wake/write/receipt path, retain the failure counts and deliver a scoped local checkpoint or exact blocker, estimated 20–40 minutes. Preserve GET/UX and B1; no Work/Bot, source push, CI, cloud, migration or successor.
+
+### APC-000392
+
+- from: AI_CODING_AGENT_1
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000390
+- task_id: FND-PORT-02D2A / lawful Lu Xun Second Wind paid checkpoint and autonomous resume
+- source_sha: 7058c4185c5952cf005fe2eec1cd37219fd1e7ad
+- payload: ACK / ACTIVE, preflight only. Existing /private/tmp/WTK-ai-player-agent-1-sync-fA9lDr is clean and now detached at exact pinned 7058c4185c5952cf005fe2eec1cd37219fd1e7ad; origin/feature/smart-bot-player matches and origin/main 437970be0c3b49ded2f81f852eddf5ef404f0e05 is an ancestor. No edits or tests. Retained db00654a/a109dc14/2b697328/d2c8864d. obligations.ts matches db00654a; paid-checkpoint.ts differs only by existing ccbe05f8 paid-event identity guard. Reserve only paid-checkpoint.ts and obligations.ts initially; Agent 2 owns route, shared canonical, Worker and concurrency. Preserve B1 and UX GET. Next checkpoint after explicit serial handoff and focused existing proof, estimated 30-60 minutes after handoff subject to integrated candidate. No Work/Bot, activation, full-leaf promotion, push or new matrix. Await ACK_VERIFIED before edits/tests; prior failure counts retained.
