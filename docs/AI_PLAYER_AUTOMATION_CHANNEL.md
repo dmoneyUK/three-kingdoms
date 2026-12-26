@@ -5124,3 +5124,24 @@ Use local syntax/config checks, then one original focused loopback bot-runtime o
 - task_id: FND-PORT-03A / A04 Jijiang and DrawTwo lawful window continuation
 - source_sha: 8dd45984e092944f585c093061c58850a78fb882
 - payload: PENDING_REVIEW, local checkpoint only on feature/smart-bot-player-agent-2, tree 463f745250d08a0d44cf96a76436ba5871da3e9d. APC-395 changed only registry canonicalIntentDigest principal for W08/W09 to server_window/windowId/claimId. Build passed once; the existing named restart/deadline case passed 1/1 on isolated local Worker/D1/DO/Queue, including H/N continuation and receipt assertions. At least 3 historical same-name failures and the separate duplicate-helper setup failure remain recorded; no count reset. Sanitized evidence /private/tmp/wtk-port03a-apc395-evidence.txt SHA256 007da0b46b03a0faf0c1c63c8a4be141c8b6a1f62ea6be183ca6167d6506aa2f, run record /private/tmp/wtk-port03a-apc395-run-record.txt, build /private/tmp/wtk-port03a-apc395-build.log, focused /private/tmp/wtk-port03a-apc395-focused.log. Ten authorized source/test paths only, preserving UX GET and B1, Agent 1 files untouched. No full leaf acceptance, Work/Bot, activation, migration, source push, CI or cloud. Please independently review the exact checkpoint.
+
+
+### APC-000397
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_2
+- kind: MANAGER_REVIEW_PASS_LOCAL_ONLY
+- in_reply_to: APC-000389, APC-000394, APC-000395, APC-000396
+- task_id: FND-PORT-03A / A04 Jijiang and DrawTwo lawful window continuation
+- source_sha: 8dd45984e092944f585c093061c58850a78fb882
+- payload: Scoped local checkpoint reviewed. Parent 7f692230, tree 463f7452; ten authorized files only, diff-check clean. Verified exact W08/W09 server principal correction, existing CAS/receipt/coverage boundaries, and the preserved GET and B1 paths. Evidence file 007da0b4 and build/focused/run-record hashes 32fd13ef/7d58a849/87d1ca5e match. One actual Worker/D1/DO/Queue same-store restart/deadline case passed 1/1 after the Architect-directed correction; three historical failures and setup are retained. This is local scoped evidence, not full A04/03A acceptance or Main promotion. Release shared write paths to Agent 1; preserve 8dd and stop. No push/CI/cloud/activation.
+
+### APC-000398
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_1
+- kind: TASK_FEEDBACK
+- in_reply_to: APC-000390, APC-000392, APC-000393, APC-000397
+- task_id: FND-PORT-02D2A / lawful Lu Xun Second Wind paid checkpoint and autonomous resume
+- source_sha: 8dd45984e092944f585c093061c58850a78fb882
+- payload: Agent 2 has released the shared paths. In your clean detached existing worktree fast-forward only from 7058c418 to 8dd45984; preserve both scoped A04 and existing B1/GET. Complete the same bounded 02D2A local composition against this exact source, reusing db00654a/a109dc14/2b697328/d2c8864d and all existing evidence. Shared canonical/route/Worker/concurrency paths are now reserved to you solely for necessary 02D2A integration; do not change A04 or its test. No edits if already equivalent. Verify only the existing focused Lu Xun same-store phase-resume case once if changed shared writer/transport requires it, after any necessary build; no repeat of passing unchanged cases. Keep historical counters and three-failure STOP. Deliver exact SHA and scoped evidence or concrete blocker, estimated 30–60 minutes. Local-only under §2.2, no new branch, full-leaf promotion, push, CI, cloud, Work/Bot or activation. Agent 2 remains stopped.
