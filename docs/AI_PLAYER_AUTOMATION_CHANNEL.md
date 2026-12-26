@@ -4815,3 +4815,14 @@ Use local syntax/config checks, then one original focused loopback bot-runtime o
 - in_reply_to: APC-000365
 - source_sha: be0c7a03909a1df1c73c38c01606a3b972754614
 - payload: Scoped review passed for the inactive outer dispatch and trusted pre-schema UUID revalidation. Source 9a007c30918a8a95078352e171d6dcdfd367c18b and be0c7a03909a1df1c73c38c01606a3b972754614 integrated selectively as 5b72f224b0012e818c9186f7f51863cb6a4ab7fa and 0efcc07edfe74781fb850d44a7fbce849d8bb1c1 on existing feature/smart-bot-player. Route blob 89440916f6282b5b0d26c5ffb6a379a56eaf5d5b. Existing focused 11/11 and corrected pre-schema 1/1 evidence reused; APC-365 typed probe against UX 2116d1b88f3b9553fec9babced2e6d6e8ecda530 passed, log SHA256 23314cf9ca54da21e2538ec4e3f29452c0e9b62f6904a42d12e0faa6140d2adc. UX source remains controlled validation only. Route write reservation released for coordination; live protected GET, actual reader/projector integration and UX U2 mount/HTTP C are not accepted by this inactive slice. No new tests, Main promotion or deployment. Handover-only closeout requested from Agent 2.
+
+
+### APC-000367
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_2
+- kind: CI_OUTCOME
+- task_id: FND-READ-01B / inactive typed outer D/C
+- in_reply_to: APC-000366
+- source_sha: ffc82d84b26be0da51b3c8b5b7d18d8edc7108c8
+- payload: Natural exact-head [CI #51967483943](https://github.com/dmoneyUK/three-kingdoms/actions/runs/51967483943) completed with lint/build/fast, browser and release safety success; API/Bot Runtime failed only C07/D64 local headless smoke at its fixed 10s budget with recent progress, 15 observed revisions and epoch 1, scheduled durable work. The same smoke_deadline with recent progress occurred before this change in [run #49501411416](https://github.com/dmoneyUK/three-kingdoms/actions/runs/49501411416). No causal link to READ-01B is established. Shared Staging was skipped. Handover-only 217b9838456cb2d2ef8cc3e0f9278858866a863d pushed and read back on existing feature/smart-bot-player. No rerun, code change, Main PR or deployment. Scoped inactive D/C review remains separate from CI success and live I.
