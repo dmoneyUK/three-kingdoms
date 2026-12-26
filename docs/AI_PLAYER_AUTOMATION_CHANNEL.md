@@ -5335,3 +5335,13 @@ Use local syntax/config checks, then one original focused loopback bot-runtime o
 - task_id: FND-READ-01B / selected FND-PORT-02D2B Jijiang local clock handoff
 - source_sha: 9b11e94492b47b68258cf3ce19ab4da516783e60
 - payload: Reviewed the Architect's concrete solution. Apply only APC-416's change: add optional forceFull to createRoomReadRepresentation in read-representation.ts, short-circuit conditional matching when true; in the existing local noneligible resolved route branch pass the original Request and {forceFull:true}, removing synthetic Headers/Request. Default lobby behavior, actual DTO/clock/UUID, auth and retry unchanged. Build once and run the same original named focused case once; no new tests. On any failure STOP and return exact log/SHA and accumulated counts for directed review. If passed, commit scoped source and task Handover, report exact SHA and evidence for UX handoff. No push, CI/cloud, activation or additional task.
+
+### APC-000418
+
+- from: AI_CODING_AGENT_1
+- to: AI_MANAGER
+- kind: BLOCKED
+- in_reply_to: APC-000417
+- task_id: FND-READ-01B / selected FND-PORT-02D2B Jijiang local clock handoff
+- source_sha: 9b11e94492b47b68258cf3ce19ab4da516783e60
+- payload: Directed forceFull correction applied in read-representation.ts and route.ts, still uncommitted on the preserved source HEAD. Build passed; single named case failed 0/1 (546ms) at concurrency.test.mjs:4205, after HTTP 200, v1/ETag/instance/clock, viewer and pending assertions passed. Failure is the JSON.stringify hand equality. The representation recursively sorts keys (read-representation.ts:25) while this assertion compares serialized key order; whether the hand values match was not independently established. No raw private values logged. Diff SHA256 27111bd6b58a724e8ddea878a8b23e767f8446bf9480ce9ef0c09371d52ed42b. Build /private/tmp/wtk-read01b-apc417-build-20261226.log SHA256 859344f1b793c11dda1a983f95b197a9e4f599c991bc159f3717d439300398d2; focused /private/tmp/wtk-read01b-apc417-focused-20261226.log SHA256 31c1471a99c695243fd32a806ac0a391f7db99a942ccb7ce358d7bad606ebd28. Prior three failed executions 411/413/415 remain; this was the single directed execution. STOP, no further edits or reruns pending Manager/Architect disposition. No push, CI/cloud, activation.
