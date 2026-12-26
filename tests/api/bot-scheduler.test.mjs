@@ -99,6 +99,7 @@ test("FND-CONT-01B1 durable transport preserves ordinal receipts and one Alarm a
   now = 95000;
   await owner().alarm();
   assert.equal(read().state, "blocked");
+  assert.equal(data.get(CANONICAL_PERMIT_STORAGE_KEY).initState, "blocked", "exhaustion cannot appear healthy");
   assert.equal(alarm, null);
   assert.equal(sent.length, 3, "no fourth send");
   assert.ok(validServerTransport(read(), roomId));

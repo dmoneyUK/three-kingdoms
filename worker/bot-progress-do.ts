@@ -1960,7 +1960,8 @@ export class BotProgressAlarm {
       if (!current || current.blocked || current.initState !== "ready" || !current.serverTransport) return null;
       const transport = change(current, current.serverTransport);
       if (!transport) return null;
-      const next = { ...current, generation: current.generation + 1, serverTransport: transport };
+      const next: StoredCanonicalPermitState = { ...current, generation: current.generation + 1,
+        serverTransport: transport, ...(transport.state === "blocked" ? { blocked: true, initState: "blocked" } as const : {}) };
       await this.persistCanonicalPermit(next, await this.load(identity));
       return next;
     });
