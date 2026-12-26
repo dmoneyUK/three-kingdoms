@@ -48,7 +48,7 @@ test("local protected lobby negotiates and refreshes after a host write", async 
     && new URL(response.url()).pathname === "/api/rooms"
     && response.request().postDataJSON()?.action === "add_bot");
   await page.getByRole("button", { name: "+ Bot", exact: true }).click();
-  expect((await write).status()).toBe(200);
+  expect((await write).status()).toBe(201);
   const fresh = await afterWrite;
   const freshHeaders = await fresh.allHeaders();
   expect(freshHeaders["x-wtk-room-instance"]).toBe(headers["x-wtk-room-instance"]);
