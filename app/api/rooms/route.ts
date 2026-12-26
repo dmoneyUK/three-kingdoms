@@ -5,6 +5,7 @@ import type { SharedResponseWindowPending } from "../../../game/pending";
 import { responseWindowRows, insertResponseWindowChoice, type ResponseSubmissionTable } from "../private-response-window-store";
 import { createProjectionActionSelector, loadRoomReadSnapshot, loadVersionedReadMetadata, readVersionedViewerProjection, resolveRoomStateViewer, viewerActiveWindowSubmission, type RoomReadSnapshot } from "./read-snapshot";
 import { createRoomReadDispatch } from "./room-read-dispatch";
+import { createRoomReadRepresentation, hasRoomReadProofCandidate } from "./read-representation";
 import { ViewerCoreCache } from "./projection-cache";
 import { assembleViewerProjection, createViewerProjectionScope, hasPrivateProofCandidate, splitViewerProjection, type ViewerProjectionOverlay } from "./read-projection";
 import { parsePrivateWindowSubmission, allWindowParticipantsSubmitted, selectFirstValidIntent, SHARED_RESPONSE_SETTLEMENT_LEASE_MS, type PrivateWindowSubmission } from "../../../game/shared-response-window";
@@ -17605,16 +17606,27 @@ export async function GET(request: Request) {
         if (metadata.selection !== "resolved" || !metadata.eligible) {
           return { kind: "unselected" as const, roomUuid: metadata.fence.roomUuid };
         }
+        const negotiate = localTestCapabilities && kind === "ordinary" && !excludedReadEvidenceView
+          && request.headers.get("X-WTK-Read-Mode") === "v1";
+        let responseMetadata = metadata;
+        let proofCandidate = false;
         const result = await readVersionedViewerProjection<RoomRow, PlayerRow, ProtectedRoomProjection>(env.DB, input, {
           initialMetadata: metadata,
           cache: protectedRoomCache,
           project: (read, now) => {
             if (read.selection !== "resolved" || !read.eligible) throw new Error("Protected room is no longer eligible");
+            if (negotiate) {
+              responseMetadata = read;
+              proofCandidate = hasRoomReadProofCandidate(read.snapshot.room.log_json);
+            }
             return buildProtectedRoomProjection(read, selector, context, now);
           },
         });
         if (result.kind === "projected") {
-          return { kind: "projected" as const, response: json(result.dto, 200, { "Cache-Control": "private, no-store" }) };
+          const response = negotiate
+            ? await createRoomReadRepresentation(request, result.dto, responseMetadata, proofCandidate).catch(() => roomReadFailure(503))
+            : json(result.dto, 200, { "Cache-Control": "private, no-store" });
+          return { kind: "projected" as const, response };
         }
         // Once selected, no reader result may enter either original GET path.
         if (result.kind === "missing" || result.kind === "denied") return result;
