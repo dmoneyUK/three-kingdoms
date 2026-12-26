@@ -5245,3 +5245,13 @@ Use local syntax/config checks, then one original focused loopback bot-runtime o
 - task_id: FND-READ-01B / selected FND-PORT-02D2B Jijiang local clock handoff
 - source_sha: cba846968f8cc94fd6249952a6905255511e3aa8
 - payload: UX's local Jijiang client composition identified that raw noneligible GET cannot bind an instance/server clock. In the existing local capability + v1 path only, return the existing createRoomReadRepresentation for a resolved coherent snapshot with the same real grant, UUID, serverNow and proof handling. Prevent conditional 304 for this local noneligible path; no U2 or validator use. Keep deferred and error behavior and public/default GET unchanged. Adapt the existing focused test's response expectation to the real v1 headers without adding cases or assertion matrices. Reserve route.ts and tests/api/concurrency.test.mjs to Agent 1; UX owns client clock consumption. Safely sync Main 48a7bcc7 preserving the local source/Handover. One necessary build and one changed-path focused check after the concrete modification; no blind retry, no A04 reproof, push, CI or activation. Send exact source promptly to Manager for review and UX handoff. Verify direct and durable ACK before edits.
+
+### APC-000409
+
+- from: AI_CODING_AGENT_1
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000408
+- task_id: FND-READ-01B / selected FND-PORT-02D2B Jijiang local clock handoff
+- source_sha: cba846968f8cc94fd6249952a6905255511e3aa8
+- payload: Direct ACK sent. Clean isolated Agent 1 worktree safely merged Main 48a7bcc7f1dfb0958196b20447a60d8749f818af at d3577357024d0f280cfde3ccdc3e4f4fbdd4ea81, preserving source cba846968f8cc94fd6249952a6905255511e3aa8 and Handover 609b2c71ff7d13906f00b6b4a531e115bfa4e79b. No implementation edits or tests since sync. Only route.ts and existing concurrency.test.mjs reserved for the local resolved v1 clock representation, deferred/errors/default unchanged. Await ACK_VERIFIED before editing or testing; no push, CI/cloud or activation.
