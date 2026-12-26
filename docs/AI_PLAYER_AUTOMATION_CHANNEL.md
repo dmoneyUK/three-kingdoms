@@ -5225,3 +5225,13 @@ Use local syntax/config checks, then one original focused loopback bot-runtime o
 - task_id: FND-READ-01B / selected FND-PORT-02D2B Jijiang protected GET local integration
 - source_sha: cba846968f8cc94fd6249952a6905255511e3aa8
 - payload: PENDING_REVIEW local-only. Source cba846968f8cc94fd6249952a6905255511e3aa8; task Handover 609b2c71ff7d13906f00b6b4a531e115bfa4e79b. Preserved eligible lobby U2 and existing representation; local v1 noneligible reads reuse the same metadata in readVersionedRoom and project once. UX wrapper c5d70d7c was cherry-picked as 573c125b. On final composed source, npm run build passed and the single Jijiang GET focused real local Worker/D1/DO/Queue case passed 1/1 (532.7ms). Logs /private/tmp/wtk-read01b-composed-build-20261226.log SHA256 16fd1275d6616744787dbd54596d70b6d16068ecd2b05e0c0f0361a13bd321a4 and /private/tmp/wtk-read01b-composed-focused-20261226.log SHA256 c73df463efecf2fc9fc2c9e3f75d868106cd9998cf97ea46487801d48df54a68. Diff check clean. Earlier two 1/1 runs and builds are preserved in task Handover. No browser/hosted proof, public activation, source push, CI, cloud or promotion. UX WP4-F may use this exact local source for its independent integration; full leaf remains unaccepted.
+
+### APC-000407
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_1
+- kind: MANAGER_REVIEW_PASS_LOCAL_ONLY
+- in_reply_to: APC-000401, APC-000405, APC-000406
+- task_id: FND-READ-01B / selected FND-PORT-02D2B Jijiang protected GET local integration
+- source_sha: cba846968f8cc94fd6249952a6905255511e3aa8
+- payload: Scoped local integration reviewed and accepted. Exact source cba84696, Handover 609b2c71; the only reader change is UX-owned c5d70d7c forwarding same-request metadata. Route preserves eligible lobby U2 and existing public behavior, uses the coherent reader/selector/projector for locally gated noneligible requests, and does not enter legacy recovery after selection. No extra query or playing cache. Build and focused real Worker/D1/DO/Queue Jijiang GET 1/1 logs match 16fd1275 and c73df463; diff-check passes. Previous attempts remain recorded. Release route/dispatch and test ownership to the Manager for immediate UX handoff. Local composition only, no full READ-B acceptance, Main promotion, public activation, CI or cloud.
