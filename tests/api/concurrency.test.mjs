@@ -3685,3 +3685,207 @@ registerProtectedRuntimeTest("FND-PORT-02D2A PROTECTED: Lu Xun running phase res
     && Number(query(`SELECT COUNT(*) FROM bot_room_scheduler WHERE room_id=${quote(id)}`)) === 0,
   "receipts and scratch retire without Bot Work or scheduler");
 });
+
+// These fixtures create every card, role and pending decision through the
+// protected public Test Mode route. D1 is read only, including during recovery.
+async function prepareLuXunPaidTrigger() {
+  const send = async (path, body) => {
+    const response = await fetch(`${baseUrl}${path}`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    const data = await response.json().catch(() => null);
+    assert.ok(data && !JSON.stringify(data).includes('"canonicalResume"'), "private checkpoint is never returned");
+    return { status: response.status, data };
+  };
+  const checked = async (path, body, status) => {
+    const response = await send(path, body);
+    assert.ok(response.status === status, "protected fixture request succeeds");
+    return response.data;
+  };
+  const act = (action, values) => checked("/api/rooms", { action, ...values }, 200);
+  const readRoom = (id) => JSON.parse(query(`SELECT json_object('phase',phase,'pending',pending_json,
+    'deck',deck_json,'discard',discard_json,'log',log_json,'seat',turn_seat,'epoch',turn_epoch)
+    FROM rooms WHERE id=${quote(id)}`));
+  const readPlayers = (id) => query(`SELECT json_object('id',id,'seat',seat,'role',role,'hero',hero,
+    'hand',hand_json,'equipment',equipment_json,'judgement',judgement_json)
+    FROM players WHERE room_id=${quote(id)} ORDER BY seat`).split("\n").map((row) => JSON.parse(row));
+  const control = (id) => JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+    'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through)
+    FROM canonical_room_control WHERE room_uuid=${quote(id)}`));
+  const count = (table, column, id) => Number(query(`SELECT COUNT(*) FROM ${table} WHERE ${column}=${quote(id)}`));
+  const physical = (room, players) => [
+    ...JSON.parse(room.deck ?? "[]"), ...JSON.parse(room.discard ?? "[]"),
+    ...players.flatMap((player) => [...JSON.parse(player.hand ?? "[]"),
+      ...Object.values(JSON.parse(player.equipment ?? "{}")).filter(Boolean), ...JSON.parse(player.judgement ?? "[]")]),
+  ].map((card) => card.id).sort();
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  let fixture;
+  for (let attempt = 0; attempt < 24 && !fixture; attempt += 1) {
+    const lobby = await checked("/__test/canonical", { action: "create-protected-lobby", hostName: "Second Wind host" }, 201);
+    const auth = { code: lobby.room.code, token: lobby.token };
+    const id = query(`SELECT id FROM rooms WHERE code=${quote(auth.code)}`);
+    await act("add_test_players", { ...auth, count: 3 });
+    await act("enable_test_room", auth);
+    await act("configure_test_hands", { ...auth, presetId: "custom", expectedRevision: 0,
+      handsBySeat: { 0: ["ZhugeCrossbow", "BlueSteelSword", "YinYangSwords", "FrostSword"] } });
+    await act("start", auth);
+    if (readPlayers(id).find((player) => player.seat === 0)?.role === "Lord") fixture = { auth, id };
+  }
+  assert.ok(fixture, "a fresh legal preset seat received Lord within the fixture budget");
+  const { auth, id } = fixture;
+  const selected = new Set();
+  for (let index = 0; index < 4; index += 1) {
+    const actor = JSON.parse(query(`SELECT json_object('role',role,'options',hero_options_json) FROM players
+      WHERE room_id=${quote(id)} AND seat >= 0 AND hero IS NULL
+      ORDER BY CASE WHEN role='Lord' THEN 0 ELSE 1 END,seat,id LIMIT 1`));
+    const options = JSON.parse(actor.options);
+    const heroId = actor.role === "Lord" ? "lu-xun" : options.map((option) => option.id).find((hero) => !selected.has(hero));
+    assert.ok(heroId && !selected.has(heroId) && options.some((option) => option.id === heroId), "legal unique Hero");
+    await act("choose_hero", { ...auth, heroId });
+    selected.add(heroId);
+  }
+  await act("draw", auth);
+  const initialRoom = readRoom(id);
+  const initialPlayers = readPlayers(id);
+  const ids = physical(initialRoom, initialPlayers);
+  assert.ok(ids.length === 108 && new Set(ids).size === 108, "the lawful deal contains 108 unique cards");
+  const hand = JSON.parse(initialPlayers.find((player) => player.seat === 0).hand);
+  const armor = hand.find((card) => card.kind === "EightTrigrams");
+  assert.ok(hand.length === 6 && armor, "the lawful deal contains the final armor");
+  for (const card of [...hand.filter((item) => item.id !== armor.id), armor])
+    await act("play_card", { ...auth, cardId: card.id });
+  const suspended = readRoom(id);
+  const pending = JSON.parse(suspended.pending ?? "null");
+  assert.ok(suspended.phase === "response" && pending?.event === "hand_lost"
+    && pending.continuation?.canonicalResume?.stage === "phase_resume", "W05 suspends the paid private resume");
+  assert.ok(same(physical(suspended, readPlayers(id)), ids), "suspension conserves all physical cards");
+  const fault = (action) => checked("/__test/canonical-permit", { action, roomId: id, roomCode: auth.code }, 200);
+  return { ...fixture, send, act, readRoom, readPlayers, control, count, physical, same, ids, suspended, pending, fault };
+}
+
+registerProtectedRuntimeTest("FND-PORT-02D2A PROTECTED: Lu Xun stale choices preserve authority and receipt", {
+  timeout: 120_000,
+  skip: process.env.GAME_TEST_BOT_DECK_SEED !== "fnd-02d2a-14" && "requires the isolated lawful deck fixture",
+}, async () => {
+  const f = await prepareLuXunPaidTrigger();
+  const { id, auth, send, readRoom, readPlayers, control, count, physical, same, ids, suspended, pending, fault } = f;
+  const beforeControl = control(id);
+  const fullRows = (table, column, order) => {
+    const columns = query(`SELECT name FROM pragma_table_info(${quote(table)}) ORDER BY cid`).split("\n");
+    const fields = columns.flatMap((name) => [quote(name), `"${name}"`]).join(",");
+    return query(`SELECT json_object(${fields}) FROM ${table} WHERE ${column}=${quote(id)} ORDER BY ${order}`);
+  };
+  const snapshot = () => [
+    fullRows("rooms", "id", "id"), fullRows("players", "room_id", "seat,id"),
+    fullRows("canonical_room_control", "room_uuid", "room_uuid"),
+    fullRows("canonical_write_permit", "room_uuid", "sequence"),
+    fullRows("canonical_tx_step", "room_uuid", "sequence,step_id"),
+  ];
+  const before = snapshot();
+  const players = readPlayers(id);
+  const actor = players.find((player) => player.id === pending.actorId);
+  const other = players.find((player) => player.id !== pending.actorId);
+  assert.ok(actor && other && actor.hero === "lu-xun" && actor.role === "Lord", "the real trigger belongs to Lu Xun");
+  const view = await state(auth.code, auth.token, false, other.id);
+  const projected = JSON.stringify(view.data);
+  const privateCards = [JSON.parse(suspended.deck)[0], ...JSON.parse(actor.hand),
+    ...players.filter((player) => player.id !== other.id).flatMap((player) => JSON.parse(player.hand))];
+  assert.ok(view.status === 200 && !projected.includes('"canonicalResume"')
+    && !projected.includes('"pending_json"') && !projected.includes('"intentDigest"')
+    && privateCards.every((card) => !projected.includes(`"${card.id}"`)), "another seat receives no private checkpoint or cards");
+  const context = { actionRevision: view.data.actionRevision, phase: "response", pendingKind: "trigger", actorId: actor.id, meId: other.id };
+  const denied = await send("/api/rooms", { action: "trigger", ...auth, providerId: "lu_xun_second_wind", context });
+  assert.ok(denied.status === 409 && same(snapshot(), before), "a different seat cannot consume the current trigger or mutate protected state");
+  assert.ok(Array.isArray((await fault("arm-w06-response-loss")).seen), "local W06 response-loss boundaries armed");
+  const commitFault = await send("/__test/canonical", { action: "arm-w06-commit-response-loss", roomUuid: id, code: auth.code });
+  assert.ok(commitFault.status === 200 && commitFault.data.state === "armed", "local W06 commit response-loss boundary armed");
+  const oldContext = { ...context, meId: actor.id };
+  const [applied, declined] = await Promise.all([
+    send("/api/rooms", { action: "trigger", ...auth, providerId: "lu_xun_second_wind", context: oldContext }),
+    send("/api/rooms", { action: "decline_trigger", ...auth, context: oldContext }),
+  ]);
+  assert.ok([applied, declined].filter((result) => result.status === 200).length === 1
+    && [applied, declined].filter((result) => [409, 503].includes(result.status)).length === 1,
+  "one old-trigger choice wins and the other cannot commit");
+  const loss = await fault("w06-response-loss-status");
+  assert.ok(same(loss.seen, ["registered", "acknowledged"]),
+  "the registered and ACK response losses reached their actual D1 boundaries");
+  const commitLoss = await send("/__test/canonical", { action: "w06-commit-response-loss-status", roomUuid: id, code: auth.code });
+  assert.ok(commitLoss.status === 200 && commitLoss.data.state === "response_lost_after_commit", "the W06 D1 batch response was lost after commit");
+  let after, finalRoom;
+  for (let attempt = 0; attempt < 150; attempt += 1) {
+    after = control(id);
+    finalRoom = readRoom(id);
+    if (finalRoom.phase === "play" && finalRoom.pending === null && after.acked === after.reserved) break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  const finalPlayers = readPlayers(id);
+  const hand = JSON.parse(finalPlayers.find((player) => player.id === actor.id).hand);
+  const deck = JSON.parse(suspended.deck);
+  assert.ok(finalRoom.phase === "play" && finalRoom.pending === null
+    && after.s === beforeControl.s + 2 && after.p === beforeControl.p + 2
+    && after.reserved === beforeControl.reserved + 2
+    && after.sealed === after.reserved && after.acked === after.reserved, "exact W06 and resume receipts finish and ACK");
+  assert.ok(applied.status === 200 ? hand.length === 1 && same(hand[0], deck[0]) && same(JSON.parse(finalRoom.deck), deck.slice(1))
+    : hand.length === 0 && same(JSON.parse(finalRoom.deck), deck), "only the winning choice changes the physical draw");
+  assert.ok(same(physical(finalRoom, finalPlayers), ids) && finalRoom.discard === suspended.discard,
+    "all physical identities are conserved");
+  const settled = snapshot();
+  const replay = await send("/api/rooms", { action: "decline_trigger", ...auth, context: oldContext });
+  assert.ok(replay.status === 409 && same(snapshot(), settled), "stale replay cannot change the settled state");
+  assert.ok(count("canonical_write_permit", "room_uuid", id) === 0 && count("canonical_tx_step", "room_uuid", id) === 0
+    && count("bot_work", "room_id", id) === 0 && count("bot_room_scheduler", "room_id", id) === 0,
+  "the protected human continuation retires without Bot Work or scratch");
+});
+
+registerProtectedRuntimeTest("FND-PORT-02D2A PROTECTED: Lu Xun committed W06 recovers after same-store restart", {
+  timeout: 120_000,
+  skip: !process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL
+    && "requires the opt-in local same-store Worker restart control",
+}, async () => {
+  const f = await prepareLuXunPaidTrigger();
+  const { id, auth, send, readRoom, readPlayers, control, count, physical, same, ids, suspended, pending, fault } = f;
+  const before = control(id);
+  assert.ok((await fault("arm-w06-reconcile-stop")).state === "armed", "local W06 post-commit interruption armed");
+  const choice = await send("/api/rooms", { action: "trigger", ...auth, providerId: "lu_xun_second_wind" });
+  assert.ok(choice.status === 503 && (await fault("w06-reconcile-stop-status")).state === "committed",
+    "the real W06 committed before the interrupted coverage response");
+  const committed = readRoom(id);
+  const committedControl = control(id);
+  const receipt = query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(id)}
+    AND sequence=${committedControl.reserved} AND operation_kind='f1.w06.paid_hand_loss_restore'
+    AND state='committed' AND effect_id='f1:' || mutation_id
+    AND committed_s=${before.s + 1} AND committed_p=${before.p + 1}`);
+  assert.ok(Number(receipt) === 1 && committed.phase === "resolving" && committed.pending !== null
+    && committedControl.s === before.s + 1 && committedControl.p === before.p + 1
+    && committedControl.reserved === before.reserved + 1 && committedControl.sealed === committedControl.reserved
+    && committedControl.acked === before.acked, "exact committed receipt and pending ACK are observed before restart");
+  const actor = readPlayers(id).find((player) => player.id === pending.actorId);
+  const top = JSON.parse(suspended.deck)[0];
+  assert.ok(JSON.parse(actor.hand).length === 1 && same(JSON.parse(actor.hand)[0], top)
+    && same(physical(committed, readPlayers(id)), ids), "W06 paid the draw once before restart");
+  const generation = Number(process.env.GAME_TEST_WORKER_RESTART_GENERATION);
+  const restarted = await restartLocalWorker();
+  assert.ok(restarted.previousGeneration === generation && restarted.generation === generation + 1
+    && restarted.identity !== restarted.previousIdentity && restarted.pid !== restarted.previousPid
+    && restarted.persistPathStable === true, "a new Worker uses the same durable store");
+  let after, finalRoom;
+  for (let attempt = 0; attempt < 900; attempt += 1) {
+    after = control(id);
+    finalRoom = readRoom(id);
+    if (finalRoom.phase === "play" && finalRoom.pending === null && after.acked === after.reserved) break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  const finalPlayers = readPlayers(id);
+  const finalHand = JSON.parse(finalPlayers.find((player) => player.id === pending.actorId).hand);
+  assert.ok(finalRoom.phase === "play" && finalRoom.pending === null && after.s === before.s + 2 && after.p === before.p + 2
+    && after.reserved === before.reserved + 2 && after.sealed === after.reserved && after.acked === after.reserved,
+  "the real Alarm and Queue recover the W06 receipt and resume exactly once without a client nudge");
+  assert.ok(finalHand.length === 1 && same(finalHand[0], top)
+    && same(JSON.parse(finalRoom.deck), JSON.parse(suspended.deck).slice(1))
+    && finalRoom.discard === suspended.discard && same(physical(finalRoom, finalPlayers), ids),
+  "recovery does not repeat the draw or equipment payment");
+  assert.ok(count("canonical_write_permit", "room_uuid", id) === 0 && count("canonical_tx_step", "room_uuid", id) === 0
+    && count("bot_work", "room_id", id) === 0 && count("bot_room_scheduler", "room_id", id) === 0,
+  "recovered receipts retire without Bot Work or scratch");
+});

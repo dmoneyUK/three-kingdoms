@@ -23,6 +23,13 @@ import { validateCanonicalSchema } from "./protocol";
 const localJoinCommitResponseLosses = new Map<string, () => void>();
 const localInitialDealCommitResponseLosses = new Map<string, () => void>();
 const localW05PlayCommitResponseLosses = new Map<string, () => void>();
+const localW06CommitResponseLosses = new Map<string, () => void>();
+
+export function armLocalCanonicalW06CommitResponseLoss(roomUuid: string, onResponseLost: () => void): boolean {
+  if (!roomUuid || localW06CommitResponseLosses.has(roomUuid)) return false;
+  localW06CommitResponseLosses.set(roomUuid, onResponseLost);
+  return true;
+}
 
 /** Arms only the trusted local Worker test seam to lose one committed W01 D1 response. */
 export function armLocalCanonicalJoinCommitResponseLoss(roomUuid: string, onResponseLost: () => void): boolean {
@@ -50,10 +57,12 @@ export function clearLocalCanonicalJoinCommitResponseLoss(roomUuid?: string): vo
     localJoinCommitResponseLosses.delete(roomUuid);
     localInitialDealCommitResponseLosses.delete(roomUuid);
     localW05PlayCommitResponseLosses.delete(roomUuid);
+    localW06CommitResponseLosses.delete(roomUuid);
   } else {
     localJoinCommitResponseLosses.clear();
     localInitialDealCommitResponseLosses.clear();
     localW05PlayCommitResponseLosses.clear();
+    localW06CommitResponseLosses.clear();
   }
 }
 
@@ -153,7 +162,8 @@ function resultForPermit(permit: CanonicalPermit, row: CanonicalPermitRow | null
 
 /** Fixed D1 transaction adapter for the inactive canonical core. It accepts only compiled fixed-kind plans. */
 export class CanonicalPermitStore {
-  constructor(private readonly database: CanonicalPermitDatabase) {}
+  constructor(private readonly database: CanonicalPermitDatabase,
+    private readonly localAfterWrite?: (boundary: "registered" | "acknowledged") => Promise<void>) {}
 
   async checkSchema(): Promise<boolean> {
     return (await validateCanonicalSchema(this.database as D1Database)).kind === "valid";
@@ -279,6 +289,7 @@ export class CanonicalPermitStore {
         || control.reserved_high !== permit.sequence || (resultRows(results.at(-1) as D1Result<ControlDbRow & { scratch_count: number }> | undefined)[0]?.scratch_count ?? -1) !== 0) {
         return { kind: "blocked", code: "receipt_mismatch" };
       }
+      if (permit.operationKind === "f1.w06.paid_hand_loss_restore") await this.localAfterWrite?.("registered");
       return { kind: "ok", control, permit: row };
     } catch {
       const observed = await this.lookup(permit.roomUuid, permit.sequence);
@@ -298,11 +309,14 @@ export class CanonicalPermitStore {
         : plan.permit.operationKind === "f1.w03.initial_deal"
           ? localInitialDealCommitResponseLosses.get(plan.permit.roomUuid)
           : plan.permit.operationKind === "f1.w05.play"
-            ? localW05PlayCommitResponseLosses.get(plan.permit.roomUuid) : undefined;
+            ? localW05PlayCommitResponseLosses.get(plan.permit.roomUuid)
+            : plan.permit.operationKind === "f1.w06.paid_hand_loss_restore"
+              ? localW06CommitResponseLosses.get(plan.permit.roomUuid) : undefined;
       if (onResponseLost) {
         localJoinCommitResponseLosses.delete(plan.permit.roomUuid);
         localInitialDealCommitResponseLosses.delete(plan.permit.roomUuid);
         localW05PlayCommitResponseLosses.delete(plan.permit.roomUuid);
+        localW06CommitResponseLosses.delete(plan.permit.roomUuid);
         onResponseLost();
         throw new Error("local_test_d1_batch_response_lost_after_commit");
       }
@@ -347,6 +361,8 @@ export class CanonicalPermitStore {
       if (!control || control.acked_through !== witness.through || row.permit_count !== 0 || row.scratch_count !== 0) {
         return { kind: "blocked", code: "receipt_mismatch" };
       }
+      if (witness.permits.length === 1 && witness.permits[0]?.operationKind === "f1.w06.paid_hand_loss_restore")
+        await this.localAfterWrite?.("acknowledged");
       return { kind: "ok", control };
     } catch {
       const observed = await this.lookup(witness.roomUuid, witness.through);

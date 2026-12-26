@@ -154,6 +154,8 @@ const TEST_HARVEST_QUEUE_SEND_FAILURES_KEY = "bot-progress.test.harvest-queue-se
 const TEST_HARVEST_QUEUE_SEND_ACTOR_SEAT_KEY = "bot-progress.test.harvest-queue-send-actor-seat";
 const TEST_LIFECYCLE_FAULT_KEY = "bot-progress.test.lifecycle-fault";
 const TEST_PHASE_RESUME_STOP_KEY = "bot-progress.test.phase-resume-stop";
+const TEST_W06_RESPONSE_LOSS_KEY = "bot-progress.test.w06-response-loss";
+const TEST_W06_COVERAGE_STOP_KEY = "bot-progress.test.w06-coverage-stop";
 const MUTATION_EXECUTION_BOUND_MS = 10_000;
 const QUEUE_TRANSPORT_RETRY_MS = [2_000, 5_000] as const;
 const MAX_QUEUE_TRANSPORT_ATTEMPTS = 3;
@@ -942,6 +944,7 @@ function hasCanonicalPaidHandLoss(snapshot: CanonicalSnapshot): boolean {
  * Queue carries a single fenced execution ticket and never decides a successor.
  */
 export class BotProgressAlarm {
+  private localW06CoverageStopped = false;
   private mutationTail: Promise<void> = Promise.resolve();
   private failNextMutationFinishAckAfterCommit = false;
 
@@ -1392,6 +1395,22 @@ export class BotProgressAlarm {
     return { summary: ready, status: ready?.state === "ready" ? 200 : 503 };
   }
 
+  private canonicalStoreWithLocalW06Faults(identity: BotRoomIdentity): CanonicalPermitStore {
+    const db = this.env.DB as D1Database;
+    if (this.env.WTK_TEST_CAPABILITIES !== "1") return new CanonicalPermitStore(db);
+    return new CanonicalPermitStore(db, async (boundary) => {
+      const lost = await this.serialized(async () => {
+        const record = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+        if (!record) return false;
+        const fault = await this.state.storage.get<{ mode: string; seen: string[] }>(TEST_W06_RESPONSE_LOSS_KEY);
+        if (!fault || fault.mode !== "losses" || fault.seen.includes(boundary)) return false;
+        await this.state.storage.put(TEST_W06_RESPONSE_LOSS_KEY, { ...fault, seen: [...fault.seen, boundary] });
+        return true;
+      });
+      if (lost) throw new Error("local_test_w06_response_lost");
+    });
+  }
+
   private async allocateCanonicalPermit(identity: BotRoomIdentity, operation: CanonicalOperationInput): Promise<{
     result: { kind: "registered"; permit: CanonicalPermit; summary: CanonicalPermitRuntimeSummary } | null;
     status: number;
@@ -1450,7 +1469,7 @@ export class BotProgressAlarm {
     });
     if (allocatedGeneration === null) return { result: null, status: 409 };
 
-    const store = new CanonicalPermitStore(this.env.DB as D1Database);
+    const store = this.canonicalStoreWithLocalW06Faults(identity);
     const registered = await store.register(permit);
     const afterRegisterFence = await this.serialized(async () => {
       const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
@@ -1704,7 +1723,7 @@ export class BotProgressAlarm {
       return { generation: record.generation, record };
     });
     if (!captured) return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
-    const store = new CanonicalPermitStore(this.env.DB as D1Database);
+    const store = this.canonicalStoreWithLocalW06Faults(identity);
 
     const currentGeneration = async (generation: number) => await this.serialized(async () => {
       const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
@@ -1883,6 +1902,17 @@ export class BotProgressAlarm {
     if (!ack || ack.through !== coverThrough || ack.coveredS !== control.scheduling_revision
       || !(await currentGeneration(coverageGeneration))) return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
 
+    if (this.env.WTK_TEST_CAPABILITIES === "1" && permits.at(-1)?.operationKind === "f1.w06.paid_hand_loss_restore") {
+      const stopped = await this.serialized(async () => {
+        const state = await this.state.storage.get<string>(TEST_W06_COVERAGE_STOP_KEY);
+        if (state === "committed") return this.localW06CoverageStopped;
+        if (state !== "armed") return false;
+        await this.state.storage.put(TEST_W06_COVERAGE_STOP_KEY, "committed");
+        this.localW06CoverageStopped = true;
+        return true;
+      });
+      if (stopped) return { summary: await this.canonicalPermitSummary(identity), status: 503 };
+    }
     const witness: CanonicalAckWitness = { roomUuid: identity.roomId,
       oldAck: coveredRecord.confirmedAckThrough, through: ack.through, coveredS: ack.coveredS, permits };
     const acknowledged = await store.acknowledge(witness, control.reserved_high);
@@ -2583,6 +2613,30 @@ export class BotProgressAlarm {
       }
     }
     if (this.env.WTK_TEST_CAPABILITIES === "1" && path === "/__test/canonical-permit-state" && request.method === "POST") {
+      if (body.operation === "arm-w06-reconcile-stop" || body.operation === "w06-reconcile-stop-status") {
+        const result = await this.serialized(async () => {
+          const record = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+          const state = await this.state.storage.get<string>(TEST_W06_COVERAGE_STOP_KEY);
+          if (!record || record.blocked || record.initState !== "ready") return null;
+          if (body.operation === "w06-reconcile-stop-status") return state ?? "absent";
+          if (state) return null;
+          await this.state.storage.put(TEST_W06_COVERAGE_STOP_KEY, "armed");
+          return "armed";
+        });
+        return Response.json({ state: result }, { status: result === null ? 409 : 200 });
+      }
+      if (body.operation === "arm-w06-response-loss" || body.operation === "w06-response-loss-status") {
+        const result = await this.serialized(async () => {
+          const record = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+          const fault = await this.state.storage.get<{ mode: string; seen: string[] }>(TEST_W06_RESPONSE_LOSS_KEY);
+          if (!record || record.blocked || record.initState !== "ready") return null;
+          if (body.operation === "w06-response-loss-status") return fault?.seen ?? [];
+          if (fault) return null;
+          await this.state.storage.put(TEST_W06_RESPONSE_LOSS_KEY, { mode: "losses", seen: [] });
+          return [];
+        });
+        return Response.json({ seen: result }, { status: result === null ? 409 : 200 });
+      }
       if (body.operation === "arm-phase-resume-stop" || body.operation === "phase-resume-stop-status") {
         const result = await this.serialized(async () => {
           const state = await this.state.storage.get<string>(TEST_PHASE_RESUME_STOP_KEY);

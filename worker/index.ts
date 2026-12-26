@@ -21,7 +21,7 @@ import {
 } from "./bot-progress";
 import { BotProgressAlarm } from "./bot-progress-do";
 import { CanonicalPermitStore, armLocalCanonicalJoinCommitResponseLoss,
-  armLocalCanonicalInitialDealCommitResponseLoss, armLocalCanonicalW05PlayCommitResponseLoss,
+  armLocalCanonicalInitialDealCommitResponseLoss, armLocalCanonicalW05PlayCommitResponseLoss, armLocalCanonicalW06CommitResponseLoss,
   clearLocalCanonicalJoinCommitResponseLoss } from "../app/api/rooms/canonical/permit-store";
 import { readCanonicalSnapshot } from "../app/api/rooms/canonical/room-snapshot";
 import { canonicalPermitOperationKind, createCanonicalPermitTransport } from "./canonical-permits";
@@ -120,6 +120,7 @@ const localSuccessorReadFailures = new Set<string>();
 const localProtectedInsertFailures = new Map<string, number>();
 const localJoinCommitResponseLosses = new Map<string, { roomId: string; state: "armed" | "response_lost_after_commit" }>();
 const localW05PlayCommitResponseLosses = new Map<string, { roomId: string; state: "armed" | "response_lost_after_commit" }>();
+const localW06CommitResponseLosses = new Map<string, { roomId: string; state: "armed" | "response_lost_after_commit" }>();
 const localInitialDealCommitResponseLosses = new Map<string, { roomId: string; state: "armed" | "response_lost_after_commit" }>();
 type LocalCompletionSummary = {
   resultKind: string;
@@ -493,6 +494,25 @@ const worker = {
         clearLocalCanonicalJoinCommitResponseLoss(room.id);
         return Response.json({ state: injection.state });
       }
+      if (action === "arm-w06-commit-response-loss" || action === "w06-commit-response-loss-status") {
+        if (!["localhost", "127.0.0.1", "::1", "[::1]"].includes(url.hostname)
+          || typeof body.roomUuid !== "string" || typeof body.code !== "string")
+          return Response.json({ state: "invalid" }, { status: 400 });
+        const room = await env.DB.prepare(`SELECT id, pending_json FROM rooms WHERE id = ? AND code = ?
+          AND write_protocol = 1 AND test_room = 1 AND status = 'playing'`)
+          .bind(body.roomUuid, body.code).first<{ id: string; pending_json: string | null }>();
+        const pending = room?.pending_json ? JSON.parse(room.pending_json) as { event?: string } : null;
+        if (!room) return Response.json({ state: "unavailable" }, { status: 409 });
+        if (action === "arm-w06-commit-response-loss") {
+          if (pending?.event !== "hand_lost") return Response.json({ state: "unavailable" }, { status: 409 });
+          const injection: { roomId: string; state: "armed" | "response_lost_after_commit" } = { roomId: room.id, state: "armed" };
+          if (!armLocalCanonicalW06CommitResponseLoss(room.id, () => { injection.state = "response_lost_after_commit"; }))
+            return Response.json({ state: "unavailable" }, { status: 409 });
+          localW06CommitResponseLosses.set(room.id, injection);
+          return Response.json({ state: "armed" });
+        }
+        return Response.json({ state: localW06CommitResponseLosses.get(room.id)?.state ?? "missing" });
+      }
       if (action === "arm-w05-play-commit-response-loss" || action === "w05-play-commit-response-loss-status") {
         if (!["localhost", "127.0.0.1", "::1", "[::1]"].includes(url.hostname)
           || typeof body.roomUuid !== "string" || typeof body.code !== "string") {
@@ -625,14 +645,18 @@ const worker = {
         && body.action !== "cover-and-ack" && body.action !== "deliver-alarm"
         && body.action !== "expire-and-deliver-alarm" && body.action !== "drop-owner-state"
         && body.action !== "corrupt-owner-state" && body.action !== "arm-phase-resume-stop"
-        && body.action !== "phase-resume-stop-status") || typeof body.roomId !== "string"
+        && body.action !== "phase-resume-stop-status" && body.action !== "arm-w06-response-loss"
+        && body.action !== "w06-response-loss-status" && body.action !== "arm-w06-reconcile-stop"
+        && body.action !== "w06-reconcile-stop-status") || typeof body.roomId !== "string"
         || typeof body.roomCode !== "string" || !env.BOT_PROGRESS_DO) {
         return Response.json({ kind: "blocked", code: "invalid_test_request" }, { status: 400 });
       }
       try {
         const transport = createCanonicalPermitTransport(env.BOT_PROGRESS_DO);
         if (body.action === "drop-owner-state" || body.action === "corrupt-owner-state"
-          || body.action === "arm-phase-resume-stop" || body.action === "phase-resume-stop-status") {
+          || body.action === "arm-phase-resume-stop" || body.action === "phase-resume-stop-status"
+          || body.action === "arm-w06-response-loss" || body.action === "w06-response-loss-status"
+          || body.action === "arm-w06-reconcile-stop" || body.action === "w06-reconcile-stop-status") {
           const response = await env.BOT_PROGRESS_DO.get(env.BOT_PROGRESS_DO.idFromName(body.roomId))
             .fetch(new Request("https://bot-progress.invalid/__test/canonical-permit-state", {
               method: "POST", headers: { "content-type": "application/json" },
@@ -696,6 +720,7 @@ const worker = {
       localProtectedInsertFailures.clear();
       localJoinCommitResponseLosses.clear();
       localW05PlayCommitResponseLosses.clear();
+      localW06CommitResponseLosses.clear();
       clearLocalCanonicalJoinCommitResponseLoss();
       clearCanonicalLocalTestCapabilities(env.DB);
       for (const roomId of localCompletionPauses.keys()) clearLocalCompletionPause(roomId);
