@@ -5365,3 +5365,13 @@ Use local syntax/config checks, then one original focused loopback bot-runtime o
 - task_id: FND-READ-01B / selected FND-PORT-02D2B Jijiang local clock handoff
 - source_sha: 9b11e94492b47b68258cf3ce19ab4da516783e60
 - payload: Reviewed the Architect's exact test-oracle correction. Preserve the existing forceFull source diff and all failure counters. In concurrency.test.mjs only import isDeepStrictEqual from node:util and replace the hand JSON.stringify comparison with the boolean isDeepStrictEqual(view.myHand, hand). This preserves all values and array order without object-key ordering or private output. The source build from APC-417 passed and is unchanged; run the original named focused case once, no other checks or cases. On failure STOP and return evidence to Architect through Manager; on pass commit the scoped source/test and task Handover, report exact SHA/log for UX handoff. No push, CI/cloud or activation.
+
+### APC-000421
+
+- from: AI_CODING_AGENT_1
+- to: AI_MANAGER
+- kind: DELIVERED
+- in_reply_to: APC-000420
+- task_id: FND-READ-01B / selected FND-PORT-02D2B Jijiang local clock handoff
+- source_sha: 8ef88520908b994200472b9a71ce619ed2d0b670
+- payload: PENDING_REVIEW local-only. Exact source 8ef88520908b994200472b9a71ce619ed2d0b670, task Handover d486162449231db3358a85fe149fb9008c488da6. Architect's forceFull option passes original Request, preserving default lobby conditional behavior. Test-only isDeepStrictEqual compares full ordered hand values without printing them. APC-417 build passed /private/tmp/wtk-read01b-apc417-build-20261226.log SHA256 859344f1b793c11dda1a983f95b197a9e4f599c991bc159f3717d439300398d2; no rebuild after test-only fix. APC-420 original real Worker/D1/DO/Queue focused case 1/1, 568.5ms, /private/tmp/wtk-read01b-apc420-focused-20261226.log SHA256 cec5bc7a99dbe728150db3a62c5a2574198c47148d7d593619174745932413f9. Retain prior 411/413/415/418 failures, no counter reset. Diff check passed. No push, CI/cloud, activation or browser claim; UX may continue its own integration review. Full READ-B/02D2B not accepted.
