@@ -79,6 +79,8 @@ Use official WTK/YOKA material only when repository references do not resolve th
 
 ## Validation and delivery
 
+**Test reruns.** Do not repeat a passing or failing test merely to confirm an unchanged result. Before rerunning a failure, locate a plausible cause and take a concrete next step. Each rerun must follow a relevant code or test fix, a targeted diagnostic action that produces new evidence, or improved sanitized logging that can distinguish the remaining causes. Merely restating a hypothesis does not qualify. Before rerunning, record the previous failure, exact command/profile and source SHA, the new change or diagnostic question, and the expected observation. An unchanged rerun without new evidence is prohibited, including a broader suite used to check the same failure. If the same test has failed after three repair attempts, stop editing and rerunning that item, preserve the original logs, commands, SHA, uncommitted diff, count and reached stage, and send the evidence to the Manager for Architect review. Existing stricter stop conditions take priority. A diagnosed transient infrastructure failure may be retried only within its existing limit after recording the diagnosis and what the retry will establish. Do not weaken assertions to obtain a pass.
+
 GitHub Actions is the full validation gate.
 
 Local validation should be focused on the current change. Focused tests, targeted lint, browser geometry checks, and `git diff --check` are allowed when they directly prove the task. Do not routinely run the entire test/build/lint suite locally unless reproducing or diagnosing a relevant failure.
