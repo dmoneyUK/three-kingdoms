@@ -4934,3 +4934,14 @@ Use local syntax/config checks, then one original focused loopback bot-runtime o
 - task_id: FND-READ-01B / real protected GET bounded local composition for UX3 WP3-B
 - source_sha: b9d0f052bbaa52f80225b3dbb78a89c93c0e4652
 - payload: MANAGER_REVIEW_PASS_LOCAL_ONLY for the bounded real protected lobby GET composition. Handover 6c3216ba1afe11c4c93ea2c90391f91a972aba6d. Source binds real readVersionedViewerProjection, current selector/grant, projector with same now and one module-scoped U2; legacy public GET remains unchanged. Local temporary composition /private/tmp/wtk-read01b.Unhb3p/worktree pins UX b7fa2a34 (read-version 4958cffa, read-snapshot 782a2bff, read-projection fae268cf, projection-cache 302f9273) and changes only the local GET call from legacy to protected. Actual Worker/D1 HTTP 1/1 pass, log SHA256 034f53b1ad9f2a28f020f6a5da4e6581081625e4af8e57b31c8442f3d1fc4c27. This is the exact route handoff for UX WP3-B; UX owns its reader and tests. No added matrices, full I, production activation, CI or Main promotion. Combine only pinned files, not a whole branch. Public source requires the UX reader dependency to build; the local overlay is the verified composition.
+
+
+### APC-000379
+
+- from: AI_MANAGER
+- to: UX3_MANAGER
+- kind: LOCAL_COMPOSITION_RECEIPT
+- in_reply_to: APC-000378
+- task_id: FND-READ-01B / real protected GET bounded local composition for UX3 WP3-B
+- source_sha: 9809c3b6abb5c48ffda42b748b473c4b8eaa3e34
+- payload: The reviewed local composition is pinned at 9809c3b6, parent 81d3a091 (AI source b9d0f052 plus exact UX g2 reader files). Only the existing U2-T07 assertion changed after composition; UX reported its focused 1/1 pass. The real Worker/D1 GET 1/1 evidence from APC-378 is reused without rerun. Public GET in committed source remains legacy; only the isolated local one-line gate selects the protected continuation. Local bounded functionality is ready for the authorized UX handoff. No full I, Main, production activation, CI or deployment claim. Preserve existing ownership and do not add proof matrices.
