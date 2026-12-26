@@ -14,7 +14,7 @@ import {
   BotProgressHttpError,
   createBotProgressRecovery,
   isBotProgressTicket,
-  isCanonicalServerTicket,
+  isCanonicalTransportTicket,
   type BotRoomIdentity,
   type BotProgressNamespace,
   type BotQueueBinding,
@@ -24,6 +24,8 @@ import { CanonicalPermitStore, armLocalCanonicalJoinCommitResponseLoss,
   armLocalCanonicalInitialDealCommitResponseLoss, armLocalCanonicalW05PlayCommitResponseLoss, armLocalCanonicalW06CommitResponseLoss,
   clearLocalCanonicalJoinCommitResponseLoss } from "../app/api/rooms/canonical/permit-store";
 import { readCanonicalSnapshot } from "../app/api/rooms/canonical/room-snapshot";
+import { prepareReadControl, validateReadControl } from "../app/api/rooms/canonical/read-control";
+import type { ReadControlRow } from "../app/api/rooms/canonical/types";
 import { canonicalPermitOperationKind, createCanonicalPermitTransport } from "./canonical-permits";
 import {
   acknowledgeCanonicalLocalTestPrefix,
@@ -234,15 +236,42 @@ interface ExecutionContext {
 // dangerouslyAllowSVG: true in next.config.js and uncomment below:
 // const imageConfig: ImageConfig = { dangerouslyAllowSVG: true };
 
+/** Queue protocol authority comes from the room/control pair, never the code or wire version. */
+async function queueRoomProtocol(database: D1Database, room: BotRoomIdentity): Promise<"legacy" | "protected" | "unavailable"> {
+  try {
+    const result = await prepareReadControl(database, { code: room.roomCode, expectedRoomId: room.roomId }).all<ReadControlRow>();
+    const control = validateReadControl(result.results ?? []);
+    return control.kind === "legacy" || control.kind === "protected" ? control.kind : "unavailable";
+  } catch {
+    // The old, explicitly pre-migration schema has neither the protocol column
+    // nor the control table. Do not interpret an arbitrary D1 error as legacy.
+    try {
+      const [columns, objects] = await database.batch([
+        database.prepare("PRAGMA table_info(rooms)"),
+        database.prepare("SELECT name FROM sqlite_master WHERE name = 'canonical_room_control'"),
+      ]);
+      const names = (columns?.results ?? []) as { name: string }[];
+      if (!names.some((column) => column.name === "id") || names.some((column) => column.name === "write_protocol")
+        || (objects?.results ?? []).length) return "unavailable";
+      const row = await database.prepare("SELECT id FROM rooms WHERE id = ? AND code = ?")
+        .bind(room.roomId, room.roomCode).first<{ id: string }>();
+      return row?.id === room.roomId ? "legacy" : "unavailable";
+    } catch { return "unavailable"; }
+  }
+}
+
 const worker = {
   async queue(batch: BotQueueBatch, env: Env): Promise<void> {
     const recovery = env.BOT_PROGRESS_DO ? createBotProgressRecovery(env.BOT_PROGRESS_DO) : null;
     for (const message of batch.messages) {
       const ack = () => message.ack?.();
       const retry = (delaySeconds: 2 | 5 = 2) => message.retry?.({ delaySeconds });
-      if (isCanonicalServerTicket(message.body)) {
+      if (isCanonicalTransportTicket(message.body)) {
         const ticket = message.body;
-        if (!env.BOT_PROGRESS_DO) { retry(5); continue; }
+        const protocol = await queueRoomProtocol(env.DB, ticket);
+        if (protocol !== "protected" || !env.BOT_PROGRESS_DO) { retry(5); continue; }
+        // B2 owns genuine Bot execution. Never dispatch a v3 Bot to the v2 executor.
+        if (ticket.kind === "bot") { retry(2); continue; }
         try {
           const response = await env.BOT_PROGRESS_DO.get(env.BOT_PROGRESS_DO.idFromName(ticket.roomId))
             .fetch(new Request("https://bot-progress.invalid/canonical/server/run", { method: "POST",
@@ -260,6 +289,7 @@ const worker = {
         continue;
       }
       const ticket = message.body;
+      if (await queueRoomProtocol(env.DB, ticket) !== "legacy") { retry(5); continue; }
       const diagnostics = botSchedulerDiagnostics(env, "queue", (line, level) => console[level](line), ticket);
       diagnostics.ticketId = ticket.ticketId;
       diagnostics.generation = ticket.generation;

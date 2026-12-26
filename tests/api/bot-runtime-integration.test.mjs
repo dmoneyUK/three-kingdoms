@@ -321,6 +321,89 @@ async function createMixedTurnBoundaryRoom(label, { deck, players, turnSeat = 0 
   return { room, humanId: fixture.fixture.players[0].id };
 }
 
+test("FND-CONT-01B1 protected phase resume uses the durable v3 transport and retires after ACK", {
+  timeout: 120_000,
+  skip: process.env.GAME_TEST_BOT_DECK_SEED !== "fnd-02d2a-14" && "requires the existing legal Lu Xun deal seed",
+}, async () => {
+  const post = async (path, body, expected) => {
+    const response = await fetch(`${baseUrl}${path}`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    const data = await response.json().catch(() => null);
+    assert.ok(response.status === expected && data, "the legal protected fixture request succeeds");
+    assert.ok(!JSON.stringify(data).includes('"canonicalResume"'), "private continuation stays server-side");
+    return data;
+  };
+  const act = (action, values) => post("/api/rooms", { action, ...values }, 200);
+  const read = (id) => JSON.parse(query(`SELECT json_object('phase',phase,'pending',pending_json,
+    'deck',deck_json,'discard',discard_json) FROM rooms WHERE id=${quote(id)}`));
+  const players = (id) => query(`SELECT json_object('id',id,'seat',seat,'role',role,'hand',hand_json,
+    'equipment',equipment_json,'judgement',judgement_json,'options',hero_options_json,'hero',hero)
+    FROM players WHERE room_id=${quote(id)} ORDER BY seat`).split("\n").map((row) => JSON.parse(row));
+  const control = (id) => JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+    'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through)
+    FROM canonical_room_control WHERE room_uuid=${quote(id)}`));
+  const physical = (room, roster) => [
+    ...JSON.parse(room.deck ?? "[]"), ...JSON.parse(room.discard ?? "[]"),
+    ...roster.flatMap((player) => [...JSON.parse(player.hand ?? "[]"),
+      ...Object.values(JSON.parse(player.equipment ?? "{}")).filter(Boolean), ...JSON.parse(player.judgement ?? "[]")]),
+  ].map((card) => card.id).sort();
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  let fixture;
+  for (let attempt = 0; attempt < 24 && !fixture; attempt++) {
+    const lobby = await post("/__test/canonical", { action: "create-protected-lobby", hostName: "Transport host" }, 201);
+    const auth = { code: lobby.room.code, token: lobby.token };
+    const id = query(`SELECT id FROM rooms WHERE code=${quote(auth.code)}`);
+    await act("add_test_players", { ...auth, count: 3 });
+    await act("enable_test_room", auth);
+    await act("configure_test_hands", { ...auth, presetId: "custom", expectedRevision: 0,
+      handsBySeat: { 0: ["ZhugeCrossbow", "BlueSteelSword", "YinYangSwords", "FrostSword"] } });
+    await act("start", auth);
+    if (players(id).find((player) => player.seat === 0)?.role === "Lord") fixture = { auth, id };
+  }
+  assert.ok(fixture, "a fresh lawful preset seat receives Lord");
+  const { auth, id } = fixture;
+  const selected = new Set();
+  for (let index = 0; index < 4; index++) {
+    const actor = players(id).filter((player) => player.hero === null)
+      .sort((a, b) => Number(b.role === "Lord") - Number(a.role === "Lord") || a.seat - b.seat)[0];
+    assert.ok(actor, "a current legal hero selector exists");
+    const options = JSON.parse(actor.options);
+    const heroId = actor.role === "Lord" ? "lu-xun" : options.map((option) => option.id).find((hero) => !selected.has(hero));
+    assert.ok(heroId && !selected.has(heroId) && options.some((option) => option.id === heroId), "legal unique hero");
+    await act("choose_hero", { ...auth, heroId });
+    selected.add(heroId);
+  }
+  await act("draw", auth);
+  const initial = read(id);
+  const roster = players(id);
+  const ids = physical(initial, roster);
+  assert.ok(ids.length === 108 && new Set(ids).size === 108, "the legal deal contains all unique physical cards");
+  const hand = JSON.parse(roster[0].hand);
+  const armor = hand.find((card) => card.kind === "EightTrigrams");
+  assert.ok(hand.length === 6 && armor, "the legal fixture contains the final armor");
+  for (const card of [...hand.filter((item) => item.id !== armor.id), armor]) await act("play_card", { ...auth, cardId: card.id });
+  const suspended = read(id);
+  assert.ok(suspended.phase === "response" && JSON.parse(suspended.pending)?.event === "hand_lost", "W05 suspends the paid trigger");
+  const before = control(id);
+  await act("trigger", { ...auth, providerId: "lu_xun_second_wind" });
+  let after;
+  let final;
+  for (let attempt = 0; attempt < 150; attempt++) {
+    after = control(id);
+    final = read(id);
+    if (final.phase === "play" && final.pending === null && after.acked === after.reserved && after.s === before.s + 2) break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.ok(final.phase === "play" && final.pending === null, "the real Queue continuation restores play without a client nudge");
+  assert.ok(after.s === before.s + 2 && after.p === before.p + 2 && after.reserved === before.reserved + 2
+    && after.sealed === after.reserved && after.acked === after.reserved, "the two canonical stages commit and ACK once");
+  assert.ok(same(physical(final, players(id)), ids), "physical cards remain conserved");
+  assert.ok(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(id)}`)) === 0
+    && Number(query(`SELECT COUNT(*) FROM bot_room_scheduler WHERE room_id=${quote(id)}`)) === 0,
+  "server continuation creates no Bot Work or lease");
+});
+
 test("FND-BASE-01C initializes canonical permit state through the existing DO and confirms the D1 latch", async () => {
   const created = await canonicalTestCall("bootstrap", { hostName: "BASE-01C local host" });
   assert.equal(created.status, 201, JSON.stringify(created.data));

@@ -3,11 +3,13 @@ import {
   BotProgressHttpError,
   type BotProgressNamespace,
   type BotRoomIdentity,
+  type BotNormalAutomaticDrawObligation,
   type CanonicalPermitRuntimeSummary,
   type CanonicalPermitTransportBinding,
 } from "./bot-progress";
 import { isSafeCounter, type CanonicalOperationInput, type CanonicalPermit, type CanonicalPermitRow } from "../app/api/rooms/canonical/contracts";
 import type { Card } from "../game/model";
+import type { BotPacingKind } from "./bot-continuation-transport";
 import { isTestHandPresetId, STANDARD_PRESET_CARD_KINDS } from "../game/test-hand-presets";
 import { IMPLEMENTED_STANDARD_HEROES } from "../game/heroes";
 
@@ -40,15 +42,22 @@ export type CanonicalPermitGrant = {
   summary: CanonicalPermitRuntimeSummary;
 };
 
+/** B2 supplies the authoritative Bot classifier; B1 only transports its identity. */
+export type CanonicalBotTransportDescriptor = {
+  kind: "bot_action"; roomUuid: string; turnEpoch: number; turnSeat: number;
+  actorId: string; actionRevision: string; pacingKind: BotPacingKind; observedS: number;
+};
+export type CanonicalTransportDescriptor = PaidPhaseResumeObligation | BotNormalAutomaticDrawObligation | CanonicalBotTransportDescriptor;
+
 export type CanonicalServerTransport = {
   transportGeneration: number;
   retiredGeneration: number;
   state: "idle" | "scheduled" | "issued" | "running" | "blocked";
   ticketId: string | null;
   issuedCoveredS: number | null;
-  ticketKind: "server" | null;
-  nextWake: { descriptor: PaidPhaseResumeObligation; dueAt: number; sourceSequence: number; sourceMutationId: string } | null;
-  run: { token: string; claimedAt: number; watchdogAt: number; claimedOrdinal: number; issuedS: number } | null;
+  ticketKind: "server" | "bot" | null;
+  nextWake: { descriptor: CanonicalTransportDescriptor; dueAt: number } | null;
+  run: { token: string; claimedAt: number; watchdogAt: number; claimedOrdinal: number; descriptor: CanonicalTransportDescriptor; issuedS: number } | null;
   sendAttempts: { ordinal: number; startedAt: number; completedAt: number | null; outcome: "pending" | "accepted" | "rejected" | "unknown" }[];
   retryDue: number | null;
   issuedAt: number | null;
@@ -61,7 +70,7 @@ export function initialCanonicalServerTransport(): CanonicalServerTransport {
     retryDue: null, issuedAt: null, finalGraceUntil: null };
 }
 
-function validServerTransport(value: unknown, roomUuid: string): value is CanonicalServerTransport {
+export function validServerTransport(value: unknown, roomUuid: string): value is CanonicalServerTransport {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const v = value as Record<string, unknown>;
   const uuid = (s: unknown) => typeof s === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(s);
@@ -71,24 +80,32 @@ function validServerTransport(value: unknown, roomUuid: string): value is Canoni
     || !safeCounter(v.transportGeneration) || !safeCounter(v.retiredGeneration)
     || v.retiredGeneration > v.transportGeneration || !["idle","scheduled","issued","running","blocked"].includes(String(v.state))
     || v.ticketId !== null && !uuid(v.ticketId) || v.issuedCoveredS !== null && (!safeCounter(v.issuedCoveredS) || v.issuedCoveredS < 1)
-    || v.ticketKind !== null && v.ticketKind !== "server" || !nullableTime(v.retryDue)
+    || v.ticketKind !== null && v.ticketKind !== "server" && v.ticketKind !== "bot" || !nullableTime(v.retryDue)
     || !nullableTime(v.issuedAt) || !nullableTime(v.finalGraceUntil) || !Array.isArray(v.sendAttempts) || v.sendAttempts.length > 3) return false;
   if (v.nextWake !== null) {
     const w = v.nextWake as Record<string, unknown>;
-    if (!w || typeof w !== "object" || !exactKeys(w, ["descriptor","dueAt","sourceSequence","sourceMutationId"])
-      || !safeCounter(w.dueAt) || !safeCounter(w.sourceSequence) || w.sourceSequence < 1
-      || typeof w.sourceMutationId !== "string" || !new RegExp(`^${w.sourceSequence}:[0-9a-f]{32}$`).test(w.sourceMutationId)) return false;
+    if (!w || typeof w !== "object" || Array.isArray(w) || !exactKeys(w, ["descriptor","dueAt"])
+      || !safeCounter(w.dueAt)) return false;
     const d = w.descriptor as Record<string, unknown>;
-    if (!d || typeof d !== "object" || !exactKeys(d, ["kind","operation","roomUuid","turnEpoch","turnSeat","actorId",
-      "actionRevision","phase","observedS","observedP","checkpointId","paidEventId","checkpointRef"])
-      || d.kind !== "server_immediate" || d.operation !== "phase_resume" || d.roomUuid !== roomUuid
-      || !safeCounter(d.turnEpoch) || !safeCounter(d.turnSeat) || !uuid(d.actorId) || !uuid(d.checkpointId)
-      || typeof d.paidEventId !== "string" || !uuid(d.paidEventId) || typeof d.actionRevision !== "string"
-      || !d.actionRevision || d.actionRevision.length > 512 || !["play","play-struck"].includes(String(d.phase))
-      || !safeCounter(d.observedS) || !safeCounter(d.observedP)
-      || typeof d.checkpointRef !== "string" || !/^[0-9a-f]{64}$/.test(d.checkpointRef)) return false;
+    if (!d || typeof d !== "object" || Array.isArray(d) || d.roomUuid !== roomUuid
+      || !safeCounter(d.turnEpoch) || !safeCounter(d.turnSeat) || !uuid(d.actorId)
+      || typeof d.actionRevision !== "string" || !d.actionRevision || d.actionRevision.length > 512
+      || !safeCounter(d.observedS) || d.observedS < 1) return false;
+    if (d.kind === "bot_action") {
+      if (!exactKeys(d, ["kind","roomUuid","turnEpoch","turnSeat","actorId","actionRevision","pacingKind","observedS"])
+        || !["draw","response","hero_selection","card","skill","peach_rescue","discard","end_turn"].includes(String(d.pacingKind))) return false;
+    } else {
+      if (d.kind !== "server_immediate" || typeof d.checkpointRef !== "string" || !/^[0-9a-f]{64}$/.test(d.checkpointRef)) return false;
+      const common = ["kind","operation","roomUuid","turnEpoch","turnSeat","actorId","actionRevision","phase","observedS","checkpointRef"];
+      if (d.operation === "phase_resume") {
+        if (!exactKeys(d, [...common,"observedP","checkpointId","paidEventId"]) || !uuid(d.checkpointId)
+          || !uuid(d.paidEventId) || !safeCounter(d.observedP) || !["play","play-struck"].includes(String(d.phase))) return false;
+      } else if (d.operation !== "normal_automatic_draw" || !exactKeys(d, common)
+        || !["draw","draw-skip-play","draw-skip-draw","draw-skip-play-skip-draw"].includes(String(d.phase))) return false;
+    }
   }
-  for (let i = 0; i < v.sendAttempts.length; i++) {
+  const sendAttempts = v.sendAttempts as { ordinal: number; startedAt: number; completedAt: number | null; outcome: string }[];
+  for (let i = 0; i < sendAttempts.length; i++) {
     const a = v.sendAttempts[i] as Record<string, unknown>;
     if (!a || typeof a !== "object" || !exactKeys(a, ["ordinal","startedAt","completedAt","outcome"])
       || a.ordinal !== i + 1 || !safeCounter(a.startedAt) || !nullableTime(a.completedAt)
@@ -97,9 +114,12 @@ function validServerTransport(value: unknown, roomUuid: string): value is Canoni
   }
   if (v.run !== null) {
     const r = v.run as Record<string, unknown>;
-    if (!r || typeof r !== "object" || !exactKeys(r, ["token","claimedAt","watchdogAt","claimedOrdinal","issuedS"])
+    if (!r || typeof r !== "object" || !exactKeys(r, ["token","claimedAt","watchdogAt","claimedOrdinal","descriptor","issuedS"])
       || !uuid(r.token) || !safeCounter(r.claimedAt) || !safeCounter(r.watchdogAt) || !safeCounter(r.issuedS)
-      || !safeCounter(r.claimedOrdinal) || r.claimedOrdinal < 1 || r.claimedOrdinal > v.sendAttempts.length) return false;
+      || !safeCounter(r.claimedOrdinal) || r.claimedOrdinal < 1 || r.claimedOrdinal > v.sendAttempts.length
+      || r.watchdogAt !== r.claimedAt + 60_000 || r.issuedS !== v.issuedCoveredS
+      || JSON.stringify(r.descriptor) !== JSON.stringify((v.nextWake as Record<string, unknown> | null)?.descriptor)
+      || (v.sendAttempts[r.claimedOrdinal - 1] as Record<string, unknown>)?.outcome === "rejected") return false;
   }
   if (v.state === "idle") return v.nextWake === null && v.ticketId === null && v.run === null
     && v.issuedCoveredS === null && v.ticketKind === null && !v.sendAttempts.length
@@ -109,10 +129,76 @@ function validServerTransport(value: unknown, roomUuid: string): value is Canoni
     && v.issuedCoveredS === null && v.ticketKind === null && !v.sendAttempts.length
     && v.retryDue === null && v.issuedAt === null && v.finalGraceUntil === null
     && v.retiredGeneration === v.transportGeneration;
-  if (v.state === "blocked") return true;
-  return v.nextWake !== null && v.ticketId !== null && v.issuedCoveredS !== null && v.ticketKind === "server"
-    && v.issuedAt !== null && v.sendAttempts.length > 0 && v.retiredGeneration < v.transportGeneration
-    && (v.state === "running" ? v.run !== null : v.run === null);
+  if (v.state === "blocked" && v.ticketId === null) return v.run === null && v.retryDue === null
+    && v.ticketKind === null && v.issuedCoveredS === null && !v.sendAttempts.length
+    && v.issuedAt === null && v.finalGraceUntil === null && v.retiredGeneration === v.transportGeneration;
+  const wake = v.nextWake as Record<string, unknown> | null;
+  const descriptor = wake?.descriptor as Record<string, unknown> | undefined;
+  if (!wake || !descriptor || v.ticketId === null || v.issuedCoveredS !== descriptor.observedS
+    || v.ticketKind !== (descriptor.kind === "bot_action" ? "bot" : "server") || v.issuedAt === null || !v.sendAttempts.length
+    || v.transportGeneration !== v.retiredGeneration + 1
+    || v.sendAttempts.some((a: { completedAt: number | null; startedAt: number }) => a.completedAt !== null && a.completedAt < a.startedAt)
+    || v.sendAttempts[0]?.startedAt !== v.issuedAt
+    || v.sendAttempts.some((a: { startedAt: number }, i: number) => i > 0 && a.startedAt < sendAttempts[i - 1]!.startedAt)) return false;
+  if (v.finalGraceUntil !== null && (v.sendAttempts.length !== 3 || v.finalGraceUntil < (v.issuedAt as number) + 60_000)) return false;
+  if (v.state === "blocked") return v.retryDue === null && (v.run === null || v.finalGraceUntil === null);
+  if (v.state === "running") return v.run !== null && v.retryDue === null && v.finalGraceUntil === null;
+  return v.run === null && v.retryDue !== null && v.retryDue >= (v.issuedAt as number)
+    && (v.finalGraceUntil === null || v.retryDue === v.finalGraceUntil);
+}
+
+/** Advance only the transport clock. Persist the returned state before sending. */
+export function advanceCanonicalTransport(t: CanonicalServerTransport, now: number, uuid: () => string):
+  { transport: CanonicalServerTransport; send: boolean } | null {
+  if (!safeCounter(now) || now > Number.MAX_SAFE_INTEGER - 60_000) return null;
+  if (t.state === "scheduled" && t.nextWake && t.nextWake.dueAt <= now) {
+    if (t.transportGeneration >= Number.MAX_SAFE_INTEGER) return { transport: { ...t, state: "blocked" }, send: false };
+    return { send: true, transport: { ...t, state: "issued", transportGeneration: t.transportGeneration + 1,
+      ticketId: uuid(), ticketKind: t.nextWake.descriptor.kind === "bot_action" ? "bot" : "server",
+      issuedCoveredS: t.nextWake.descriptor.observedS, issuedAt: now, retryDue: now + 10_000,
+      finalGraceUntil: null, sendAttempts: [{ ordinal: 1, startedAt: now, completedAt: null, outcome: "pending" }] } };
+  }
+  if (t.state !== "issued" || t.retryDue === null || t.retryDue > now) return null;
+  if (t.sendAttempts.length < 3) {
+    const ordinal = t.sendAttempts.length + 1;
+    return { send: true, transport: { ...t, retryDue: now + 10_000,
+      sendAttempts: [...t.sendAttempts, { ordinal, startedAt: now, completedAt: null, outcome: "pending" }] } };
+  }
+  const possible = t.sendAttempts.filter((a) => a.outcome !== "rejected").map((a) => a.completedAt ?? a.startedAt);
+  if (!possible.length) return { transport: { ...t, state: "blocked", retryDue: null, finalGraceUntil: null }, send: false };
+  const until = Math.max(t.finalGraceUntil ?? 0, Math.max(...possible) + 60_000);
+  if (now >= until) return { transport: { ...t, state: "blocked", retryDue: null }, send: false };
+  return { transport: { ...t, finalGraceUntil: until, retryDue: until }, send: false };
+}
+
+/** A late receipt can extend final grace, but never changes a newer attempt's watchdog. */
+export function recordCanonicalSendResult(t: CanonicalServerTransport,
+  ticket: { generation: number; ticketId: string; ordinal: number; coveredS: number; kind: "server" | "bot" },
+  completedAt: number, outcome: "accepted" | "rejected" | "unknown"): CanonicalServerTransport | null {
+  if ((t.state !== "issued" && t.state !== "running") || t.transportGeneration !== ticket.generation
+    || t.ticketId !== ticket.ticketId || t.issuedCoveredS !== ticket.coveredS || t.ticketKind !== ticket.kind
+    || !safeCounter(completedAt) || completedAt > Number.MAX_SAFE_INTEGER - 60_000) return null;
+  const attempt = t.sendAttempts[ticket.ordinal - 1];
+  if (!attempt || attempt.ordinal !== ticket.ordinal || attempt.outcome !== "pending" || completedAt < attempt.startedAt) return null;
+  const sendAttempts = t.sendAttempts.map((a) => a.ordinal === ticket.ordinal ? { ...a, completedAt, outcome } : a);
+  if (t.state === "running") return { ...t, sendAttempts };
+  const current = ticket.ordinal === sendAttempts.length;
+  let retryDue = t.retryDue;
+  let finalGraceUntil = t.finalGraceUntil;
+  if (finalGraceUntil !== null && outcome !== "rejected") {
+    finalGraceUntil = Math.max(finalGraceUntil, completedAt + 60_000);
+    retryDue = finalGraceUntil;
+  } else if (current && finalGraceUntil === null) {
+    if (sendAttempts.length === 3) {
+      const possible = sendAttempts.filter((a) => a.outcome !== "rejected").map((a) => a.completedAt ?? a.startedAt);
+      if (!possible.length) return { ...t, sendAttempts, state: "blocked", retryDue: null, finalGraceUntil: null };
+      finalGraceUntil = Math.max(...possible) + 60_000;
+      retryDue = finalGraceUntil;
+    } else {
+      retryDue = completedAt + (outcome === "accepted" ? 10_000 : ticket.ordinal === 1 ? 2_000 : 5_000);
+    }
+  }
+  return { ...t, sendAttempts, retryDue, finalGraceUntil };
 }
 
 export type StoredCanonicalPermitState = {
@@ -205,7 +291,7 @@ export function canonicalPermitNextAlarmAt(record: StoredCanonicalPermitState, n
   const transport = record.serverTransport;
   if (transport && !record.blocked && transport.state !== "blocked") {
     if (transport.state === "scheduled" && transport.nextWake && !record.ackPending
-      && record.confirmedAckThrough >= transport.nextWake.sourceSequence) deadlines.push(transport.nextWake.dueAt);
+      && record.confirmedAckThrough === record.coveredThrough) deadlines.push(transport.nextWake.dueAt);
     if (transport.state === "issued" && transport.retryDue !== null) deadlines.push(transport.retryDue);
     if (transport.state === "running" && transport.run) deadlines.push(transport.run.watchdogAt);
   }
