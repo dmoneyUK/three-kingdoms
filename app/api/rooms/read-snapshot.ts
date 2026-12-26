@@ -417,13 +417,18 @@ function mapReadTerminal(result: ReadTerminal | LegacyRead, protectedPinEstablis
   }
 }
 
+type VersionedRawPlayerRow = Omit<VersionedPlayerIdentity, "credential_match" | "is_test_player"> & {
+  is_test_player: number;
+  token_hash: string;
+};
+
 /**
  * Compose the existing independent metadata/full D1 batches into one pinned,
  * bounded coherent read. This remains disconnected from the live route.
  */
 export async function readVersionedRoom<
   TRoom extends VersionedRoomRow & { phase: string | null; pending_json: string | null },
-  TPlayer extends VersionedPlayerIdentity & { token_hash: string },
+  TPlayer extends VersionedRawPlayerRow,
 >(database: D1Database, input: VersionedReadInput<TRoom, TPlayer>): Promise<VersionedRoomResult<TRoom, TPlayer>> {
   return readVersionedRoomFromMetadata(database, input);
 }
@@ -432,7 +437,7 @@ export async function readVersionedRoom<
 // caller below. Subsequent batches always use the same pinned scope and retry.
 async function readVersionedRoomFromMetadata<
   TRoom extends VersionedRoomRow & { phase: string | null; pending_json: string | null },
-  TPlayer extends VersionedPlayerIdentity & { token_hash: string },
+  TPlayer extends VersionedRawPlayerRow,
 >(database: D1Database, input: VersionedReadInput<TRoom, TPlayer>, initialMetadata?: VersionedMetadataResult): Promise<VersionedRoomResult<TRoom, TPlayer>> {
   const scope: ReadScope = {
     code: input.code,
@@ -591,7 +596,7 @@ function hasUncacheableProof(log: string | null): boolean {
  */
 export async function readVersionedViewerProjection<
   TRoom extends VersionedRoomRow & { phase: string | null; pending_json: string | null; log_json: string | null },
-  TPlayer extends VersionedPlayerIdentity & { token_hash: string },
+  TPlayer extends VersionedRawPlayerRow,
   T extends ProjectionRecord,
 >(database: D1Database, input: VersionedReadInput<TRoom, TPlayer>, options: Readonly<{
   cache: ProjectionCacheAccess;
