@@ -104,10 +104,21 @@ test("FND-PORT-02D2A round-trips the private stage union and rejects malformed c
     targetName: "中".repeat(40_000) } })), null, "the capacity fence is measured in UTF-8 bytes");
 });
 
+function port02d2aSecondWindSnapshot(options = {}) {
+  const { snapshot } = port02bDrawSnapshot(options);
+  const host = { ...snapshot.players[0], hero: "lu-xun" };
+  const others = ["Loyalist", "Rebel", "Renegade"].map((role, index) => ({
+    ...port01cPlayer(`30000000-0000-4000-8000-00000000000${index + 2}`, PORT01C_ROOM_ID, {
+      name: `Test ${index + 2}`, tokenHash: PORT01C_HOST_HASH, seat: index + 1, controllerType: "test",
+    }), role, is_test_player: 1, hand_json: "[]",
+  }));
+  return { ...snapshot, room: { ...snapshot.room, test_room: 1 }, players: [host, ...others] };
+}
+
 test("FND-PORT-02D2A binds a suspended checkpoint to the live Second Wind actor and exact old bytes", () => {
   assert.equal(typeof canonicalRegistry.bindPaidHandLossRestore, "function");
-  const { snapshot } = port02bDrawSnapshot();
-  const actor = { ...snapshot.players[0], hero: "lu-xun" };
+  const snapshot = port02d2aSecondWindSnapshot();
+  const actor = snapshot.players[0];
   const checkpoint = { kind: "canonical_paid_checkpoint", version: 1, id: "042d2000-0000-4000-8000-000000000020",
     roomUuid: snapshot.room.id, turnEpoch: snapshot.room.turn_epoch, turnSeat: snapshot.room.turn_seat,
     rootEventId: null, paidEventId: null, stage: "phase_resume", task: { phase: "play", playerId: actor.id } };
@@ -124,7 +135,8 @@ test("FND-PORT-02D2A binds a suspended checkpoint to the live Second Wind actor 
   assert.equal(canonicalRegistry.suspendPaidCheckpoint({ ...visibleTrigger, continuation: { ...visibleTrigger.continuation,
     resumeRecovery: { records: [], resume: { kind: "phase", phase: "play" } } } }, resolved), null);
   const room = { ...snapshot.room, phase: "response", pending_json: JSON.stringify(trigger, null, 2) };
-  const observed = { ...snapshot, room, players: [actor] };
+  const observed = { ...snapshot, room };
+  const withActor = (patch) => [ { ...actor, ...patch }, ...snapshot.players.slice(1) ];
   const authority = { actorId: actor.id, tokenHash: actor.token_hash, expectedPendingJson: room.pending_json,
     expectedSchedulingRevision: snapshot.protocol.control.scheduling_revision };
   const bind = (current = observed, fence = authority) => canonicalRegistry.bindPaidHandLossRestore(current, fence);
@@ -134,8 +146,8 @@ test("FND-PORT-02D2A binds a suspended checkpoint to the live Second Wind actor 
   assert.equal(bind(observed, { ...authority, tokenHash: "f".repeat(64) }), null);
   assert.equal(bind(observed, { ...authority, expectedPendingJson: JSON.stringify(trigger) }), null);
   assert.equal(bind(observed, { ...authority, expectedSchedulingRevision: authority.expectedSchedulingRevision + 1 }), null);
-  assert.equal(bind({ ...observed, players: [{ ...actor, hand_json: JSON.stringify([card("Peach", "already-drew")]) }] }), null);
-  assert.equal(bind({ ...observed, players: [{ ...actor, hero: "cao-cao" }] }), null);
+  assert.equal(bind({ ...observed, players: withActor({ hand_json: JSON.stringify([card("Peach", "already-drew")]) }) }), null);
+  assert.equal(bind({ ...observed, players: withActor({ hero: "cao-cao" }) }), null);
   assert.equal(bind({ ...observed, room: { ...room, phase: "resolving", pending_json: JSON.stringify(checkpoint) } }), null,
     "after restore the old trigger cannot bind again");
   const heldCard = card("RainingArrows", "paid-group-root");
@@ -159,8 +171,8 @@ test("FND-PORT-02D2A binds a suspended checkpoint to the live Second Wind actor 
 
 test("FND-PORT-02D2A compiles one exact atomic Second Wind restore", async () => {
   const drawnCard = card("Peach", "second-wind-draw");
-  const { snapshot } = port02bDrawSnapshot({ oldDeck: [drawnCard] });
-  const actor = { ...snapshot.players[0], hero: "lu-xun" };
+  const snapshot = port02d2aSecondWindSnapshot({ oldDeck: [drawnCard] });
+  const actor = snapshot.players[0];
   const checkpoint = { kind: "canonical_paid_checkpoint", version: 1, id: "042d2000-0000-4000-8000-000000000021",
     roomUuid: snapshot.room.id, turnEpoch: snapshot.room.turn_epoch, turnSeat: snapshot.room.turn_seat,
     rootEventId: null, paidEventId: null, stage: "phase_resume", task: { phase: "play", playerId: actor.id } };
@@ -169,10 +181,10 @@ test("FND-PORT-02D2A compiles one exact atomic Second Wind restore", async () =>
       resumePhase: "resolving", resumeTurnSeat: checkpoint.turnSeat, canonicalResume: checkpoint } };
   const { deadline: _displayDeadline, ...semanticPending } = stored;
   const room = { ...snapshot.room, phase: "response", pending_json: JSON.stringify(stored, null, 2) };
-  const observed = { ...snapshot, room, players: [actor] };
+  const observed = { ...snapshot, room };
   const hash = (value) => createHash("sha256").update(value).digest("hex");
   const actionRevision = ["playing", "response", room.turn_epoch, actor.id, hash(JSON.stringify(semanticPending)),
-    hash(room.skill_state_json), hash(`${actor.id}:[]`)].join("|");
+    hash(room.skill_state_json), hash(snapshot.players.map((player) => `${player.id}:${player.hand_json ?? "[]"}`).join("|"))].join("|");
   const apply = { kind: "w06_paid_hand_loss_restore", choice: "apply", actorId: actor.id, tokenHash: actor.token_hash,
     actionRevision, expectedPendingJson: room.pending_json, expectedSchedulingRevision: snapshot.protocol.control.scheduling_revision,
     expectedLogJson: room.log_json, handJson: JSON.stringify([drawnCard]), deckJson: "[]", discardJson: room.discard_json,
