@@ -17568,6 +17568,8 @@ type ControlledRoomReadContext = Readonly<{
   request: Request;
   credentialHash: string;
   readContext: GetRoomRequestContext;
+  // Set by the server's schema capability policy, never by request parameters.
+  schemaCapability: "protocol_aware" | "legacy_only";
 }>;
 
 function roomReadFailure(status: 403 | 404 | 503) {
@@ -17609,14 +17611,6 @@ async function projectProtectedRoomRead(read: ProtectedProjectionRead, selector:
   return json(state, 200, { "Cache-Control": "private, no-store" });
 }
 
-async function revalidateLegacyRoom(read: { roomUuid: string }, context: ControlledRoomReadContext) {
-  const code = (new URL(context.request.url).searchParams.get("code") ?? "").trim().toUpperCase();
-  const current = await env.DB.prepare(`SELECT r.id AS room_uuid, r.write_protocol, c.room_uuid AS control_room_uuid
-    FROM rooms r LEFT JOIN canonical_room_control c ON c.room_uuid = r.id WHERE r.id = ? AND r.code = ?`)
-    .bind(read.roomUuid, code).first<{ room_uuid: string; write_protocol: number; control_room_uuid: string | null }>();
-  return current ? { roomUuid: current.room_uuid, protocol: current.write_protocol === 0 && current.control_room_uuid === null ? 0 : 1 } : null;
-}
-
 async function guardLegacyRoomRead(read: { roomUuid: string }, selector: RoomActionSelector, context: ControlledRoomReadContext) {
   const readContext = { ...context.readContext, pinnedLegacyRoomId: read.roomUuid, legacySelector: selector };
   const identity = await authenticatedBotRoomIdentity(context.request, undefined, readContext);
@@ -17640,7 +17634,7 @@ const dispatchRoomGet = createRoomReadDispatch({
   parsePersistedPending,
   actionPlayerIdForPending,
   nextGeneralSelector,
-}, projectProtectedRoomRead, roomReadFailure, revalidateLegacyRoom, guardLegacyRoomRead);
+}, projectProtectedRoomRead, roomReadFailure, () => env.DB, guardLegacyRoomRead);
 
 export async function GET(request: Request) {
   try {

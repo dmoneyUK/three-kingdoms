@@ -125,10 +125,12 @@ test("D99 read-only requests do not create mutation intents", async () => {
 
 function roomReadFixture(result, current = { roomUuid: "uuid-1", protocol: 0 }) {
   const calls = [];
+  const queries = [];
   const primitives = { pure: () => null };
   const selector = () => null;
-  const context = {};
-  const scope = { code: "ABCDE", expectedRoomId: null, credentialHash: "hash", requestedViewerId: null, variant: {} };
+  const context = { schemaCapability: "protocol_aware" };
+  const scope = { code: "ABCDE", expectedRoomId: null, credentialHash: "hash", requestedViewerId: null,
+    variant: { schemaCapability: "protocol_aware" } };
   const dispatch = createRoomReadDispatch(primitives, async (read, bound, ctx) => {
     calls.push("project");
     assert.equal(read, result);
@@ -136,13 +138,22 @@ function roomReadFixture(result, current = { roomUuid: "uuid-1", protocol: 0 }) 
     assert.equal(ctx, context);
     return "projected";
   }, (status) => ({ status }),
-    async function revalidateLegacy(read, ctx) {
-      calls.push("revalidate");
-      assert.equal(read, result);
-      assert.equal(ctx, context);
-      if (current instanceof Error) throw current;
-      return current;
-    },
+    () => ({
+      prepare(sql) {
+        calls.push("revalidate");
+        return {
+          bind(...values) {
+            queries.push({ sql, values });
+            return {
+              async first() {
+                if (current instanceof Error) throw current;
+                return current ? { room_uuid: current.roomUuid, write_protocol: current.protocol, control_room_uuid: current.control ?? null } : null;
+              },
+            };
+          },
+        };
+      },
+    }),
     async function guardLegacy(read, bound, ctx) {
       calls.push("guard");
       assert.equal(read, result);
@@ -170,7 +181,7 @@ function roomReadFixture(result, current = { roomUuid: "uuid-1", protocol: 0 }) 
     },
     context,
   };
-  return { calls, dispatch, deps };
+  return { calls, queries, dispatch, deps };
 }
 
 test("READ-01B terminal results and read errors never enter projection or legacy guard", async () => {
@@ -214,6 +225,36 @@ test("READ-01B legacy guard requires the same UUID and protocol after revalidati
     assert.deepEqual(await dispatch(deps), expected);
     assert.deepEqual(calls, ["bind", "read", "revalidate", ...(guarded ? ["guard"] : [])]);
   }
+});
+
+test("READ-01B pre-schema legacy revalidation uses only the trusted capability", async () => {
+  const result = { kind: "legacy", roomUuid: "uuid-1", protocol: 0 };
+  const { calls, queries, dispatch, deps } = roomReadFixture(result);
+  deps.context.schemaCapability = "legacy_only";
+  deps.scope.variant.schemaCapability = "legacy_only";
+  assert.equal(await dispatch(deps), "legacy");
+  assert.deepEqual(calls, ["bind", "read", "revalidate", "guard"]);
+  assert.deepEqual(queries, [{ sql: "SELECT id AS room_uuid FROM rooms WHERE id = ? AND code = ?", values: ["uuid-1", "ABCDE"] }]);
+
+  const mismatch = roomReadFixture(result);
+  mismatch.deps.scope.variant.schemaCapability = "legacy_only";
+  assert.deepEqual(await mismatch.dispatch(mismatch.deps), { status: 503 });
+  assert.deepEqual(mismatch.calls, []);
+
+  const missing = roomReadFixture(result, null);
+  missing.deps.context.schemaCapability = "legacy_only";
+  missing.deps.scope.variant.schemaCapability = "legacy_only";
+  assert.deepEqual(await missing.dispatch(missing.deps), { status: 404 });
+  assert.deepEqual(missing.calls, ["bind", "read", "revalidate"]);
+
+  const failed = roomReadFixture(result, new Error("schema unavailable"));
+  assert.deepEqual(await failed.dispatch(failed.deps), { status: 503 });
+  assert.match(failed.queries[0].sql, /write_protocol[\s\S]*canonical_room_control/);
+  assert.equal(failed.queries.length, 1, "a protocol-aware failure cannot downgrade");
+
+  const controlled = roomReadFixture(result, { roomUuid: "uuid-1", protocol: 0, control: "uuid-1" });
+  assert.deepEqual(await controlled.dispatch(controlled.deps), { status: 503 });
+  assert.deepEqual(controlled.calls, ["bind", "read", "revalidate"]);
 });
 
 test("READ-01B live dispatch retains only the existing legacy continuation", async () => {
