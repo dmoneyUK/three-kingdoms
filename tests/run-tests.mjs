@@ -52,6 +52,7 @@ const workerRestartTestNames = new Set([
   "FND-PORT-03A W07 ACK survives same-store Worker restart and deadline Alarm",
   "FND-PORT-02D2A PROTECTED: Lu Xun running phase resume recovers after same-store restart",
   "FND-PORT-02D2A PROTECTED: Lu Xun committed W06 recovers after same-store restart",
+  "FND-PORT-02D2A PROTECTED: Lu Xun optional W05 wait survives same-store restart",
 ]);
 const workerRestartControlEnabled = workerRestartOptIn === "1";
 const ciEnvironment = [process.env.CI, process.env.GITHUB_ACTIONS].some((value) =>

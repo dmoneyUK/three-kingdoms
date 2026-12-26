@@ -3889,3 +3889,61 @@ registerProtectedRuntimeTest("FND-PORT-02D2A PROTECTED: Lu Xun committed W06 rec
     && count("bot_work", "room_id", id) === 0 && count("bot_room_scheduler", "room_id", id) === 0,
   "recovered receipts retire without Bot Work or scratch");
 });
+
+registerProtectedRuntimeTest("FND-PORT-02D2A PROTECTED: Lu Xun optional W05 wait survives same-store restart", {
+  timeout: 120_000,
+  skip: !process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL
+    && "requires the opt-in local same-store Worker restart control",
+}, async () => {
+  const { id, auth, send, readRoom, readPlayers, control, count, physical, same, ids, suspended, pending }
+    = await prepareLuXunPaidTrigger();
+  const before = control(id);
+  const players = readPlayers(id);
+  const actor = players.find((player) => player.id === pending.actorId);
+  const other = players.find((player) => player.id !== pending.actorId);
+  assert.ok(actor?.hero === "lu-xun" && actor.role === "Lord" && other, "the original seated actor owns the optional wait");
+  const generation = Number(process.env.GAME_TEST_WORKER_RESTART_GENERATION);
+  const restarted = await restartLocalWorker();
+  assert.ok(restarted.previousGeneration === generation && restarted.generation === generation + 1
+    && restarted.identity !== restarted.previousIdentity && restarted.pid !== restarted.previousPid
+    && restarted.persistPathStable === true, "a new Worker uses the same durable store");
+  const resumed = readRoom(id);
+  assert.ok(same(resumed, suspended) && same(readPlayers(id), players) && same(control(id), before),
+    "the original paid trigger, actor, physical zones and counters remain current after restart");
+  const ownerView = await state(auth.code, auth.token, false, actor.id);
+  const otherView = await state(auth.code, auth.token, false, other.id);
+  const ownerJson = JSON.stringify(ownerView.data);
+  const otherJson = JSON.stringify(otherView.data);
+  const checkpointId = pending.continuation.canonicalResume.id;
+  const top = JSON.parse(suspended.deck)[0];
+  assert.ok(ownerView.status === 200 && ownerView.data.meId === actor.id
+    && ownerView.data.currentAction?.kind === "trigger" && ownerView.data.currentAction.actorId === actor.id
+    && ownerView.data.currentAction.triggerOptions.some((option) => option.effectId === "lu_xun_second_wind"),
+  "the original actor can still choose Second Wind after restart");
+  assert.ok(otherView.status === 200 && otherView.data.meId === other.id && !otherView.data.isMyAction
+    && [ownerJson, otherJson].every((view) => !view.includes('"canonicalResume"')
+      && !view.includes('"pending_json"') && !view.includes(checkpointId) && !view.includes(`"${top.id}"`)),
+  "the optional checkpoint and next private draw stay hidden from both projections");
+  const choice = await send("/api/rooms", { action: "trigger", ...auth, providerId: "lu_xun_second_wind",
+    context: { actionRevision: ownerView.data.actionRevision, meId: actor.id, actorId: actor.id, phase: "response", pendingKind: "trigger" } });
+  assert.ok(choice.status === 200, "the original actor legally applies Second Wind after restart");
+  let after, finalRoom;
+  for (let attempt = 0; attempt < 150; attempt += 1) {
+    after = control(id);
+    finalRoom = readRoom(id);
+    if (finalRoom.phase === "play" && finalRoom.pending === null && after.acked === after.reserved) break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  const finalPlayers = readPlayers(id);
+  const hand = JSON.parse(finalPlayers.find((player) => player.id === actor.id).hand);
+  assert.ok(finalRoom.phase === "play" && finalRoom.pending === null && after.s === before.s + 2
+    && after.p === before.p + 2 && after.reserved === before.reserved + 2
+    && after.sealed === after.reserved && after.acked === after.reserved,
+  "W06 and phase resume commit and ACK once after the optional wait");
+  assert.ok(hand.length === 1 && same(hand[0], top) && same(JSON.parse(finalRoom.deck), JSON.parse(suspended.deck).slice(1))
+    && finalRoom.discard === suspended.discard && same(physical(finalRoom, finalPlayers), ids),
+  "the draw occurs once and the paid equipment remains conserved");
+  assert.ok(count("canonical_write_permit", "room_uuid", id) === 0 && count("canonical_tx_step", "room_uuid", id) === 0
+    && count("bot_work", "room_id", id) === 0 && count("bot_room_scheduler", "room_id", id) === 0,
+  "the resumed optional wait leaves no permits, scratch or Bot Work");
+});
