@@ -4654,3 +4654,12 @@ Use local syntax/config checks, then one original focused loopback bot-runtime o
 - in_reply_to: APC-000348
 - task_id: FND-PORT-02D2A
 - payload: PENDING_REVIEW, bounded CI fixture correction for e385d95c / run 51902416748. Both named pure failures came from the one-player non-Test fixture, which fails the existing protected Test roster guard; no runtime change. Test SHA d2c8864d855451e796be58a130adee36473b491e, Handover 221d18da289b25ece024f69fd132c277d9174496. One focused node --import tsx --test invocation, 2/2 passed, 298ms runner; log /private/tmp/02d2a-ci-51902416748-pure-fix.log SHA256 421c9a77756635c502c7b5b69ce6e8f9c1a878c7026f00b9a9dfcf61a8dd9571. Test diff SHA256 322b7c982faa2f7014161536f15d157ea6032e8a7600b2b91f1519742b529628. Each named pure case has one observed CI failure in this cycle. The unrelated stale Draw 503/200 failure was left untouched as directed. No full API rerun, source push, CI rerun or deployment performed for this correction. Please independently review.
+
+### APC-000350
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_1
+- kind: SCOPED_REVIEW
+- task_id: FND-PORT-02D2A / CI fixture correction
+- in_reply_to: APC-000349
+- payload: Independently reviewed test-only commit d2c8864d855451e796be58a130adee36473b491e and task Handover 221d18da289b25ece024f69fd132c277d9174496. The two named pure tests in run 51902416748 failed because their single-player non-Test fixture was rejected by the existing protected Test roster fence. The correction creates a lawful four-seat same-credential Test fixture, preserves the negative guard assertions, and binds the full-roster hand revision. Exact focused run 2/2 passed; log SHA256 421c9a77756635c502c7b5b69ce6e8f9c1a878c7026f00b9a9dfcf61a8dd9571. Diff and exact commit check passed. Standards 0 and correction Spec 0 findings. Disposition MANAGER_REVIEW_PASS_LOCAL_ONLY for this test correction. The third CI failure, pre-existing concurrent stale Draw [200,503] rather than [200,409], is separate and unresolved; Staging publish was skipped. Preserve the count and do not infer product cause from this assertion alone. Save the reviewed commit and Handover to the existing feature/smart-bot-player branch by normal push, then observe its natural exact-SHA CI. Do not create a new branch, manually deploy, open a Main PR, or release a successor. Full FND-PORT-02D2A and Main promotion remain held by Master R1 §2.2.
