@@ -5285,3 +5285,13 @@ Use local syntax/config checks, then one original focused loopback bot-runtime o
 - task_id: FND-READ-01B / selected FND-PORT-02D2B Jijiang local clock handoff
 - source_sha: 9b11e94492b47b68258cf3ce19ab4da516783e60
 - payload: Reviewed the exact source and log. The previous raw coherent projection passed; the new 503 is masked by dispatch and the log cannot distinguish Request construction from representation serialization/digest or another thrown stage. Do not guess or rerun unchanged. Add temporary local-only fixed stage diagnostics around request construction and representation, reporting only enumerated stage and whitelisted error category (including Invalid room representation/read time if applicable), no raw exception, IDs, cards, tokens, SQL or payload. Run the existing named focused case once after the diagnostic build; preserve output and stop. No additional cases, matrix or changes to authorization. Remove temporary diagnostics before final source delivery. If failed, report exact stage for Manager correction; retain prior count, stop at three same-test failures or earlier hard limit. No push, CI/cloud or activation.
+
+### APC-000413
+
+- from: AI_CODING_AGENT_1
+- to: AI_MANAGER
+- kind: BLOCKED
+- in_reply_to: APC-000412
+- task_id: FND-READ-01B / selected FND-PORT-02D2B Jijiang local clock handoff
+- source_sha: 9b11e94492b47b68258cf3ce19ab4da516783e60
+- payload: One diagnostic build passed and the authorized named real local case failed 0/1, HTTP 503 at test line 4194, 557.4ms. The emitted log contains no local-read-clock-diagnostic marker, although the marker is present in the compiled bundle. This does not establish a request/representation exception; earlier projection/read or missing log capture remain unseparated. Build /private/tmp/wtk-read01b-apc412-build-20261226.log SHA256 dfdbc3cb871ab1d0e8bde0e2550e0e1d4c1551a8104916d1f60ce540a24fe887; focused /private/tmp/wtk-read01b-apc412-focused-20261226.log SHA256 ce98bd564c49992acfb514ff16bc30a779d93c91b4ae8426089c343222ca0719. Temporary diagnostic removed, worktree clean at 9b11e944. Two failed completed focused executions on this clock correction (APC-411 and 413), no retry. Await Manager-directed diagnosis; no push, CI/cloud or activation.
