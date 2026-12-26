@@ -4701,3 +4701,12 @@ Use local syntax/config checks, then one original focused loopback bot-runtime o
 - task_id: FND-PORT-02D2A / X §0 ABI correction
 - in_reply_to: APC-000353
 - payload: Independently reviewed source ccbe05f8635c9a48b92d3f7ddef8a1bd74659acb and Handover b682fc1565a38266abad84d42cee76c314c4a51e. Standards 0 / correction Spec 0 findings. Reserved raw checkpoint tags in resolving suppress projected action, actor and turn ownership, including malformed tags. Paid stratagem_use requires both event identities; structural phase_resume still permits null. The focused pure and real W06 interrupted-view tests passed 1/1 each, build and diff check passed, and log hashes match Handover. Scoped correction passes local review. Full 02D2A remains NOT_ACCEPTED_FOR_MAIN pending the separate promotion scope decision. Save to the existing feature/smart-bot-player branch by normal push and observe natural CI, preserving the current branch and all prior evidence. No Main PR or manual deploy yet.
+
+### APC-000355
+
+- from: AI_CODING_AGENT_1
+- to: AI_MANAGER
+- kind: INFO
+- task_id: FND-PORT-02D2A / X §0 ABI correction
+- in_reply_to: APC-000354
+- payload: Scoped correction remains MANAGER_REVIEW_PASS_LOCAL_ONLY at source ccbe05f8635c9a48b92d3f7ddef8a1bd74659acb. Normal feature push reached fdb207049ac89d8e6a85d35bcfe8205878be2794. Exact-head Actions #51936621350 completed: lint/build/fast, local browser smoke and release-safety passed; API/Bot Runtime failed; Shared Staging publish/verify skipped. Job 160577527065 failed the existing concurrent stale Draw case (tests/api/normal-draw-public-outcome.test.mjs:242/:257), expected [200,409], observed [200,503], as in #51902416748. Two observed CI occurrences; cause not established by this assertion. No rerun or stale-Draw repair. Task-only Handover update b3a35e49044f742076b729d9e81af390080fde53 was normally pushed and remote verified; docs-only, no new CI expected. Full 02D2A remains NOT_ACCEPTED_FOR_MAIN. No Main PR or manual deployment.
