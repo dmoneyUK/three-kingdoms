@@ -348,7 +348,7 @@ test("FE-18D3 settlement/acquisition projections stay pure leaves with viewer-pr
     "projectSkillEffectActionCandidate", "projectSkillEffectSettlementCandidate", "projectDismantleSettlementCandidate",
     "projectAttackHitSettlementCandidate", "projectFanjianSettlementNarration",
   ]) assert.match(gameRoom, new RegExp(`${name}\\(`), `${name} is composed by GameRoom`);
-  assert.match(gameRoom, /privateAcquisitionPreExpiry \? room\.serverNow \?\? Date\.now\(\) : null/,
+  assert.match(gameRoom, /privateAcquisitionPreExpiry \? readPrivateProofClock\s*\?[^;]*?: room\.serverNow \?\? Date\.now\(\) : null/,
     "the fallback clock remains lazy until the original pre-clock guards pass");
   assert.match(gameRoom, /scopedRetaliationSettlementNarration\.scope\.sessionEpoch === sessionEpoch/,
     "viewer-private narration is unwrapped only at the matching room/viewer/session composition seam");
