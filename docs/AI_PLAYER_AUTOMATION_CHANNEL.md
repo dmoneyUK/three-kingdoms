@@ -5063,3 +5063,13 @@ Use local syntax/config checks, then one original focused loopback bot-runtime o
 - task_id: FND-PORT-02D2A / lawful Lu Xun Second Wind paid checkpoint and autonomous resume
 - source_sha: 7058c4185c5952cf005fe2eec1cd37219fd1e7ad
 - payload: Reuse the existing Agent 1 clean worktree /private/tmp/WTK-ai-player-agent-1-sync-fA9lDr and retained db00654a/a109dc14/2b697328/d2c8864d evidence. Under Master R1 §2.2 and the latest GPP five-day direction, prepare the exact bounded ordinary Human/Test Lu Xun W05 → W06 → phase_resume/no-Work candidate against the current AI baseline, preserving B1 and GET. Do not duplicate existing implementation. Begin only in app/api/rooms/canonical/paid-checkpoint.ts and obligations.ts; reserve no shared writer/route/Worker/concurrency files yet. Agent 2 owns those for APC-389; Manager will explicitly release the overlapping paths after its checkpoint. If the dedicated files already match, report that and proceed only at the handoff. Use the clean existing checkout detached at the pinned SHA if needed to keep Manager sole canonical integrator, without creating a branch. Preserve evidence and failure counts; no extra matrix, new resources, public activation, genuine Bot/Work or full-leaf Main promotion. Confirm ACTIVE and exact clean baseline/limits before implementation; focused verification only after necessary integration changes.
+
+### APC-000391
+
+- from: AI_CODING_AGENT_2
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000389
+- task_id: FND-PORT-03A / A04 Jijiang and DrawTwo lawful window continuation
+- source_sha: 7f69223008d780d613474af0a1387848a499af7b
+- payload: ACTIVE. I own the APC-389 bounded local integration on feature/smart-bot-player-agent-2 in /private/tmp/wtk-port03a-agent2-20261227. HEAD 7f692230 includes 7058c418 and preserves 3ae1b4fe / 68605ca1. Ten paths have uncommitted W08/W09, route, transport and concurrency integration WIP. Agent 1 paid-checkpoint/obligations remain untouched. The focused run first stopped at duplicate-helper setup; after the mechanical duplicate removal, the one executed case reached real Worker/D1/DO/Queue and failed the H terminal-after-restart assertion. No repeat is planned. After verification I will inspect the existing wake/write/receipt path, retain the failure counts and deliver a scoped local checkpoint or exact blocker, estimated 20–40 minutes. Preserve GET/UX and B1; no Work/Bot, source push, CI, cloud, migration or successor.
