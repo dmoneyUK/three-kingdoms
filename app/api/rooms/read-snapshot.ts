@@ -405,13 +405,18 @@ function mapReadTerminal(result: ReadTerminal | LegacyRead, protectedPinEstablis
   }
 }
 
+type VersionedRawPlayerRow = Omit<VersionedPlayerIdentity, "credential_match" | "is_test_player"> & {
+  is_test_player: number;
+  token_hash: string;
+};
+
 /**
  * Compose the existing independent metadata/full D1 batches into one pinned,
  * bounded coherent read. This remains disconnected from the live route.
  */
 export async function readVersionedRoom<
   TRoom extends VersionedRoomRow & { phase: string | null; pending_json: string | null },
-  TPlayer extends VersionedPlayerIdentity & { token_hash: string },
+  TPlayer extends VersionedRawPlayerRow,
 >(database: D1Database, input: VersionedReadInput<TRoom, TPlayer>): Promise<VersionedRoomResult<TRoom, TPlayer>> {
   const scope: ReadScope = {
     code: input.code,

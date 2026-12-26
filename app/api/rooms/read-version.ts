@@ -222,7 +222,9 @@ export function isReadRecord(value: unknown): value is ReadRecord {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-export function isTestControllerPlayer(player: VersionedPlayerIdentity | undefined): boolean {
+export function isTestControllerPlayer(
+  player: (Pick<VersionedPlayerIdentity, "seat" | "controller_type"> & { is_test_player: number }) | undefined,
+): boolean {
   return Boolean(player && player.seat < 0 && player.controller_type === "test" && player.is_test_player === 1);
 }
 
