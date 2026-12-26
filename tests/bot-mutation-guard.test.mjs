@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { botMutationGuardedDatabase, withBotMutationGuard } from "../worker/bot-mutation-guard.ts";
+import { createRoomReadDispatch } from "../app/api/rooms/room-read-dispatch.ts";
 
 function fixture({ now = () => Date.now(), onWrite = () => {}, uuid = (() => {
   let sequence = 0;
@@ -120,4 +121,103 @@ test("D99 read-only requests do not create mutation intents", async () => {
     async () => database.prepare("SELECT status FROM rooms").bind().first(), { uuid });
   assert.equal(calls.prepare, 0);
   assert.equal(calls.finish, 0);
+});
+
+function roomReadFixture(result, current = { roomUuid: "uuid-1", protocol: 0 }) {
+  const calls = [];
+  const primitives = { pure: () => null };
+  const selector = () => null;
+  const context = {};
+  const scope = { code: "ABCDE", expectedRoomId: null, credentialHash: "hash", requestedViewerId: null, variant: {} };
+  const dispatch = createRoomReadDispatch(primitives, async (read, bound, ctx) => {
+    calls.push("project");
+    assert.equal(read, result);
+    assert.equal(bound, selector);
+    assert.equal(ctx, context);
+    return "projected";
+  }, (status) => ({ status }),
+    async function revalidateLegacy(read, ctx) {
+      calls.push("revalidate");
+      assert.equal(read, result);
+      assert.equal(ctx, context);
+      if (current instanceof Error) throw current;
+      return current;
+    },
+    async function guardLegacy(read, bound, ctx) {
+      calls.push("guard");
+      assert.equal(read, result);
+      assert.equal(bound, selector);
+      assert.equal(ctx, context);
+      return "legacy";
+    });
+  const deps = {
+    createSelector(value) {
+      calls.push("bind");
+      assert.equal(value, primitives);
+      return selector;
+    },
+    scope,
+    async read(input) {
+      calls.push("read");
+      if (scope.requestedViewerId === null) {
+        assert.deepEqual(input, { ...scope, selection: "implicit", selectActionOwner: selector });
+      } else {
+        assert.deepEqual(input, { ...scope, selection: "explicit" });
+        assert.equal(Object.hasOwn(input, "selectActionOwner"), false);
+      }
+      if (result instanceof Error) throw result;
+      return result;
+    },
+    context,
+  };
+  return { calls, dispatch, deps };
+}
+
+test("READ-01B terminal results and read errors never enter projection or legacy guard", async () => {
+  for (const [result, status] of [
+    [{ kind: "missing" }, 404],
+    [{ kind: "denied" }, 403],
+    [{ kind: "unavailable", reason: "retry_exhausted" }, 503],
+    [new Error("private detail"), 503],
+  ]) {
+    const { calls, dispatch, deps } = roomReadFixture(result);
+    assert.deepEqual(await dispatch(deps), { status });
+    assert.deepEqual(calls, ["bind", "read"]);
+  }
+});
+
+test("READ-01B resolved and deferred protected reads project once before any legacy guard", async () => {
+  for (const selection of ["resolved", "deferred_auto"]) {
+    const { calls, dispatch, deps } = roomReadFixture({ kind: "protected", selection });
+    assert.equal(await dispatch(deps), "projected");
+    assert.deepEqual(calls, ["bind", "read", "project"]);
+  }
+});
+
+test("READ-01B explicit empty viewer remains explicit", async () => {
+  const { calls, dispatch, deps } = roomReadFixture({ kind: "denied" });
+  deps.scope.requestedViewerId = "";
+  assert.deepEqual(await dispatch(deps), { status: 403 });
+  assert.deepEqual(calls, ["bind", "read"]);
+});
+
+test("READ-01B legacy guard requires the same UUID and protocol after revalidation", async () => {
+  const result = { kind: "legacy", roomUuid: "uuid-1", protocol: 0 };
+  for (const [current, expected, guarded] of [
+    [{ roomUuid: "uuid-1", protocol: 0 }, "legacy", true],
+    [null, { status: 404 }, false],
+    [{ roomUuid: "uuid-2", protocol: 0 }, { status: 404 }, false],
+    [{ roomUuid: "uuid-1", protocol: 1 }, { status: 503 }, false],
+    [new Error("private detail"), { status: 503 }, false],
+  ]) {
+    const { calls, dispatch, deps } = roomReadFixture(result, current);
+    assert.deepEqual(await dispatch(deps), expected);
+    assert.deepEqual(calls, ["bind", "read", "revalidate", ...(guarded ? ["guard"] : [])]);
+  }
+});
+
+test("READ-01B live dispatch retains only the existing legacy continuation", async () => {
+  const { calls, dispatch } = roomReadFixture(null);
+  assert.equal(await dispatch({ legacy: async () => "existing" }), "existing");
+  assert.deepEqual(calls, []);
 });
