@@ -3582,8 +3582,12 @@ async function commitCanonicalStratagemContinue(actor: PlayerRow, players: Playe
   return result;
 }
 
+type DrawPhaseResolution =
+  | { kind: "resolved"; cards: Card[] }
+  | { kind: "blocked"; status: 409 | 503 };
+
 /** Resolves only the normal Draw Phase draw; card effects use their own paths. */
-async function resolveNormalDrawPhase(room: RoomRow, target: PlayerRow, resumePhase: string, additionalCards: number, deck: Card[], discard: Card[], log: string[], writes: D1PreparedStatement[] = [], publicDrawSkill?: { label: string; amount: number; baseline: number }, canonicalActor?: { principal: BotActionPrincipal | null; skillStateJson?: string | null; drawModifier?: CanonicalW04TransitionInput["drawModifier"] }) {
+async function resolveNormalDrawPhase(room: RoomRow, target: PlayerRow, resumePhase: string, additionalCards: number, deck: Card[], discard: Card[], log: string[], writes: D1PreparedStatement[] = [], publicDrawSkill?: { label: string; amount: number; baseline: number }, canonicalActor?: { principal: BotActionPrincipal | null; skillStateJson?: string | null; drawModifier?: CanonicalW04TransitionInput["drawModifier"] }): Promise<DrawPhaseResolution> {
   const flags = drawPhaseFlags(resumePhase);
   let drawnCards: Card[] = [];
   let normalDrawEventId: string | undefined;
@@ -3637,7 +3641,7 @@ async function resolveNormalDrawPhase(room: RoomRow, target: PlayerRow, resumePh
     }
   }
   if (room.write_protocol === 1) {
-    if (writes.length || !canonicalActor) return null;
+    if (writes.length || !canonicalActor) return { kind: "blocked", status: 503 } as const;
     const committed = await commitCanonicalW04(room, target, canonicalActor.principal, {
       transition: "draw_settle", resumePhase, additionalCards, drawModifier: canonicalActor.drawModifier ?? (publicDrawSkill
         ? { effectId: target.hero === "zhou-yu" ? "zhou_yu_yingzi" : "xu_chu_bared_bodied",
@@ -3650,14 +3654,16 @@ async function resolveNormalDrawPhase(room: RoomRow, target: PlayerRow, resumePh
       playerChanges: flags.skipDraw || drawnCards.length === 0 ? []
         : [{ playerId: target.id, handJson: JSON.stringify([...parse<Card[]>(target.hand_json, []), ...drawnCards]) }],
     });
-    return committed.kind === "committed" ? drawnCards : null;
+    return committed.kind === "committed"
+      ? { kind: "resolved", cards: drawnCards } as const
+      : { kind: "blocked", status: committed.status } as const;
   }
   await db().batch([
     ...writes,
     db().prepare("UPDATE rooms SET phase = ?, pending_json = NULL, deck_json = ?, discard_json = ?, log_json = ? WHERE id = ?")
       .bind(flags.skipPlay ? "discard" : "play", JSON.stringify(deck), JSON.stringify(discard), JSON.stringify(log), room.id),
   ]);
-  return drawnCards;
+  return { kind: "resolved", cards: drawnCards } as const;
 }
 
 /** Settles a semantic Draw Phase replacement with physical hidden-hand transfers. */
@@ -3734,9 +3740,11 @@ async function resolveDrawPhaseReplacement(room: RoomRow, target: PlayerRow, tar
 }
 
 /** Opens optional Draw Phase capabilities after all required Judgements finish. */
-async function beginDrawPhaseDecision(room: RoomRow, target: PlayerRow, resumePhase: string, deck: Card[], discard: Card[], log: string[], additionalCards = 0, writes: D1PreparedStatement[] = [], players: PlayerRow[] = [], canonicalPrincipal?: BotActionPrincipal | null) {
+async function beginDrawPhaseDecision(room: RoomRow, target: PlayerRow, resumePhase: string, deck: Card[], discard: Card[], log: string[], additionalCards = 0, writes: D1PreparedStatement[] = [], players: PlayerRow[] = [], canonicalPrincipal?: BotActionPrincipal | null): Promise<DrawPhaseResolution> {
   const flags = drawPhaseFlags(resumePhase);
-  if (room.write_protocol === 1 && (canonicalPrincipal === undefined || writes.length > 0)) return null;
+  if (room.write_protocol === 1 && (canonicalPrincipal === undefined || writes.length > 0)) {
+    return { kind: "blocked", status: 503 } as const;
+  }
   const options = flags.skipDraw ? [] : getTriggeredEffects(drawPhaseTriggerContext(target, players));
   if (!options.length) return resolveNormalDrawPhase(room, target, resumePhase, additionalCards, deck, discard, log, writes, undefined,
     room.write_protocol === 1 ? { principal: canonicalPrincipal ?? null } : undefined);
@@ -3757,19 +3765,21 @@ async function beginDrawPhaseDecision(room: RoomRow, target: PlayerRow, resumePh
     continuation,
   }, presentation.log, presentation.eventId);
   if (room.write_protocol === 1) {
-    if (writes.length) return null;
+    if (writes.length) return { kind: "blocked", status: 503 } as const;
     const committed = await commitCanonicalW04(room, target, canonicalPrincipal ?? null, {
       transition: "draw_open", resumePhase, additionalCards, phase: "response", pending,
       turnSeat: room.turn_seat ?? target.seat, deck, discard, log: presentation.log,
     });
-    return committed.kind === "committed" ? [] : null;
+    return committed.kind === "committed"
+      ? { kind: "resolved", cards: [] } as const
+      : { kind: "blocked", status: committed.status } as const;
   }
   await db().batch([
     ...writes,
     db().prepare("UPDATE rooms SET phase = 'response', pending_json = ?, deck_json = ?, discard_json = ?, log_json = ? WHERE id = ?")
       .bind(serializePending(pending), JSON.stringify(deck), JSON.stringify(discard), JSON.stringify(presentation.log), room.id),
   ]);
-  return [];
+  return { kind: "resolved", cards: [] } as const;
 }
 
 function judgementTriggerContext(player: PlayerRow, judgement: JudgementContinuation) {
@@ -4389,7 +4399,8 @@ async function resolveJudgementContinuation(room: RoomRow, judgement: JudgementC
       await db().batch([...writes, causalRoomStateWrite(room.id, { phase: nextPhase, pending: null, deck, discard, log, causalEnvelope: null })]);
       return [];
     }
-    return beginDrawPhaseDecision(room, target, nextPhase, deck, discard, log, 0, [...writes, db().prepare("UPDATE rooms SET causal_envelope_json = NULL WHERE id = ?").bind(room.id)], players);
+    const draw = await beginDrawPhaseDecision(room, target, nextPhase, deck, discard, log, 0, [...writes, db().prepare("UPDATE rooms SET causal_envelope_json = NULL WHERE id = ?").bind(room.id)], players);
+    return draw.kind === "resolved" ? draw.cards : null;
   }
 
   const responseResume = judgement.resume.kind === "response" ? judgement.resume : null;
@@ -15330,11 +15341,12 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         publicDrawSkill, liveRoom.write_protocol === 1
           ? { principal: internalBot, skillStateJson, drawModifier: canonicalModifier }
           : undefined);
-      if (liveRoom.write_protocol === 1 && drawn === null) {
+      if (drawn.kind === "blocked") {
+        if (drawn.status === 409) return json({ error: "That Draw Phase decision has already moved on.", stale: true, room: await roomState(code, token) }, 409);
         return json({ error: "The protected Draw Phase could not be committed safely." }, 503);
       }
       if (liveRoom.write_protocol === 1 && botContext) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
-      return json({ room: await roomState(code, token), ...(drawn.length ? { drawnCards: drawn } : {}) });
+      return json({ room: await roomState(code, token), ...(drawn.cards.length ? { drawnCards: drawn.cards } : {}) });
     }
     if (liveRoom && trigger && continuation?.kind === "turn_start_event" && trigger.actorId === me.id) {
       if (action === "apply_trigger" && triggerExecution?.outcome.kind !== "judgement" && triggerExecution?.outcome.kind !== "deck_reorder" && triggerExecution?.outcome.kind !== "discard_all_hand_recover") {
@@ -16796,8 +16808,11 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       }
       const settled = await beginDrawPhaseDecision(drawRoom, me, drawPhase, deck, discard, log, 0, [], players,
         protectedRoom ? internalBot : undefined);
-      if (protectedRoom && settled === null) return json({ error: "The protected Draw Phase could not be committed safely." }, 503);
-      drawnCards = settled ?? [];
+      if (settled.kind === "blocked") {
+        if (settled.status === 409) return json({ error: "That Draw Phase decision has already moved on.", stale: true, room: await roomState(code, token) }, 409);
+        return json({ error: "The protected Draw Phase could not be committed safely." }, 503);
+      }
+      drawnCards = settled.cards;
       if (protectedRoom && botContext) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       if (drawCheckpoint) recordCanonicalBotCommit(botContext, room.id, "checkpoint", { kind: "checkpoint", id: drawCheckpoint.id });
     } else if (action === "serpent_spear_attack") {
