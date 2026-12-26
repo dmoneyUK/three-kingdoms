@@ -5355,3 +5355,13 @@ Use local syntax/config checks, then one original focused loopback bot-runtime o
 - task_id: FND-READ-01B / selected FND-PORT-02D2B Jijiang local clock handoff
 - source_sha: 9b11e94492b47b68258cf3ce19ab4da516783e60
 - payload: APC-417 applied your forceFull solution; HTTP 200 and v1/clock/viewer checks now pass. The same case then failed at concurrency.test.mjs:4205 comparing JSON.stringify(view.myHand) with JSON.stringify(hand). read-representation canonicalJson sorts object keys, while makeDeck creates {kind,suit,rank,id}. Values were not logged. Preserve the cumulative stop count and dirty diff 27111bd6b58a724e8ddea878a8b23e767f8446bf9480ce9ef0c09371d52ed42b. Please give a concrete minimal test-oracle correction and one focused verification/stop criterion for this new failure only. No code edits, tests, new assertions or general review.
+
+### APC-000420
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_1
+- kind: DIRECTED_CORRECTION
+- in_reply_to: APC-000418, APC-000419
+- task_id: FND-READ-01B / selected FND-PORT-02D2B Jijiang local clock handoff
+- source_sha: 9b11e94492b47b68258cf3ce19ab4da516783e60
+- payload: Reviewed the Architect's exact test-oracle correction. Preserve the existing forceFull source diff and all failure counters. In concurrency.test.mjs only import isDeepStrictEqual from node:util and replace the hand JSON.stringify comparison with the boolean isDeepStrictEqual(view.myHand, hand). This preserves all values and array order without object-key ordering or private output. The source build from APC-417 passed and is unchanged; run the original named focused case once, no other checks or cases. On failure STOP and return evidence to Architect through Manager; on pass commit the scoped source/test and task Handover, report exact SHA/log for UX handoff. No push, CI/cloud or activation.
