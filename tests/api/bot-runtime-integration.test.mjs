@@ -3555,7 +3555,10 @@ test("R14 actual D1 room-lease contention defers to the lease expiry without an 
     assert.equal(status.data.dueAt, leaseUntil);
     assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)} AND attempts > 0`), "0");
     await runtimeControl("resume-queue");
-    await new Promise((resolve) => setTimeout(resolve, 700));
+    const consumedDeadline = Date.now() + 5_000;
+    while (Date.now() < consumedDeadline && consumedBotActions(room) < 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
     assert.ok(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomId)} AND status='consumed'`)) >= 1);
   } finally {
     await runtimeControl("resume-queue");
