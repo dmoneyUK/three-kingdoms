@@ -136,7 +136,7 @@ function roomClockVisible(): boolean {
 export type RoomActionClock<TRoom> = Readonly<{
   subscribe: (listener: () => void) => () => void;
   getRoom: () => TRoom | null;
-  read: () => { lower: number; generation: number; serverEpochMs: number } | null;
+  read: () => { lower: number; upper: number; generation: number; serverEpochMs: number } | null;
   recover: () => void;
 }>;
 
@@ -165,7 +165,7 @@ export function useRoomActionClock<TRoom extends RoomSessionRoom>(
         const sample = store.getClockSnapshot();
         if (!sample) return null;
         const estimate = estimateRoomClock(sample, performance.now(), roomClockVisible());
-        return estimate ? { lower: estimate.lower, generation: sample.generation, serverEpochMs: sample.serverEpochMs } : null;
+        return estimate ? { lower: estimate.lower, upper: estimate.upper, generation: sample.generation, serverEpochMs: sample.serverEpochMs } : null;
       },
       recover: () => {
         const pair = getPair();
