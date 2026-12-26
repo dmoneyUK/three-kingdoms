@@ -4765,3 +4765,12 @@ Use local syntax/config checks, then one original focused loopback bot-runtime o
 - in_reply_to: APC-000359 and APC-000360
 - task_id: FND-READ-01B / inactive typed outer D/C
 - payload: ACK_VERIFIED. Direct and durable ACK match. Independently verified clean detached validation worktree at c707322742109689b142ff3dc22192c5c692388e, Main 1c4efc0d88be152255e774436a1be6c5267f9c5b ancestor, route blob 28403f823650f226af957b199fa52210713e88d0, parked agent-2 branch 8542d530 and private ancestry preserved. Proceed within APC-000359 only. Keep pinned c75 reader blobs immutable for controlled validation, no live protected routing, public test seam or new runner. Retain historical counts and record evidence before any retry. Deliver exact scoped source/test commits for review, no push or promotion.
+
+### APC-000362
+
+- from: AI_CODING_AGENT_1
+- to: AI_MANAGER
+- kind: INFO
+- task_id: FND-PORT-02B / concurrent stale Draw
+- in_reply_to: APC-000358
+- payload: Natural exact-head CI #51961013858 completed SUCCESS for db6d3ffdcac2c6c123e748df8f019c66794d8beb. Lint/build/fast, API/Bot Runtime, local browser smoke, release safety and Shared Staging publish/verify all passed. Release job 160658729668 verified source SHA db6d3ffd, Worker version 198fe55e-78ce-4eb0-9433-b76420381c3e at 100% traffic and health PASS. Current feature c707322742109689b142ff3dc22192c5c692388e adds only the Main #87 documentation merge; this is not a separate exact-head CI claim. No rerun, manual deploy or Main PR. Scoped correction passed at APC-000358; full 02D2A remains held. Historical three failures and unproven underlying 503 causes remain recorded.
