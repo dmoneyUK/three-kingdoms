@@ -960,12 +960,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
         body: JSON.stringify({ action: "expire_inactive_room", code: capture.code, token: capture.token }),
       });
     } catch { /* The next authenticated GET remains authoritative. */ }
-    finally {
-      if (write) {
-        this.endPostBarrier(capture, write);
-        if (this.matchesSession(capture)) await this.refresh({ forceFresh: true, reason: "post-inactivity-barrier" });
-      }
-    }
+    finally { if (write) this.endPostBarrier(capture, write); }
   }
 
   retire(reason: "left" | "missing-room" | "invalid-session" = "left", clearSaved = true): void {

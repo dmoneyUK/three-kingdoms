@@ -291,11 +291,32 @@ export function useRoomEntrySession(): RoomEntrySession {
 
   useEffect(() => {
     if (!roomCode || !sessionView.active) return;
-    const checkForInactivity = () => { void gateway.expireInactiveRoom(); };
+    const isCurrentLocalLobby = (expected: RoomSessionView) => {
+      const current = gateway.view;
+      const pair = roomSessionStore.getPairedSnapshot();
+      const published = pair.sessionView;
+      return expected.active && Boolean(expected.viewerId)
+        && current.active && current.roomCode === expected.roomCode
+        && current.viewerId === expected.viewerId && current.epoch === expected.epoch
+        && current.instance === expected.instance
+        && published.active && published.roomCode === expected.roomCode
+        && published.viewerId === expected.viewerId && published.epoch === expected.epoch
+        && published.instance === expected.instance && localLobbyReadCapability(pair.room) === "v1";
+    };
+    const checkForInactivity = () => {
+      const view = gateway.view;
+      const refreshLocalLobby = isCurrentLocalLobby(view);
+      void (async () => {
+        await gateway.expireInactiveRoom();
+        if (refreshLocalLobby && isCurrentLocalLobby(view)) {
+          await gateway.refresh({ forceFresh: true, reason: "post-inactivity-barrier" });
+        }
+      })();
+    };
     checkForInactivity();
     const timer = setInterval(checkForInactivity, ROOM_ENTRY_TIMING.inactivityCheck);
     return () => clearInterval(timer);
-  }, [roomCode, sessionView.active, gateway]);
+  }, [roomCode, sessionView.active, gateway, roomSessionStore]);
 
   const refreshClock = useCallback(() => fetchRoom({ forceFresh: true, reason: "room-clock-recovery" }), [fetchRoom]);
   const { clock: actionClock } = useRoomActionClock(roomSessionStore, sessionView, refreshClock);
