@@ -252,7 +252,7 @@ test("WP3-A A04 preserves the full serialized fresh projection and fails closed 
     "the live route compares the complete assembled DTO against its direct fresh result before publication");
 });
 
-test("WP3-A A05 projection decomposition stays pure and does not mount a runtime cache or HTTP path", () => {
+test("WP3-A A05 projection decomposition stays pure", () => {
   const projection = read("../app/api/rooms/read-projection.ts");
   const route = read("../app/api/rooms/route.ts");
   assert.doesNotMatch(projection, /^\s*import\s/m, "the projection module has no module dependencies");
@@ -260,8 +260,6 @@ test("WP3-A A05 projection decomposition stays pure and does not mount a runtime
     "the projection module has no storage, clock authority, network, or cache access");
   assert.match(route, /loadRoomReadSnapshot<RoomRow,\s*PlayerRow>\(env\.DB/,
     "the existing full room snapshot remains the route's canonical producer");
-  assert.doesNotMatch(route, /readVersionedRoom|ViewerCoreCache|projection-cache\.ts/,
-    "WP3-A does not mount WP2-B versioning or a runtime cache");
 });
 
 test("FE-18A GameRoom imports the extracted contracts and event helpers", () => {

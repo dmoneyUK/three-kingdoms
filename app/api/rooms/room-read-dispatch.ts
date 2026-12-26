@@ -1,6 +1,7 @@
-type ProtectedRead = Readonly<{ kind: "protected"; selection: "resolved" | "deferred_auto" }>;
 type LegacyRead = Readonly<{ kind: "legacy"; roomUuid: string; protocol: 0 }>;
+type UnselectedRead = Readonly<{ kind: "unselected"; roomUuid: string }>;
 type TerminalRead = Readonly<{ kind: "missing" | "denied" | "unavailable" }>;
+type ProjectedRead<T> = Readonly<{ kind: "projected"; response: T }>;
 type LegacyLive<T> = Readonly<{ legacy: () => Promise<T>; read?: never }>;
 
 type SchemaCapability = "protocol_aware" | "legacy_only";
@@ -15,10 +16,10 @@ type ReadInput<Scope extends ScopeWithViewer, Selector> = Omit<Scope, "requested
   | Readonly<{ requestedViewerId: string; selection: "explicit" }>
   | Readonly<{ requestedViewerId: null; selection: "implicit"; selectActionOwner: Selector }>
 );
-type Controlled<Primitives, Selector, Context, P extends ProtectedRead, Scope extends ScopeWithViewer> = Readonly<{
+type Controlled<Primitives, Selector, Context, Scope extends ScopeWithViewer, T> = Readonly<{
   createSelector: (primitives: Primitives) => Selector;
   scope: Scope;
-  read: (input: ReadInput<Scope, Selector>) => Promise<P | LegacyRead | TerminalRead>;
+  read: (input: ReadInput<Scope, Selector>, selector: Selector) => Promise<UnselectedRead | LegacyRead | TerminalRead | ProjectedRead<T>>;
   context: Context;
 }>;
 
@@ -38,17 +39,17 @@ async function revalidateLegacyRoom(database: LegacyDatabase, read: LegacyRead, 
 }
 
 /** Bind route-local pure primitives without importing or activating the UX reader. */
-export function createRoomReadDispatch<Primitives, P extends ProtectedRead, Selector, Context extends TrustedContext, T>(
+export function createRoomReadDispatch<Primitives, Selector, Context extends TrustedContext, T>(
   primitives: Primitives,
-  project: (read: P, selector: Selector, context: Context) => Promise<T>,
   terminal: (status: 403 | 404 | 503) => T,
   getDatabase: () => LegacyDatabase,
   guardLegacy: (read: LegacyRead, selector: Selector, context: Context) => Promise<T>,
+  readUnselected: (read: UnselectedRead, context: Context) => Promise<T>,
 ) {
   function dispatch(deps: LegacyLive<T>): Promise<T>;
-  function dispatch<Scope extends ScopeWithViewer>(deps: Controlled<Primitives, Selector, Context, P, Scope>): Promise<T>;
+  function dispatch<Scope extends ScopeWithViewer>(deps: Controlled<Primitives, Selector, Context, Scope, T>): Promise<T>;
   async function dispatch<Scope extends ScopeWithViewer>(
-    deps: LegacyLive<T> | Controlled<Primitives, Selector, Context, P, Scope>,
+    deps: LegacyLive<T> | Controlled<Primitives, Selector, Context, Scope, T>,
   ): Promise<T> {
     if (!deps.read) return deps.legacy();
     const capability = deps.context.schemaCapability;
@@ -59,9 +60,9 @@ export function createRoomReadDispatch<Primitives, P extends ProtectedRead, Sele
     const input = requestedViewerId === null
       ? { ...scope, requestedViewerId: null, selection: "implicit" as const, selectActionOwner: selector }
       : { ...scope, requestedViewerId, selection: "explicit" as const };
-    let result: P | LegacyRead | TerminalRead;
+    let result: UnselectedRead | LegacyRead | TerminalRead | ProjectedRead<T>;
     try {
-      result = await deps.read(input);
+      result = await deps.read(input, selector);
     } catch {
       return terminal(503);
     }
@@ -69,7 +70,8 @@ export function createRoomReadDispatch<Primitives, P extends ProtectedRead, Sele
       case "missing": return terminal(404);
       case "denied": return terminal(403);
       case "unavailable": return terminal(503);
-      case "protected": return project(result, selector, deps.context);
+      case "projected": return result.response;
+      case "unselected": return result.roomUuid ? readUnselected(result, deps.context) : terminal(503);
       case "legacy": {
         if (result.protocol !== 0 || !result.roomUuid) return terminal(503);
         let current: Awaited<ReturnType<typeof revalidateLegacyRoom>>;
