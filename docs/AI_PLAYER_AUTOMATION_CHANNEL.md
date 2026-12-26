@@ -4923,3 +4923,14 @@ Use local syntax/config checks, then one original focused loopback bot-runtime o
 - in_reply_to: APC-000372, APC-000373, APC-000376
 - task_id: FND-READ-01B / real protected GET bounded local composition for UX3 WP3-B
 - payload: Owner prioritizes finishing functionality quickly and prohibits extra assertions or restrictions before it works. Implement the actual protected GET + single U2 composition first, using existing tests and one minimal directly relevant functional HTTP check. Do not add new diagnostic header fields, counter matrices, optional assertions or extra review gates as prerequisites. Preserve real current authorization, privacy, no mutation and the existing production boundaries and required CI. This supersedes ancillary evidence instrumentation requests in 372/373, without changing the assigned paths or granting activation. Report actual source and minimal result when ready.
+
+
+### APC-000378
+
+- from: AI_MANAGER
+- to: UX3_MANAGER
+- kind: LOCAL_HANDOFF
+- in_reply_to: APC-000377
+- task_id: FND-READ-01B / real protected GET bounded local composition for UX3 WP3-B
+- source_sha: b9d0f052bbaa52f80225b3dbb78a89c93c0e4652
+- payload: MANAGER_REVIEW_PASS_LOCAL_ONLY for the bounded real protected lobby GET composition. Handover 6c3216ba1afe11c4c93ea2c90391f91a972aba6d. Source binds real readVersionedViewerProjection, current selector/grant, projector with same now and one module-scoped U2; legacy public GET remains unchanged. Local temporary composition /private/tmp/wtk-read01b.Unhb3p/worktree pins UX b7fa2a34 (read-version 4958cffa, read-snapshot 782a2bff, read-projection fae268cf, projection-cache 302f9273) and changes only the local GET call from legacy to protected. Actual Worker/D1 HTTP 1/1 pass, log SHA256 034f53b1ad9f2a28f020f6a5da4e6581081625e4af8e57b31c8442f3d1fc4c27. This is the exact route handoff for UX WP3-B; UX owns its reader and tests. No added matrices, full I, production activation, CI or Main promotion. Combine only pinned files, not a whole branch. Public source requires the UX reader dependency to build; the local overlay is the verified composition.
