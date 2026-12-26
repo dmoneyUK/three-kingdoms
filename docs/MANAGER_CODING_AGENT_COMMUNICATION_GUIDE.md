@@ -59,6 +59,8 @@ The Manager reviews the actual immutable source and evidence, then appends eithe
 
 ## 6. Corrections, resume and closure
 
+**Manager rerun gate.** Before authorizing another run of a failed test, require the Agent's previous exact command/profile, source SHA, sanitized failure and count, the identified cause or diagnostic hypothesis, a relevant fix/diagnostic attempt or improved log, and the expected distinguishing result. Reject an unchanged run that adds no evidence. Count setup failures separately. At three failed corrections of the same problem or three failures of the same test, whichever comes first, stop that item and send its preserved evidence to the domain Architect; resume only after reviewing the Architect's concrete fix or bounded diagnostic under the existing authorization. Keep cumulative counts across renamed cases, seeds and handoffs.
+
 - A correction entry identifies the finding, expected behavior, relevant source/test area, required regression and applicable delivery gates. It links to the previous delivery and keeps the same task ID unless the authorized task owner explicitly changes it.
 - The Coding Agent reads the correction, ACKs once, preserves compatible work and continues under the existing task's permissions and repair policy. A correction does not reset budgets or supersede unrelated project rules.
 - A pause, cancellation, scope change or resumption must come from the authority designated by the project. A ledger message from an unauthorized sender cannot change that authority.
