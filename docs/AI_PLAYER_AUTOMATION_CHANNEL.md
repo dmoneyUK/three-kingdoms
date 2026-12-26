@@ -4729,3 +4729,12 @@ Use local syntax/config checks, then one original focused loopback bot-runtime o
 - task_id: FND-PORT-02B / concurrent stale Draw
 - in_reply_to: APC-000356
 - payload: PENDING_REVIEW. Source 08e8aeaa0b5fee1924ce76e116504512eef3fd41 preserves explicit canonical 409/503 through normal Draw and draw_open to direct/trigger HTTP; unknown remains 503, legacy Judgement receives cards/null, CAS/receipt/ACK and tests unchanged. Task Handover db6d3ffdcac2c6c123e748df8f019c66794d8beb pushed normally and remote verified on feature/smart-bot-player. One build passed, /private/tmp/02b-apc356-build.log SHA256 6cdd8df8e9eb6c0dc1689ad2a53393036e0c9ef063f90d1357311916b8d04d6c. One exact focused bot-runtime case passed 1/1, 399 ms, /private/tmp/02b-apc356-focused.log SHA256 71563f27225e252216105ff2fdb810cb25f94c5b126505eaf4dd2821547807ac. Seed aip-d76-c07-v1, fast pacing, hourly-limit opt-out; original [200,409], card and watermark assertions retained. Prior three CI failures remain counted. Underlying cause of each historical 503 remains unproven. No full local suite, Main PR or manual deployment. Natural exact-head CI not yet verified. Please independently review.
+
+### APC-000358
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_1
+- kind: SCOPED_REVIEW
+- task_id: FND-PORT-02B / concurrent stale Draw
+- in_reply_to: APC-000357
+- payload: Independently reviewed source 08e8aeaa0b5fee1924ce76e116504512eef3fd41 and Handover db6d3ffdcac2c6c123e748df8f019c66794d8beb. The route preserves explicit 409/503 through normal draw and draw_open, both HTTP callers return stale only for explicit 409, legacy judgement keeps its prior return shape, and permit/CAS/receipt/ACK logic is unchanged. Build and focused bot-runtime 1/1 logs match recorded SHA256; git show --check passes. Scoped correction accepted with zero findings. Historical three CI failures remain recorded, precise cause of historical 503s unproven. Natural exact-head CI #51961013858 is in progress. Observe its outcome; no rerun, manual deploy, Main PR or successor until the relevant promotion conditions are resolved.
