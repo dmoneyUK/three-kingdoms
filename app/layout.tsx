@@ -43,6 +43,7 @@ export default function RootLayout({
     <html lang="en">
       <body
         className={`${geistSans.variable} ${geistMono.variable} antialiased`}
+        data-wtk-local-room-read={process.env.WTK_TEST_CAPABILITIES === "1" ? "v1" : undefined}
       >
         {children}
       </body>

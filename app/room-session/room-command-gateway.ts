@@ -63,6 +63,7 @@ export type RoomCommandGatewayCallbacks<TRoom extends RoomSessionRoom> = {
   onSavedName?: (name: string) => void;
   trace?: (event: string, data: Record<string, unknown>) => void;
   traceId?: () => string | null;
+  readTraceId?: () => string | null;
   onServerDiagnostic?: (diagnostic: Record<string, unknown>, room: TRoom | null, token: string, source: "poll" | "action") => void;
 };
 
@@ -73,8 +74,8 @@ export type RoomCommandGatewayOptions<TRoom extends RoomSessionRoom> = {
   storage?: () => Pick<Storage, "getItem" | "setItem" | "removeItem"> | null;
   now?: () => number;
   monotonicNow?: () => number;
-  /** Only supplied by the controlled component harness until activation is released. */
-  readCapability?: "v1";
+  /** Supplied only by an authorized capability owner; a resolver can narrow it to a current Room. */
+  readCapability?: "v1" | ((room?: TRoom | null) => "v1" | undefined);
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
   timeoutMs?: number;
@@ -174,6 +175,10 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.callbacks = callbacks;
   }
 
+  private readMode(room?: TRoom | null): "v1" | undefined {
+    return typeof this.readCapability === "function" ? this.readCapability(room) : this.readCapability;
+  }
+
   setReadVisibility(visible: boolean): void {
     if (this.visible === visible) return;
     this.visible = visible;
@@ -183,7 +188,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
 
   private clearReadValidation(): void {
     this.validator = null;
-    if (this.readCapability) this.callbacks.onClock?.(null);
+    if (this.readMode() === "v1" || this.session?.instance) this.callbacks.onClock?.(null);
   }
 
   private readScope(capture: Capture, viewerId: string): RoomReadScope {
@@ -309,9 +314,9 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     return flight?.transitionKey === key ? flight : null;
   }
 
-  private activateSession(code: string, token: string, viewerId: string | null): Session {
+  private activateSession(code: string, token: string, viewerId: string | null, retireInstance = false): Session {
     const previousSession = this.session;
-    if (previousSession && previousSession.code === code && previousSession.token === token && previousSession.viewerId === viewerId) return previousSession;
+    if (!retireInstance && previousSession && previousSession.code === code && previousSession.token === token && previousSession.viewerId === viewerId) return previousSession;
     const previous = this.view;
     this.abortReads();
     this.epoch += 1;
@@ -323,7 +328,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     if (previousSession?.code !== code) this.testController = false;
     this.busyOwner = null;
     this.callbacks.onSessionChange?.(this.view, previous);
-    if (this.readCapability) this.callbacks.onClock?.(null);
+    if (this.readMode() === "v1" || previous.instance) this.callbacks.onClock?.(null);
     this.callbacks.onBusy?.(false, null);
     return this.session;
   }
@@ -450,7 +455,9 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
   private async performRead(capture: Capture, key: string, reason: string, flight: ReadFlight<TRoom>): Promise<TRoom | false> {
     const { controller, fresh } = flight;
     let timeout: ReturnType<typeof setTimeout> | null = null;
-    const traceId = this.callbacks.traceId?.() ?? null;
+    const traceId = this.callbacks.readTraceId
+      ? this.callbacks.readTraceId()
+      : this.callbacks.traceId?.() ?? null;
     try {
       if (traceId && this.isCurrent(capture)) {
         this.clearReadValidation();
@@ -460,7 +467,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
       if (capture.viewerId) query.set("testViewerId", capture.viewerId);
       if (traceId) query.set("uxTraceId", traceId);
       timeout = this.setTimer(() => controller.abort(new DOMException("Room request timed out", "TimeoutError")), this.timeoutMs);
-      const scope = this.readCapability === "v1" && !traceId && capture.viewerId ? this.readScope(capture, capture.viewerId) : null;
+      const scope = this.readMode() === "v1" && !traceId && capture.viewerId ? this.readScope(capture, capture.viewerId) : null;
       const visibilityGeneration = this.visibilityGeneration;
       const isCurrentRead = () => this.isCurrent(capture) && (!scope || visibilityGeneration === this.visibilityGeneration);
       // Recovery stays inside the current flight, with the same abort and write barriers.
@@ -571,6 +578,13 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
               }
             }
             const room = this.normalize(payload);
+            if (capture.instance && scope && response.status === 200 && room?.code === capture.code
+              && room.meId === capture.viewerId && this.readMode(room) !== "v1") {
+              // A noneligible response is only a retirement hint. Reauthorize a
+              // new, unconditional read before publishing any replacement Room.
+              this.activateSession(capture.code, capture.token, capture.viewerId, true);
+              return await this.refresh({ forceFresh: true, reason: "read-mode-retired" });
+            }
             if (scope && !sentTag && response.status === 200 && room?.code === capture.code && room.meId === null) {
               throw new RoomGetError("invalid-session", response.status);
             }
@@ -741,7 +755,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     let capture = this.capture();
     if (!capture?.token || !capture.code || this.activeTransitionRead) throw new Error("Join an authenticated game before downloading server diagnostics.");
     let write: WriteFlight | null = null;
-    if (this.readCapability && capture.viewerId) ({ capture, write } = this.beginPostBarrier(capture));
+    if (this.readMode() === "v1" && capture.viewerId) ({ capture, write } = this.beginPostBarrier(capture));
     try {
       const response = await this.timeoutFetch("/api/rooms", {
         method: "POST",
@@ -793,7 +807,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
 
     const roomReturning = action !== "heartbeat";
     let write: WriteFlight | null = null;
-    if (capture.code && (roomReturning || this.readCapability && capture.viewerId)) {
+    if (capture.code && (roomReturning || this.readMode() === "v1" && capture.viewerId)) {
       ({ capture, write } = this.beginPostBarrier(capture));
     }
 
@@ -876,8 +890,9 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
 
         const nextToken = typeof raw.token === "string" && raw.token ? raw.token : capture.token;
         if (bootstrap && !nextToken) throw new Error("The game server returned an invalid session. Please try again.");
-        if (targetViewer !== capture.viewerId || nextToken !== capture.token || bootstrap) {
-          const changed = this.activateSession(room.code, nextToken, targetViewer ?? (bootstrap ? room.meId : capture.viewerId));
+        const retireInstance = Boolean(capture.instance && this.readMode(room) !== "v1");
+        if (targetViewer !== capture.viewerId || nextToken !== capture.token || bootstrap || retireInstance) {
+          const changed = this.activateSession(room.code, nextToken, targetViewer ?? (bootstrap ? room.meId : capture.viewerId), retireInstance);
           capture = { ...changed, generation: this.generation, dispatchedAt: this.now() };
         }
         this.testController = Boolean(room.isTestController);
@@ -937,7 +952,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     let capture = this.capture();
     if (!capture?.token || this.activeTransitionRead) return;
     let write: WriteFlight | null = null;
-    if (this.readCapability && capture.viewerId) ({ capture, write } = this.beginPostBarrier(capture));
+    if (this.readMode() === "v1" && capture.viewerId) ({ capture, write } = this.beginPostBarrier(capture));
     try {
       await this.timeoutFetch("/api/rooms", {
         method: "POST",
@@ -961,7 +976,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.busyOwner = null;
     if (clearSaved) this.clearSavedSession();
     this.callbacks.onSessionChange?.(emptyView(this.epoch), previous);
-    if (this.readCapability) this.callbacks.onClock?.(null);
+    if (this.readMode() === "v1" || previous.instance) this.callbacks.onClock?.(null);
     this.callbacks.onBusy?.(false, null);
     this.callbacks.onConnection?.(false);
     this.callbacks.onRetired?.(reason);
