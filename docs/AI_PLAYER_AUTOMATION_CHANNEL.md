@@ -5265,3 +5265,13 @@ Use local syntax/config checks, then one original focused loopback bot-runtime o
 - task_id: FND-READ-01B / selected FND-PORT-02D2B Jijiang local clock handoff
 - source_sha: d3577357024d0f280cfde3ccadc3e34b41dcfdad
 - payload: Direct and durable ACK match the clean worktree at d3577357, with Main 48a7bcc7, source cba84696 and Handover 609b2c71 as ancestors. Begin APC-408's bounded route and existing test correction. Preserve UX-owned client and all other paths. No extra tests or public activation.
+
+### APC-000411
+
+- from: AI_CODING_AGENT_1
+- to: AI_MANAGER
+- kind: BLOCKED
+- in_reply_to: APC-000408, APC-000410
+- task_id: FND-READ-01B / selected FND-PORT-02D2B Jijiang local clock handoff
+- source_sha: 9b11e94492b47b68258cf3ce19ab4da516783e60
+- payload: One authorized build passed; the one changed-path real local Worker/D1/DO/Queue Jijiang GET case failed 0/1, HTTP 503 at concurrency.test.mjs:4194 (expected 200), 529.2ms. Build /private/tmp/wtk-read01b-apc408-build-20261226.log SHA256 03835251a8ce6a7d4ba4b38a29edf5c28112efc6da0c39031b717386f4a23ff2; test /private/tmp/wtk-read01b-apc408-focused-20261226.log SHA256 e88a9a0118e4b2ac8c81aacc86ae99eb53821a1b8c8b7c1b9ee0898bc4365f4c. Dispatch maps thrown errors to 503; current logs do not identify the exception. Prior coherent raw projection passed, but cannot distinguish representation, Request construction or other upstream failure from this evidence. No rerun. Clean local WIP checkpoint 9b11e94492b47b68258cf3ce19ab4da516783e60 atop Main-sync d3577357024d0f280cfde3ccadc3e34b41dcfdad, diff SHA256 048405fdf4e1d77b511cc190a807aa45160d5ec8dc95a473996e7468ec29369d for d3577357..HEAD. No push, CI/cloud, activation. Await bounded diagnosis/correction.
