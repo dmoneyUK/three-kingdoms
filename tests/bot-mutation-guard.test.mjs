@@ -131,13 +131,7 @@ function roomReadFixture(result, current = { roomUuid: "uuid-1", protocol: 0 }) 
   const context = { schemaCapability: "protocol_aware" };
   const scope = { code: "ABCDE", expectedRoomId: null, credentialHash: "hash", requestedViewerId: null,
     variant: { schemaCapability: "protocol_aware" } };
-  const dispatch = createRoomReadDispatch(primitives, async (read, bound, ctx) => {
-    calls.push("project");
-    assert.equal(read, result);
-    assert.equal(bound, selector);
-    assert.equal(ctx, context);
-    return "projected";
-  }, (status) => ({ status }),
+  const dispatch = createRoomReadDispatch(primitives, (status) => ({ status }),
     () => ({
       prepare(sql) {
         calls.push("revalidate");
@@ -160,7 +154,7 @@ function roomReadFixture(result, current = { roomUuid: "uuid-1", protocol: 0 }) 
       assert.equal(bound, selector);
       assert.equal(ctx, context);
       return "legacy";
-    });
+    }, async () => { assert.fail("unexpected unselected read"); });
   const deps = {
     createSelector(value) {
       calls.push("bind");
@@ -168,8 +162,9 @@ function roomReadFixture(result, current = { roomUuid: "uuid-1", protocol: 0 }) 
       return selector;
     },
     scope,
-    async read(input) {
+    async read(input, bound) {
       calls.push("read");
+      assert.equal(bound, selector);
       if (scope.requestedViewerId === null) {
         assert.deepEqual(input, { ...scope, selection: "implicit", selectActionOwner: selector });
       } else {
@@ -197,11 +192,12 @@ test("READ-01B terminal results and read errors never enter projection or legacy
   }
 });
 
-test("READ-01B resolved and deferred protected reads project once before any legacy guard", async () => {
+test("READ-01B projected protected reads return without entering the legacy guard", async () => {
   for (const selection of ["resolved", "deferred_auto"]) {
-    const { calls, dispatch, deps } = roomReadFixture({ kind: "protected", selection });
-    assert.equal(await dispatch(deps), "projected");
-    assert.deepEqual(calls, ["bind", "read", "project"]);
+    const response = { selection };
+    const { calls, dispatch, deps } = roomReadFixture({ kind: "projected", response });
+    assert.equal(await dispatch(deps), response);
+    assert.deepEqual(calls, ["bind", "read"]);
   }
 });
 
