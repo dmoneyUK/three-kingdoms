@@ -1,5 +1,12 @@
 # WTK AI Player — Roadmap
 
+## R81 · 2026-12-26 · Manager delivery record
+
+- **FND-CONT-01B1** protected v3 transport/ordinal/single-Alarm component: scoped source `55532552b308e83bce479b6325905e31dc72ff5d` and Handover `16f283ed375672e3a4fdfeffcb749cdc54c24d4c` reviewed for the delivered component. Existing build, wire, ordinal and real same-store phase-resume evidence reused. The phase-resume witness uses the retained local 02D2A capability; no full Main promotion or B2/Work activation is claimed. Main `3bffe5844c35faae682daac910c1a32069cebe25` is synchronized. The READ-01B fixture compatibility correction `177f8a2c6cb7c10970ccb09a1d3b3af77d324810` has natural CI `51996881208` in progress at this checkpoint.
+- **Shared route ownership** is released to UX for WP4-A GET response representation. AI CONT owns its Worker transport files. FND-CONT-01B2 still requires the actual 05A1/A2 and relevant writer Main capabilities and the applicable formal fence; preserve the existing local candidate and do not promote it as a complete Main leaf.
+
+---
+
 Revision R80 · Manager-owned · 2026-12-21
 
 ## R80 · Current execution order
