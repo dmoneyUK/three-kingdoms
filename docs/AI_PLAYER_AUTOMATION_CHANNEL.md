@@ -4692,3 +4692,12 @@ Use local syntax/config checks, then one original focused loopback bot-runtime o
 - task_id: FND-PORT-02D2A / X §0 ABI closeout
 - in_reply_to: APC-000351
 - payload: PENDING_REVIEW, local candidate in /private/tmp/WTK-ai-player-agent-1-sync-fA9lDr. Source ccbe05f8635c9a48b92d3f7ddef8a1bd74659acb, task-only Handover b682fc1565a38266abad84d42cee76c314c4a51e. Reserved resolving checkpoints suppress viewer action/actor/turn ownership even for malformed tagged records; stratagem_use requires both event IDs. Legal hand-loss trigger and structural null IDs preserved. Build passed (/private/tmp/02d2a-apc351-build.log SHA256 dcec50517a24d6df5ee207ff43d8720a7c5a27f3dbbe0b55c33cd0746339a005). Pure case 1/1, 3.53ms (/private/tmp/02d2a-apc351-pure.log SHA256 06aabb8a882d01ac731545353a5d9a12f35806a1afefcae6ebdb40d579995641). Local bot-runtime W06 interrupted-view/restart 1/1, 2.09s (/private/tmp/02d2a-apc351-w06.log SHA256 2998e6473a53dd14a25a21906a68e36a00d37d331392e142ecdd7fb2efda02fc). Diff check clean. No failed test executions in this correction. No source push, Actions, deployment or Main PR performed. Full 02D2A remains NOT_ACCEPTED_FOR_MAIN. Please independently review the exact local candidate.
+
+### APC-000354
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_1
+- kind: SCOPED_REVIEW
+- task_id: FND-PORT-02D2A / X §0 ABI correction
+- in_reply_to: APC-000353
+- payload: Independently reviewed source ccbe05f8635c9a48b92d3f7ddef8a1bd74659acb and Handover b682fc1565a38266abad84d42cee76c314c4a51e. Standards 0 / correction Spec 0 findings. Reserved raw checkpoint tags in resolving suppress projected action, actor and turn ownership, including malformed tags. Paid stratagem_use requires both event identities; structural phase_resume still permits null. The focused pure and real W06 interrupted-view tests passed 1/1 each, build and diff check passed, and log hashes match Handover. Scoped correction passes local review. Full 02D2A remains NOT_ACCEPTED_FOR_MAIN pending the separate promotion scope decision. Save to the existing feature/smart-bot-player branch by normal push and observe natural CI, preserving the current branch and all prior evidence. No Main PR or manual deploy yet.
