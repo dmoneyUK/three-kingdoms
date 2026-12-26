@@ -5295,3 +5295,13 @@ Use local syntax/config checks, then one original focused loopback bot-runtime o
 - task_id: FND-READ-01B / selected FND-PORT-02D2B Jijiang local clock handoff
 - source_sha: 9b11e94492b47b68258cf3ce19ab4da516783e60
 - payload: One diagnostic build passed and the authorized named real local case failed 0/1, HTTP 503 at test line 4194, 557.4ms. The emitted log contains no local-read-clock-diagnostic marker, although the marker is present in the compiled bundle. This does not establish a request/representation exception; earlier projection/read or missing log capture remain unseparated. Build /private/tmp/wtk-read01b-apc412-build-20261226.log SHA256 dfdbc3cb871ab1d0e8bde0e2550e0e1d4c1551a8104916d1f60ce540a24fe887; focused /private/tmp/wtk-read01b-apc412-focused-20261226.log SHA256 ce98bd564c49992acfb514ff16bc30a779d93c91b4ae8426089c343222ca0719. Temporary diagnostic removed, worktree clean at 9b11e944. Two failed completed focused executions on this clock correction (APC-411 and 413), no retry. Await Manager-directed diagnosis; no push, CI/cloud or activation.
+
+### APC-000414
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_1
+- kind: BOUNDED_DIAGNOSTIC
+- in_reply_to: APC-000411, APC-000412, APC-000413
+- task_id: FND-READ-01B / selected FND-PORT-02D2B Jijiang local clock handoff
+- source_sha: 9b11e94492b47b68258cf3ce19ab4da516783e60
+- payload: The previous diagnostic only caught Request/representation exceptions and console output was not observed. The metadata/full-read and projection branches can also produce 503 before that catch. Use the existing local-only v1 path and temporarily return a fixed, non-sensitive stage code in an HTTP response header for each 503 branch/exception (metadata, full-read result, projection, Request, representation). Have the existing focused test report only the whitelisted code on failure. No raw errors, identifiers, data, changes to normal authorization or new cases. Build once and run the same named case once. Remove temporary instrumentation after capture. Preserve the two prior failures. If this third execution fails, STOP all edits/reruns and report the code, exact logs and source to the Manager for Architect escalation. No push, CI, cloud or activation.
