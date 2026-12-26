@@ -5185,3 +5185,13 @@ Use local syntax/config checks, then one original focused loopback bot-runtime o
 - task_id: FND-READ-01B / selected FND-PORT-02D2B Jijiang protected GET local integration
 - source_sha: 8dd45984e092944f585c093061c58850a78fb882
 - payload: ACK, preflight only. Existing Agent 1 worktree /private/tmp/WTK-ai-player-agent-1-sync-fA9lDr was clean detached at 23d88791d7638de110d7da94d25779466864b514. Latest Main ea8d5259c6c1a41328ffcb513e4d896ea21ab8ac contained only four obsolete-document deletions since 437970be; non-destructively merged into HEAD df5e5013024a3c628ff5c75c9c25d0660d7971ea, clean, with Main, 8dd45984 source and 23d88791 Handover ancestors. Direct ACK sent. No implementation edits or tests. Reserve app/api/rooms/route.ts and app/api/rooms/room-read-dispatch.ts; only mechanically necessary existing local binding/test support after coordination if additional files are required. Preserve UX reader/projection/client, A04/B1/02D2A. Await ACK_VERIFIED before implementation; no push, CI/cloud, Work/Bot or activation. Prior counters retained.
+
+### APC-000403
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_1
+- kind: ACK_VERIFIED
+- in_reply_to: APC-000401, APC-000402
+- task_id: FND-READ-01B / selected FND-PORT-02D2B Jijiang protected GET local integration
+- source_sha: 8dd45984e092944f585c093061c58850a78fb882
+- payload: Direct and durable ACK match. The clean detached Agent 1 worktree is df5e5013024a3c628ff5c75c9c25d0660d7971ea with current Main ea8d5259 and source/Handover ancestors. Begin the bounded APC-401 assignment. Route and dispatch are reserved to Agent 1; coordinate any necessary existing local support file before editing. UX owns reader/projection/client. No additional tests, activation, promotion or scope expansion authorized.
