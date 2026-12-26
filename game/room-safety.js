@@ -11,6 +11,14 @@ function isRecord(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+export function privateProofWindowContains(bounds, committedAt, eligibleUntil, maxDurationMs) {
+  return Boolean(bounds && Number.isFinite(bounds.lower) && Number.isFinite(bounds.upper)
+    && bounds.lower <= bounds.upper && Number.isSafeInteger(committedAt) && committedAt >= 0
+    && Number.isSafeInteger(eligibleUntil) && eligibleUntil > committedAt
+    && eligibleUntil - committedAt <= maxDurationMs
+    && bounds.lower >= committedAt && bounds.upper <= eligibleUntil);
+}
+
 export function normalizeCard(value) {
   if (!isRecord(value) || typeof value.id !== "string" || !CARD_KINDS.has(value.kind) || typeof value.suit !== "string" || typeof value.rank !== "string") return null;
   return { ...value };

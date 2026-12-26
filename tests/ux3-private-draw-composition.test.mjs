@@ -391,11 +391,11 @@ test("GameRoom retains cross-domain private Hand, PACE and Steal ownership aroun
   const page = readFileSync(new URL("../app/components/game/game-room.tsx", import.meta.url), "utf8");
   assert.match(page, /const privateHandEvents = useMemo\(\(\) => privateHandTimelineEvents\(room\.timeline\)\.filter\(\(event\) => !privateStealTransferId \|\| event\.id !== privateStealTransferId\)/,
     "Steal taker exclusion remains in GameRoom before the private arrival adapter");
-  assert.match(page, /const result = updatePrivateHand\(previousHandBaseline, room\.meId, room\.myHand, privateHandEvents/);
+  assert.match(page, /const result = updatePrivateHand\(previousHandBaseline, room\.meId, room\.myHand, privateHandEventsAtClock\(privateHandEvents, readPrivateProofClock\)/);
   assert.match(page, /const normalDrawBatch = normalDrawPresentationBatch\(/);
-  assert.match(page, /if \(genericDrawn\.length\) admitPrivateHandArrivalReceipts\(genericTransfers, genericDrawn, room\.serverNow \?\? Date\.now\(\)\)/,
+  assert.match(page, /if \(genericDrawn\.length\) admitPrivateHandArrivalReceipts\(genericTransfers, genericDrawn, proofNow\)/,
     "private receipt admission remains in the existing GameRoom effect");
-  assert.match(page, /if \(normalDrawView\.visible && currentNormalDraw\)[\s\S]*?addNextOperationHold\("private-draw-arrival"[\s\S]*?\} else if \(normalDrawView\.stageVisible\)[\s\S]*?for \(const receipt of privateDrawArrivals\)[\s\S]*?receipt\.releaseAtWallMs > Date\.now\(\)/,
+  assert.match(page, /if \(normalDrawView\.visible && currentNormalDraw\)[\s\S]*?addNextOperationHold\("private-draw-arrival"[\s\S]*?\} else if \(normalDrawView\.stageVisible\)[\s\S]*?for \(const receipt of privateDrawArrivals\)[\s\S]*?receipt\.releaseAtWallMs > privatePresentationNow\(readPrivateProofClock\)/,
     "the root keeps both Normal Draw and generic receipt PACE obligations until their existing expiry");
   assert.match(page, /const latestPrivateArrivalObligations:[\s\S]*?kind: "private-draw-arrival"/,
     "the synchronous commit recheck still includes current private arrivals");

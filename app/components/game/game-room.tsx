@@ -51,8 +51,9 @@ import { baselineHand, pendingPrivateHandCardIds, PRIVATE_HAND_REVEAL_DURATION_M
 import { normalDrawCandidateTransferIds, normalDrawPresentationBatch, normalDrawPresentationView, normalDrawPrivateCardIds, normalDrawQueuedH4DisplayDuration, normalDrawStageEventId } from "../../../game/normal-draw-decision.js";
 import { AUTOMATIC_DRAW_INITIAL_DELAY_MS, AutomaticNormalDrawController } from "../../interaction/automatic-normal-draw-controller";
 import { useAutomaticResponseTimeoutRefs, useAutomaticResponseTimeouts } from "../../interaction/use-automatic-response-timeouts";
-import { selectPrivateHandDockCards } from "../../presentation/lifecycle/private-hand-arrival-model";
-import { privateHandTimelineEvents, readSeenPrivateHandTransfers, rememberPrivateHandTransfers, useKnownPrivateHandCards, usePrivateDrawPresentationState, usePrivateHandArrivalAdapter, visiblePrivateDrawArrivalReceipts, withNormalDrawPresentation } from "../../presentation/lifecycle/use-private-draw-presentation";
+import { privatePresentationNow, privateTransferClockTime, privateTransferInClockWindow, selectPrivateHandDockCards, type PrivateProofClock } from "../../presentation/lifecycle/private-hand-arrival-model";
+import { privateHandEventsAtClock, privateHandTimelineEvents, readSeenPrivateHandTransfers, rememberPrivateHandTransfers, useKnownPrivateHandCards, usePrivateDrawPresentationState, usePrivateHandArrivalAdapter, visiblePrivateDrawArrivalReceipts, withNormalDrawPresentation } from "../../presentation/lifecycle/use-private-draw-presentation";
+import { privateProofWindowContains } from "../../../game/room-safety.js";
 import { GROUP_SETTLEMENT_READ_MS, INTERACTION_SETTLEMENT_FADE_MS, useGroupSettlementEffects, useGroupSettlementState } from "../../presentation/lifecycle/use-group-settlement";
 import { HARVEST_SETTLEMENT_READ_MS, HARVEST_SETTLEMENT_REDUCED_READ_MS, useHarvestSettlementEffects, useHarvestSettlementState } from "../../presentation/lifecycle/use-harvest-settlement";
 import { PUBLIC_TARGET_CARD_SETTLEMENT_READ_MS, useAcquisitionSettlementFade, useDismantleSettlementFade, usePrivateStealSettlementReactivation, useRetaliationSettlementJourneyReadiness, useTargetCardSettlementRetirement, useTargetCardSettlementState, useTargetCardSettlementVisibleRead } from "../../presentation/lifecycle/use-target-card-settlement";
@@ -118,6 +119,27 @@ import { useResponseDraft } from "../../interaction/use-response-draft";
 import { routePublicHandRevealTransition, type PublicHandRevealTimelineEvent, type PublicHandRevealTransitionRoute } from "../../public-hand-reveal-transition";
 import { presentationEventBlocksActions, publicRetaliationSettlementOwnsEvent, uniquePublicH4Facts, type PublicPresentationRoute } from "../../public-presentation-routing";
 import { publicActionAnnouncementOverride, publicEffectFrameOwnsInteractionRoot, publicInteractionNarrationBelongsToAction, publicInteractionNarrationWithJudgement, publicJudgementH4OwnerInput, publicJudgementNarrationBelongsToAction, publicJudgementNarrationForPresentation, publicJudgementReplacementFrameOwnsCursor, selectJudgementAwarePublicCardAction } from "../../../game/public-judgement-presentation";
+
+// The protected countdown uses the same display cadence as Countdown, while
+// reading elapsed or server time without depending on the local wall clock.
+function ClockCountdown({ readNow, deadline, visibleAt = 0, label, responseTimer = false, compactEvent = false }: {
+  readNow: () => number | null; deadline: number; visibleAt?: number; label: string; responseTimer?: boolean; compactEvent?: boolean;
+}) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(() => tick((value) => value + 1), 250);
+    return () => window.clearInterval(timer);
+  }, []);
+  const now = readNow();
+  if (now === null || now < visibleAt) return null;
+  const seconds = Math.ceil(Math.max(0, deadline - now) / 1000);
+  const urgency = seconds <= 5 ? "critical" : seconds <= 10 ? "urgent" : "calm";
+  const countdownLabel = responseTimer ? "Response Time" : label;
+  return <div className={`visible-countdown ${responseTimer ? "visible-countdown-response" : ""} ${compactEvent ? "visible-countdown-event" : ""}`} role={responseTimer || compactEvent ? "timer" : undefined} aria-label={`${countdownLabel} ${seconds} seconds`} data-countdown-urgency={responseTimer || compactEvent ? urgency : undefined}>
+    {responseTimer ? <i className="countdown-hourglass" aria-hidden="true">⌛</i> : compactEvent ? null : <span>{countdownLabel}</span>}
+    <b>{seconds}s</b>
+  </div>;
+}
 
 type RetiredAttackDodgeComposition = {
   roomCode: string; instance?: string | null; sessionEpoch?: number; eventIds: Set<string>; cardIds: Set<string>;
@@ -419,6 +441,46 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
   const { clock: actionClock, generation: clockGeneration, sample: clockSample } = useRoomActionClock(roomSessionStore, {
     roomCode: room.code, viewerId: room.meId, epoch: sessionEpoch, instance: sessionInstance,
   }, onRefreshRoom);
+  const readPrivateProofClock = useMemo<PrivateProofClock | undefined>(() => actionClock ? () => {
+    const sample = actionClock.read();
+    return sample && "upper" in sample && typeof sample.upper === "number"
+      ? { lower: sample.lower, upper: sample.upper } : null;
+  } : undefined, [actionClock]);
+  const [, setPrivateProofTick] = useState(0);
+  useEffect(() => {
+    const proof = room.privateStealParticipantResult;
+    if (!readPrivateProofClock || !clockSample) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let active = true;
+    const check = () => {
+      if (!active) return;
+      const bounds = readPrivateProofClock();
+      if (!bounds) return;
+      // Match estimateRoomClock's freshness limit so a quiet screen also hides stale proof.
+      const sampleRemaining = clockSample.receivedMonotonicMs + 30_001 - performance.now();
+      const proofRemaining = !proof ? Infinity : bounds.lower < proof.committedAt
+        ? proof.committedAt - bounds.lower
+        : bounds.upper <= proof.eligibleUntil ? proof.eligibleUntil - bounds.upper + 1 : Infinity;
+      timer = setTimeout(() => {
+        setPrivateProofTick((value) => value + 1);
+        check();
+      }, Math.max(1, Math.ceil(Math.min(sampleRemaining, proofRemaining))));
+    };
+    const resume = () => {
+      if (timer) clearTimeout(timer);
+      setPrivateProofTick((value) => value + 1);
+      check();
+    };
+    check();
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", resume);
+    if (typeof window !== "undefined") window.addEventListener("focus", resume);
+    return () => {
+      active = false;
+      if (timer) clearTimeout(timer);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", resume);
+      if (typeof window !== "undefined") window.removeEventListener("focus", resume);
+    };
+  }, [clockSample, readPrivateProofClock, room.privateStealParticipantResult]);
   const readDeadlineTime = useCallback(() => actionClock?.read()?.lower ?? null, [actionClock]);
   const [expiredSharedWindowIdentity, setExpiredSharedWindowIdentity] = useState("");
   const publicSharedResponseWindow = room.presentationV2?.sharedResponseWindow ?? room.presentationSnapshot?.sharedResponseWindow;
@@ -675,6 +737,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
     hand: room.myHand,
     privateHandEvents,
     serverNow: room.serverNow,
+    readProofClock: readPrivateProofClock,
   });
   const {
     arrivals: privateHandArrivalReceipts,
@@ -688,6 +751,8 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
     hand: room.myHand,
     privateHandEvents,
     serverNow: room.serverNow,
+    readProofClock: readPrivateProofClock,
+    proofClockRevision: clockSample,
     holdMs: UI_TIMING.privateDraw,
   });
   const privateDrawArrivals = useMemo(() => privateHandArrivalReceipts.filter((receipt) =>
@@ -2387,8 +2452,12 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
     ...(activeJudgementZoneTransition?.destination === "JUDGEMENT" && !completedPriorJudgementPlayReveal
       ? [activeJudgementZoneTransition.physicalCardId] : []),
   ]);
+  const normalDrawProofCurrent = !readPrivateProofClock || Boolean(readPrivateProofClock()
+    && normalDrawPresentation && (normalDrawPresentation.visibleSinceMs !== null || privateTransferInClockWindow({
+      committedAt: normalDrawPresentation.proofCommittedAt, revealUntil: normalDrawPresentation.proofExpiresAtServerMs ?? 0,
+    }, readPrivateProofClock())));
   const normalDrawView = normalDrawPresentationView({
-    state: normalDrawPresentation,
+    state: normalDrawProofCurrent ? normalDrawPresentation : null,
     roomCode: room.code,
     viewerId: room.meId,
     activeEventId: activeEvent?.id,
@@ -2396,27 +2465,40 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
     fallbackCards: privateDrawCards,
     hasActiveEvent: Boolean(activeEvent),
     queuedEventCount: eventQueue.length,
-    now: Date.now(),
+    now: privatePresentationNow(readPrivateProofClock),
   });
   const normalDrawVisible = normalDrawView.visible;
   const visiblePrivateDrawCards = normalDrawView.cards;
   const privateDrawVisible = normalDrawView.stageVisible;
   const normalDrawStageEventIdValue = normalDrawStageEventId(normalDrawVisible, normalDrawPresentation);
-  const privateDrawDeadline = normalDrawVisible
+  const privateDrawLocalDeadline = normalDrawVisible
     ? normalDrawPresentation?.visibleSinceMs !== null && normalDrawPresentation?.visibleSinceMs !== undefined
       ? normalDrawPresentation.visibleSinceMs + UI_TIMING.privateDraw
-      : normalDrawPresentation?.expiresAtWallMs ?? Date.now()
-    : privateDrawArrivals.length ? Math.min(...privateDrawArrivals.map((receipt) => receipt.releaseAtWallMs)) : Date.now();
+      : normalDrawPresentation?.expiresAtWallMs ?? privatePresentationNow(readPrivateProofClock)
+    : privateDrawArrivals.length ? Math.min(...privateDrawArrivals.map((receipt) => receipt.releaseAtWallMs)) : privatePresentationNow(readPrivateProofClock);
   const publicResponseWindow = room.phase === "response" && responseDeadline > 0 && (room.currentAction?.kind === "response" || responseDecisionReady && Boolean(room.actionPlayerId));
   const seatCountdown = publicResponseWindow ? { kind: "response" as const, key: `response-${responseDeadline}`, durationMs: 0, deadline: responseDeadline, label: "Response Time" }
     : room.pendingHarvest?.countdownUntil ? { kind: "harvest" as const, playerId: room.pendingHarvest.actorId, key: `harvest-${room.pendingHarvest.actorId}-${room.pendingHarvest.countdownUntil}`, durationMs: 0, deadline: room.pendingHarvest.countdownUntil, label: room.pendingHarvest.complete ? "Closing" : "Choosing" }
     : rescueDecisionReady && room.pendingDying?.deadline ? { kind: "rescue" as const, playerId: room.actionPlayerId ?? room.meId, key: `rescue-${room.pendingDying.deadline}`, durationMs: 0, deadline: room.pendingDying.deadline, label: "Rescue" }
     : null;
+  const publicCountdownNow = actionClock?.read()?.lower ?? null;
+  const publicCountdownVisible = !actionClock || publicCountdownNow !== null;
+  const publicCountdownVisibleAt = room.phase === "response" && room.responseCountdownVisibleAt
+    ? room.responseCountdownVisibleAt : 0;
+  const renderPublicCountdown = (countdown: NonNullable<typeof seatCountdown>, responseTimer = false, compactEvent = false) => {
+    if (!publicCountdownVisible) return null;
+    return actionClock
+      ? <ClockCountdown key={countdown.key} readNow={readDeadlineTime} deadline={countdown.deadline} visibleAt={publicCountdownVisibleAt} label={countdown.label} responseTimer={responseTimer} compactEvent={compactEvent} />
+      : <Countdown key={countdown.key} durationMs={countdown.durationMs} deadline={countdown.deadline} visibleAt={publicCountdownVisibleAt} label={countdown.label} responseTimer={responseTimer} compactEvent={compactEvent} />;
+  };
   // Keep the private presentation clock mounted while a real response or
   // Harvest deadline owns the one visible countdown; never restart its clock.
-  const privateDrawTimer = <PrivateDrawCountdown cards={visiblePrivateDrawCards} visible={privateDrawVisible} deadline={privateDrawDeadline} seat={seatCountdown} durationMs={UI_TIMING.privateDraw} />;
-  const harvestEventTimer = seatCountdown?.kind === "harvest"
-    ? <Countdown key={seatCountdown.key} durationMs={seatCountdown.durationMs} deadline={seatCountdown.deadline} label={seatCountdown.label} compactEvent />
+  const privateDrawTimer = readPrivateProofClock
+    ? privateDrawVisible && seatCountdown?.kind !== "response" && seatCountdown?.kind !== "harvest"
+      ? <ClockCountdown key={visiblePrivateDrawCards.map((card) => card.id).join("-")} readNow={() => performance.now()} deadline={privateDrawLocalDeadline} label="Cards close in" compactEvent /> : null
+    : <PrivateDrawCountdown cards={visiblePrivateDrawCards} visible={privateDrawVisible} deadline={privateDrawLocalDeadline} seat={seatCountdown} durationMs={UI_TIMING.privateDraw} />;
+  const harvestEventTimer = publicCountdownVisible && seatCountdown?.kind === "harvest"
+    ? renderPublicCountdown(seatCountdown, false, true)
     : null;
   // Legacy seat positioning remains available through the "--countdown-x" and "--countdown-y" table tokens.
   useEffect(() => { onActionRef.current = onAction; }, [onAction]);
@@ -2433,14 +2515,15 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
       && (sessionInstance === null || knownHand.viewerId === room.meId)
       ? knownHand.baseline
       : baselineHand(room.meId, [], []);
-    const result = updatePrivateHand(previousHandBaseline, room.meId, room.myHand, privateHandEvents, {
-      now: room.serverNow ?? Date.now(),
+    const proofNow = privateTransferClockTime(readPrivateProofClock, room.serverNow ?? Date.now());
+    const result = updatePrivateHand(previousHandBaseline, room.meId, room.myHand, privateHandEventsAtClock(privateHandEvents, readPrivateProofClock), {
+      now: proofNow,
       seenTransferIds,
     });
     knownHandCards.current = { roomCode: room.code, viewerId: room.meId, instance: sessionInstance, baseline: result.baseline };
     if (result.switched) {
       rememberPrivateHandTransfers(room.code, room.meId, result.ignoredTransferIds, sessionInstance);
-      admitPrivateHandArrivalReceipts(result.presentedTransfers, result.drawn, room.serverNow ?? Date.now());
+      admitPrivateHandArrivalReceipts(result.presentedTransfers, result.drawn, proofNow);
       setPrivateDrawPresentation({ playerId: room.meId, normalDraw: null });
       cardInfoReturnFocusRef.current = null;
       setInfoCard(null); setInfoCardSourceIdentity(null); setTriggerSelectedKeys([]);
@@ -2464,7 +2547,8 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
       if (normalDrawPresentation && normalDrawPresentation.eventId !== normalDrawBatch.eventId) {
         rememberPrivateHandTransfers(normalDrawPresentation.roomCode, normalDrawPresentation.viewerId, normalDrawPresentation.transferIds, normalDrawPresentation.instance);
       }
-      const expiresAtWallMs = Date.now() + Math.max(0, normalDrawBatch.expiresAt - (room.serverNow ?? Date.now()));
+      const expiresAtWallMs = privatePresentationNow(readPrivateProofClock) + Math.max(0, normalDrawBatch.expiresAt - proofNow);
+      const normalTransfers = result.presentedTransfers.filter((transfer) => normalDrawBatch.transferIds.includes(transfer.transferId));
       setPrivateDrawPresentation((state) => withNormalDrawPresentation(state, (current) => current?.roomCode === room.code && current.viewerId === room.meId && current.instance === sessionInstance
         && current.eventId === normalDrawBatch.eventId
         && JSON.stringify(current.transferIds) === JSON.stringify(normalDrawBatch.transferIds)
@@ -2477,6 +2561,8 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
           cards: normalDrawBatch.cards,
           transferIds: normalDrawBatch.transferIds,
           expiresAtWallMs,
+          proofCommittedAt: Math.max(...normalTransfers.map((transfer) => transfer.committedAt)),
+          proofExpiresAtServerMs: normalDrawBatch.expiresAt,
           visibleSinceMs: null,
         }));
     }
@@ -2484,8 +2570,8 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
     const genericTransfers = result.presentedTransfers.filter((transfer) => !nonNormalTransferIds.has(transfer.transferId));
     const genericCardIds = new Set(genericTransfers.map((transfer) => transfer.cardId));
     const genericDrawn = result.drawn.filter((card) => genericCardIds.has(card.id));
-    if (genericDrawn.length) admitPrivateHandArrivalReceipts(genericTransfers, genericDrawn, room.serverNow ?? Date.now());
-  }, [room.code, room.meId, room.myHand, room.serverNow, room.timeline, room.presentationSnapshot?.publicEventFacts, room.presentationSnapshot?.retainedPublicEventFacts, privateHandEvents, normalDrawPresentation, privateDrawPresentation.normalDraw, sessionInstance, admitPrivateHandArrivalReceipts, retirePrivateHandArrivalTransfers]);
+    if (genericDrawn.length) admitPrivateHandArrivalReceipts(genericTransfers, genericDrawn, proofNow);
+  }, [room.code, room.meId, room.myHand, room.serverNow, room.timeline, room.presentationSnapshot?.publicEventFacts, room.presentationSnapshot?.retainedPublicEventFacts, privateHandEvents, normalDrawPresentation, privateDrawPresentation.normalDraw, sessionInstance, readPrivateProofClock, admitPrivateHandArrivalReceipts, retirePrivateHandArrivalTransfers]);
   useEffect(() => {
     if (queuedPublicH4RoomCode.current !== room.code) {
       queuedPublicH4RoomCode.current = room.code;
@@ -2894,12 +2980,16 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
       ? normalDrawPresentation.visibleSinceMs + UI_TIMING.privateDraw
       : normalDrawPresentation.expiresAtWallMs;
     reconcileNormalDrawExpiry = () => {
-      if (Date.now() >= deadline) retire();
+      const bounds = readPrivateProofClock?.();
+      if (privatePresentationNow(readPrivateProofClock) >= deadline
+        || readPrivateProofClock && (!bounds || normalDrawPresentation.visibleSinceMs === null && !privateTransferInClockWindow({
+          committedAt: normalDrawPresentation.proofCommittedAt, revealUntil: normalDrawPresentation.proofExpiresAtServerMs ?? 0,
+        }, bounds))) retire();
     };
     if (typeof document !== "undefined") document.addEventListener("visibilitychange", reconcileNormalDrawExpiry);
     if (typeof window !== "undefined") window.addEventListener("focus", reconcileNormalDrawExpiry);
     if (normalDrawPresentation.visibleSinceMs !== null) {
-      const remaining = UI_TIMING.privateDraw - (Date.now() - normalDrawPresentation.visibleSinceMs);
+      const remaining = UI_TIMING.privateDraw - (privatePresentationNow(readPrivateProofClock) - normalDrawPresentation.visibleSinceMs);
       if (remaining <= 0) {
         retire();
         return cleanup;
@@ -2907,7 +2997,23 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
       normalDrawTimer = setTimeout(retire, remaining);
       return cleanup;
     }
-    const remainingUntilProofExpiry = normalDrawPresentation.expiresAtWallMs - Date.now();
+    const bounds = readPrivateProofClock?.();
+    if (readPrivateProofClock && (!bounds || !privateTransferInClockWindow({
+      committedAt: normalDrawPresentation.proofCommittedAt, revealUntil: normalDrawPresentation.proofExpiresAtServerMs ?? 0,
+    }, bounds))) {
+      retire();
+      return cleanup;
+    }
+    if (bounds && normalDrawPresentation.proofExpiresAtServerMs !== undefined) {
+      const safeExpiry = privatePresentationNow(readPrivateProofClock)
+        + Math.max(0, normalDrawPresentation.proofExpiresAtServerMs - bounds.upper);
+      if (safeExpiry < normalDrawPresentation.expiresAtWallMs - 1) {
+        setPrivateDrawPresentation((state) => withNormalDrawPresentation(state, (currentState) => currentState === normalDrawPresentation
+          ? { ...currentState, expiresAtWallMs: safeExpiry } : currentState));
+        return cleanup;
+      }
+    }
+    const remainingUntilProofExpiry = normalDrawPresentation.expiresAtWallMs - privatePresentationNow(readPrivateProofClock);
     if (remainingUntilProofExpiry <= 0) {
       retire();
       return cleanup;
@@ -2932,7 +3038,9 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
         && stageStyle?.display !== "none" && stageStyle?.visibility !== "hidden" && allFacesVisible) {
         setPrivateDrawPresentation((state) => withNormalDrawPresentation(state, (currentState) => currentState === normalDrawPresentation
           && currentState.visibleSinceMs === null
-          ? { ...currentState, visibleSinceMs: Date.now() }
+          && (!readPrivateProofClock || privateTransferInClockWindow({ committedAt: currentState.proofCommittedAt,
+            revealUntil: currentState.proofExpiresAtServerMs ?? 0 }, readPrivateProofClock()))
+          ? { ...currentState, visibleSinceMs: privatePresentationNow(readPrivateProofClock) }
           : currentState));
         return;
       }
@@ -2940,7 +3048,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
     };
     frame = window.requestAnimationFrame(observeVisibleCardFace);
     return cleanup;
-  }, [activeEvent, eventQueue.length, normalDrawPresentation, normalDrawVisible]);
+  }, [activeEvent, clockSample, eventQueue.length, normalDrawPresentation, normalDrawVisible, readPrivateProofClock]);
   useEffect(() => {
     if (!normalDrawVisible || !normalDrawPresentation?.transferIds.length) return;
     rememberPrivateHandTransfers(normalDrawPresentation.roomCode, normalDrawPresentation.viewerId, normalDrawPresentation.transferIds, normalDrawPresentation.instance);
@@ -3591,18 +3699,23 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
   });
   const privateStealSettlementParticipant = currentPrivateAcquisitionParticipantResult(
     privateAcquisitionPreExpiry,
-    privateAcquisitionPreExpiry ? room.serverNow ?? Date.now() : null,
+    privateAcquisitionPreExpiry ? readPrivateProofClock
+      ? privateProofWindowContains(readPrivateProofClock(), privateAcquisitionPreExpiry.result.committedAt,
+        privateAcquisitionPreExpiry.result.eligibleUntil, 15_000) ? readPrivateProofClock()?.lower ?? null : null
+      : room.serverNow ?? Date.now() : null,
   );
   const currentPrivateStealSettlementScope = privateStealSettlementParticipant
     ? privateStealParticipantScope(privateStealSettlementParticipant)
     : null;
   usePrivateStealSettlementReactivation({
-    activePrivateStealParticipantResult,
+    activePrivateStealParticipantResult: !readPrivateProofClock || activePrivateStealParticipantResult
+      && privateProofWindowContains(readPrivateProofClock(), activePrivateStealParticipantResult.committedAt,
+        activePrivateStealParticipantResult.eligibleUntil, 15_000) ? activePrivateStealParticipantResult : null,
     privateStealViewerSwitchPending,
     roomCode: room.code,
     viewerId: room.meId,
     actionRevision: room.actionRevision,
-    serverNow: room.serverNow,
+    serverNow: readPrivateProofClock ? readPrivateProofClock()?.lower : room.serverNow,
     cardAcquisitionSettlements: room.presentationV2?.cardAcquisitionSettlements,
     timeline: room.timeline,
     stealSettlementCandidate,
@@ -5107,7 +5220,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
     }
   } else if (normalDrawView.stageVisible) {
     for (const receipt of privateDrawArrivals) {
-      if (receipt.releaseAtWallMs > Date.now()) {
+      if (receipt.releaseAtWallMs > privatePresentationNow(readPrivateProofClock)) {
         addNextOperationHold("private-draw-arrival", receipt.transferId, receipt.transferId, `private-arrival:${receipt.transferId}`);
       }
     }
@@ -5191,8 +5304,8 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
       judgementTransitionEventIds: new Set(unrenderedEvents.filter(isM3JudgementTransitionEvent).map((event) => event.id)),
       presentedEventIds: runtime.presentedEventIds,
     });
-    const latestServerNow = latestRoom.serverNow ?? Date.now();
-    const latestPrivateHandEvents = privateHandTimelineEvents(latestRoom.timeline);
+    const latestServerNow = privateTransferClockTime(readPrivateProofClock, latestRoom.serverNow ?? Date.now());
+    const latestPrivateHandEvents = privateHandEventsAtClock(privateHandTimelineEvents(latestRoom.timeline), readPrivateProofClock);
     const latestPendingPrivateCardIds = pendingPrivateHandCardIds(latestRoom.meId, latestRoom.myHand, latestPrivateHandEvents, {
       now: latestServerNow,
       seenTransferIds: readSeenPrivateHandTransfers(latestRoom.code, latestRoom.meId, sessionInstance),
@@ -6411,9 +6524,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
     >
       <div className="interaction-safe-zone"><InteractionStage view={clientPresentation} transitionKind={presentationTransition.kind} resolvePlayerName={(playerId) => room.players.find((player) => player.id === playerId)?.name ?? null} inspectPlayer={opponentInspectionPresentation} deferCentralInspector={publicForegroundArbitration.deferCentralInspector} inspectPlayerCount={room.players.length} judgementInFlight={judgementInFlight} equipmentArrivalPendingIds={pendingEquipmentArrivalCardIds} nestedCardDetailDismissRef={nestedInspectorCardDetailDismissRef} /><StageSystemCluster
         publicResponseTimerPending={seatCountdown?.kind === "response"}
-        responseTimer={seatCountdown?.kind === "response"
-          ? <Countdown key={seatCountdown.key} visibleAt={room.phase === "response" ? room.responseCountdownVisibleAt : 0} durationMs={seatCountdown.durationMs} deadline={seatCountdown.deadline} label={seatCountdown.label} responseTimer />
-          : null}
+        responseTimer={seatCountdown?.kind === "response" ? renderPublicCountdown(seatCountdown, true) : null}
         eventTimer={<>{privateDrawTimer}{harvestEventTimer}</>}
       />
       {effectNotice && effectNotice.roomCode === room.code && effectNotice.viewerId === room.meId
@@ -6656,7 +6767,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
           };
         })}
       />
-      {seatCountdown?.kind === "rescue" && <Countdown key={seatCountdown.key} visibleAt={room.phase === "response" ? room.responseCountdownVisibleAt : 0} durationMs={seatCountdown.durationMs} deadline={seatCountdown.deadline} label={seatCountdown.label} />}
+      {seatCountdown?.kind === "rescue" && renderPublicCountdown(seatCountdown)}
       <PublicStageLayoutProvider roomId={room.code} scopeId={publicCardDisplayAction?.rootEventId ?? null} viewerId={room.meId} interactionId={publicCardDisplayAction?.interactionId ?? null}>
       <PublicStageView
         cardDisplay={{
@@ -6904,8 +7015,8 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
                 onDetails: (trigger) => { if (detailsCard) openCardDetails(detailsCard, "private-hand", trigger); },
               };
             };
-            const pendingPrivateCards = pendingPrivateHandCardIds(room.meId, room.myHand, privateHandEvents, {
-              now: room.serverNow ?? Date.now(),
+            const pendingPrivateCards = pendingPrivateHandCardIds(room.meId, room.myHand, privateHandEventsAtClock(privateHandEvents, readPrivateProofClock), {
+              now: privateTransferClockTime(readPrivateProofClock, room.serverNow ?? Date.now()),
               seenTransferIds: readSeenPrivateHandTransfers(room.code, room.meId, sessionInstance),
               initialDealOnly: knownHandCards.current?.baseline.playerId !== room.meId,
             });
@@ -6913,7 +7024,8 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
               hand: room.myHand,
               pendingCardIds: pendingPrivateCards,
               genericReceipts: privateDrawArrivals,
-              normalDrawCardIds: normalDrawPrivateCardIds(normalDrawPresentation, room.code, room.meId, Date.now(), UI_TIMING.privateDraw),
+              normalDrawCardIds: normalDrawPrivateCardIds(normalDrawProofCurrent ? normalDrawPresentation : null, room.code, room.meId,
+                privatePresentationNow(readPrivateProofClock), UI_TIMING.privateDraw),
             });
             return <LocalHandView
               viewerId={room.meId}

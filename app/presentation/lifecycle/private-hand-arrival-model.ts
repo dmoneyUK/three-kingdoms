@@ -1,8 +1,30 @@
 import type { Card } from "../../../game/model";
+import { privateProofWindowContains } from "../../../game/room-safety.js";
+import { PRIVATE_HAND_REVEAL_DURATION_MS } from "../../../game/private-hand.js";
+
+export type PrivateProofClock = () => Readonly<{ lower: number; upper: number }> | null;
+
+// Local receipt holds use elapsed time. Server proof bounds use the room clock.
+export function privatePresentationNow(clock?: PrivateProofClock) {
+  return clock ? performance.now() : Date.now();
+}
+
+export function privateTransferClockTime(clock: PrivateProofClock | undefined, legacyNow: number) {
+  return clock ? clock()?.upper ?? Number.POSITIVE_INFINITY : legacyNow;
+}
+
+export function privateTransferInClockWindow(
+  transfer: { committedAt?: number; revealUntil: number },
+  bounds: ReturnType<PrivateProofClock>,
+) {
+  return privateProofWindowContains(bounds, transfer.committedAt, transfer.revealUntil, PRIVATE_HAND_REVEAL_DURATION_MS)
+    && Boolean(bounds && bounds.upper < transfer.revealUntil);
+}
 
 export type PrivateHandArrivalTransfer = {
   transferId: string;
   cardId: string;
+  committedAt?: number;
   revealUntil: number;
 };
 
@@ -13,6 +35,8 @@ export type PrivateHandArrivalReceipt = {
   proofExpiresAtWallMs: number;
   visibleSinceWallMs: number | null;
   releaseAtWallMs: number;
+  committedAt?: number;
+  revealUntil?: number;
 };
 
 export type PrivateHandArrivalState = {
@@ -35,12 +59,14 @@ export function admitPrivateHandArrivals(state: PrivateHandArrivalState, {
   cards,
   serverNow,
   wallNow,
+  clockBounds,
 }: {
   scopeKey: string;
   transfers: readonly PrivateHandArrivalTransfer[];
   cards: readonly Card[];
   serverNow: number;
   wallNow: number;
+  clockBounds?: ReturnType<PrivateProofClock>;
 }): PrivateHandArrivalState {
   if (!Number.isFinite(serverNow) || !Number.isFinite(wallNow)) return state;
   const scoped = state.scopeKey === scopeKey ? state : emptyPrivateHandArrivalState(scopeKey);
@@ -53,6 +79,7 @@ export function admitPrivateHandArrivals(state: PrivateHandArrivalState, {
   for (const transfer of transfers) {
     const card = cardById.get(transfer.cardId);
     if (!transfer.transferId || !transfer.cardId || !card || retired.has(transfer.transferId)
+      || clockBounds !== undefined && !privateTransferInClockWindow(transfer, clockBounds)
       || !Number.isFinite(transfer.revealUntil)) continue;
     const existing = receipts.find((receipt) => receipt.transferId === transfer.transferId);
     if (existing) continue;
@@ -75,6 +102,7 @@ export function admitPrivateHandArrivals(state: PrivateHandArrivalState, {
       proofExpiresAtWallMs,
       visibleSinceWallMs: null,
       releaseAtWallMs: proofExpiresAtWallMs,
+      ...(clockBounds !== undefined ? { committedAt: transfer.committedAt, revealUntil: transfer.revealUntil } : {}),
     });
     changed = true;
   }

@@ -1,6 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { normalizeRoomData, normalizeTimeline } from "../game/room-safety.js";
+import { normalizeRoomData, normalizeTimeline, privateProofWindowContains } from "../game/room-safety.js";
+
+test("private participant proof requires a bounded inclusive server window", () => {
+  assert.equal(privateProofWindowContains({ lower: 1000, upper: 2000 }, 1000, 2000, 15_000), true);
+  assert.equal(privateProofWindowContains({ lower: 999, upper: 1000 }, 1000, 2000, 15_000), false);
+  assert.equal(privateProofWindowContains({ lower: 1999, upper: 2001 }, 1000, 2000, 15_000), false);
+  assert.equal(privateProofWindowContains({ lower: 1000, upper: 1000 }, 1000, 16001, 15_000), false);
+  assert.equal(privateProofWindowContains(null, 1000, 2000, 15_000), false);
+});
 
 test("negotiated 200 normalization supplies wire time before checking a private result", () => {
   const card = { id: "own-card", kind: "Peach", suit: "♥", rank: "3" };

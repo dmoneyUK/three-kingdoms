@@ -5,7 +5,7 @@ import type { Card } from "../../../game/model";
 import { baselineHand } from "../../../game/private-hand.js";
 import type { GameEvent } from "../../room-session/room-contracts";
 import { usePrivateHandArrivals } from "./use-private-hand-arrivals";
-import { privateHandArrivalScopeKey } from "./private-hand-arrival-model";
+import { privateHandArrivalScopeKey, privateTransferClockTime, privateTransferInClockWindow, type PrivateProofClock } from "./private-hand-arrival-model";
 
 export type NormalDrawPresentationState = {
   roomCode: string;
@@ -15,6 +15,8 @@ export type NormalDrawPresentationState = {
   cards: Card[];
   transferIds: string[];
   expiresAtWallMs: number;
+  proofCommittedAt?: number;
+  proofExpiresAtServerMs?: number;
   visibleSinceMs: number | null;
 };
 
@@ -60,6 +62,13 @@ export function privateHandTimelineEvents(timeline: readonly GameEvent[]) {
   return timeline.flatMap((event) => event.type === "card" ? [event] : []);
 }
 
+export function privateHandEventsAtClock(events: readonly GameEvent[], readProofClock?: PrivateProofClock) {
+  if (!readProofClock) return events;
+  const bounds = readProofClock();
+  return events.filter((event) => event.type === "card" && event.privateHandTransfer
+    && privateTransferInClockWindow(event.privateHandTransfer, bounds));
+}
+
 type KnownPrivateHandCards = {
   roomCode: string;
   viewerId: string;
@@ -81,6 +90,7 @@ export function useKnownPrivateHandCards({
   hand,
   privateHandEvents,
   serverNow,
+  readProofClock,
 }: {
   roomCode: string;
   viewerId: string;
@@ -88,13 +98,14 @@ export function useKnownPrivateHandCards({
   hand: readonly Card[];
   privateHandEvents: readonly GameEvent[];
   serverNow: number | undefined;
+  readProofClock?: PrivateProofClock;
 }) {
   const knownHandCards = useRef<KnownPrivateHandCards | null>(null);
   const current = knownHandCards.current;
   if (!current || current.roomCode !== roomCode || current.instance !== instance
     || (instance !== null && current.viewerId !== viewerId)) {
-    knownHandCards.current = { roomCode, viewerId, instance, baseline: baselineHand(viewerId, hand, privateHandEvents, {
-      now: serverNow ?? Date.now(),
+    knownHandCards.current = { roomCode, viewerId, instance, baseline: baselineHand(viewerId, hand, privateHandEventsAtClock(privateHandEvents, readProofClock), {
+      now: privateTransferClockTime(readProofClock, serverNow ?? Date.now()),
       seenTransferIds: readSeenPrivateHandTransfers(roomCode, viewerId, instance),
     }) };
   }
@@ -110,6 +121,8 @@ export function usePrivateHandArrivalAdapter({
   privateHandEvents,
   serverNow,
   holdMs,
+  readProofClock,
+  proofClockRevision,
 }: {
   roomCode: string;
   viewerId: string;
@@ -118,6 +131,8 @@ export function usePrivateHandArrivalAdapter({
   privateHandEvents: readonly GameEvent[];
   serverNow: number | undefined;
   holdMs: number;
+  readProofClock?: PrivateProofClock;
+  proofClockRevision?: unknown;
 }) {
   // Keep the adapter input bounded and explicit even though the canonical arrival hook only needs its original four values.
   void privateHandEvents;
@@ -128,6 +143,8 @@ export function usePrivateHandArrivalAdapter({
     instance,
     hand,
     holdMs,
+    readProofClock,
+    proofClockRevision,
     onRetire: rememberPrivateHandTransfers,
   });
 }
