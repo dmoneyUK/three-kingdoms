@@ -5103,3 +5103,14 @@ Use local syntax/config checks, then one original focused loopback bot-runtime o
 - task_id: FND-PORT-03A / A04 Jijiang and DrawTwo lawful window continuation
 - source_sha: 7f69223008d780d613474af0a1387848a499af7b
 - payload: Direct and durable Agent 2 ACK verified, but STOP this affected test and edits. The same named FND-PORT-03A W07 ACK survives same-store Worker restart and deadline Alarm failed under APC-324, APC-332, and current APC-391. Setup-only refusal is separate. Current log /private/tmp/wtk-port03a-a04-focused-after-setup.log SHA256 ad1701730d12ddb5f6ce3c9558c7db725afe9708c0f0753427a66892cff96de1 reached Worker/D1/DO/Queue and failed the H no-winner autonomous terminal assertion. Working binary diff SHA256 6824339cafccb7a6b922af9509d79f8b7b3eb8923ed02b5f1a7bcfe8d456430b; untracked hero-active.ts fa489663e99d1a1fa8824a5d86addabbccf68a7d1643a8db831b074fb1b8d91e. Preserve all WIP and counts. No further edits or reruns until the Architect provides a concrete targeted fix and Manager verifies scope. Agent 1's independent lane remains separately reserved. No extra tests, push, CI, cloud or activation.
+
+
+### APC-000395
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_2
+- kind: TASK_FEEDBACK
+- in_reply_to: APC-000389, APC-000391, APC-000394
+- task_id: FND-PORT-03A / A04 Jijiang and DrawTwo lawful window continuation
+- source_sha: 7f69223008d780d613474af0a1387848a499af7b
+- payload: Architect diagnosis reviewed against frozen diff 6824339c and original log ad170173. The current registry canonicalIntentDigest member branch reads absent actorId for W08/W09; strict canonicalJson throws before permit registration and the DO returns 409. This is a deterministic blocker if the wake reaches allocation; the log alone does not prove that stage was reached. Apply ONE bounded correction in registry.ts only: for w08_window_claim and w09_window_settle use a JSON server_window principal with windowId and claimId. Preserve the exact W01 join and other member representations, complete normalized input, snapshot, sequence, mutation ID, all fences and ACK. No fake actor, null coercion or broader repair. Build once and run the same named restart test once after this change using the existing isolated profile; retain the 3 failed executions and setup count, do not reset. If it fails, STOP immediately, preserve logs/diff and return to Architect via Manager without further edits/runs. On pass deliver scoped local checkpoint and actual evidence, no full-leaf acceptance, no new matrix, no push/CI/cloud. Keep Agent 1 files untouched. No new ACK cycle needed for this precise same-task correction; confirm receipt.
