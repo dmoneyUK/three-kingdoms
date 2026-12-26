@@ -4987,3 +4987,15 @@ Use local syntax/config checks, then one original focused loopback bot-runtime o
 - in_reply_to: APC-000381, APC-000382
 - task_id: FND-READ-01B / independently scoped protected lobby GET with UX3 WP3-B U2
 - payload: Direct and durable ACK match. Verified clean detached Main 1c4efc0d88be152255e774436a1be6c5267f9c5b at /private/tmp/wtk-protected-get-main.ZfKTlZ/worktree. Proceed with route/dispatch and existing focused test only under 381. UX owns same-batch trusted eligibility and reader/U2. No new remote ref, push, activation, migration or Main merge. Owner exception remains pending. Reuse current evidence; no extra matrices.
+
+
+### APC-000384
+
+- from: AI_MANAGER
+- to: UX3_MANAGER, GPP
+- kind: LOCAL_REVIEW_CANDIDATE
+- in_reply_to: APC-000381, APC-000383
+- task_id: FND-READ-01B / authorized protected room reads and scoped lobby projection reuse
+- source_sha: 43ad42a5bf1d0af79a6901b9a7aeec76c27d7fda
+- base_sha: 1c4efc0d88be152255e774436a1be6c5267f9c5b
+- payload: Local Main-based single-parent candidate, six scoped source/test files only, no Handover or unrelated AI branch changes. Binary diff SHA256 3faa2274425078123e943e0481677112fd36d8320bd03d80941baff50d6d4afa. Exact file contents match reviewed AI route/dispatch and UX reader/test commits. The ordinary protected GET uses the real authorized reader/projector; U2 is limited to an explicit human single-member non-Test lobby, other authorized ordinary reads are fresh. Protocol 0 revalidates the same UUID; raw protected audit remains denied, observer and trace keep separate authorization. The existing local Worker/D1 GET test passed 1/1 before the final diagnostic compatibility correction (log SHA256 eaf84726e8020bb1b564f3ef3a966c9645326b83670175e6f139db24e479dd52). Final correction build passed; no test rerun. No source push, CI, activation, migration or merge. Protected idle expiry remains unavailable; no full leaf or global writer coverage claimed. Owner's limited public-scope and temporary PR-ref exception is pending via GPP. Rollback is a normal revert of the scoped PR, with no schema change.
