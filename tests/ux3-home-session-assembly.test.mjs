@@ -156,7 +156,7 @@ test("G2 Home composes one session owner and preserves the existing route bounda
   assert.match(home, /onRefreshRoom=\{\(\) => fetchRoom\(\{/);
   assert.match(gameRoomSource, /AutomaticNormalDrawController/);
   assert.doesNotMatch(hookSource, /AutomaticNormalDrawController/);
-  assert.equal((hookSource.match(/new RoomCommandGateway<Room>\(\)/g) ?? []).length, 1);
+  assert.equal((hookSource.match(/new RoomCommandGateway<Room>\(/g) ?? []).length, 1);
   assert.equal((hookSource.match(/new RoomSessionStore<Room>\(reducePublicGameHistory\)/g) ?? []).length, 1);
   assert.match(hookSource, /onClock: roomSessionStore\.setClock/);
   assert.match(hookSource, /gateway\.setReadVisibility\(visible\)/);

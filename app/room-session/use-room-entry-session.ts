@@ -58,6 +58,11 @@ function checkRoomDeadline(
   return true;
 }
 
+function localLobbyReadCapability(room: Room | null): "v1" | undefined {
+  if (typeof document === "undefined" || document.body?.dataset.wtkLocalRoomRead !== "v1") return undefined;
+  return room?.status === "lobby" && !room.isTestRoom && !room.isTestController ? "v1" : undefined;
+}
+
 export function useRoomEntrySession(): RoomEntrySession {
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
@@ -95,7 +100,11 @@ export function useRoomEntrySession(): RoomEntrySession {
     return true;
   }, []);
 
-  const [gateway] = useState(() => new RoomCommandGateway<Room>());
+  const [gateway] = useState(() => {
+    return new RoomCommandGateway<Room>({
+      readCapability: (candidate) => localLobbyReadCapability(candidate ?? roomSessionStore.getSnapshot()),
+    });
+  });
   useLayoutEffect(() => {
     gateway.setCallbacks({
       onSessionChange: (view, previous) => {
@@ -135,6 +144,8 @@ export function useRoomEntrySession(): RoomEntrySession {
       onSavedName: (savedName) => { if (savedName) setName(savedName); },
       trace: (event, data) => recordAttackDodgeUxTrace(event, data),
       traceId: () => getAttackDodgeUxTraceId(),
+      readTraceId: () => localLobbyReadCapability(roomSessionStore.getSnapshot()) === "v1"
+        ? null : getAttackDodgeUxTraceId(),
       onServerDiagnostic: (diagnostic, diagnosticRoom, sessionToken, source) => {
         if (!diagnosticRoom) return;
         const traceEvent = source === "poll"

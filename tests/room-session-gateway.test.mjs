@@ -1039,7 +1039,7 @@ test("synthetic 200 yields candidate data only after current-scope body validati
   assert.deepEqual(legacy.body, body);
 });
 
-test("Gateway reuses U1 and Home supplies no read capability", () => {
+test("Gateway reuses U1 and Home only enables the local lobby capability", () => {
   const gateway = readFileSync(new URL("../app/room-session/room-command-gateway.ts", import.meta.url), "utf8");
   const responseHelper = readFileSync(new URL("../app/room-session/room-read-response.ts", import.meta.url), "utf8");
   const homeSession = readFileSync(new URL("../app/room-session/use-room-entry-session.ts", import.meta.url), "utf8");
@@ -1050,8 +1050,10 @@ test("Gateway reuses U1 and Home supplies no read capability", () => {
   assert.equal((gateway.match(/interpretRoomReadResponse\(/g) ?? []).length, 1);
   assert.match(performRead, /interpretRoomReadResponse\(response, context\)/);
   assert.doesNotMatch(performRead, /response\.headers|response\.json|parseNegotiatedReadHeaders|parseIfNoneMatch/);
-  assert.match(homeSession, /new RoomCommandGateway<Room>\(\)/);
-  assert.doesNotMatch(homeSession, /readCapability|If-None-Match|X-WTK-Read-Mode/);
+  assert.match(homeSession, /new RoomCommandGateway<Room>\(/);
+  assert.match(homeSession, /wtkLocalRoomRead !== "v1"/);
+  assert.match(homeSession, /room\?\.status === "lobby" && !room\.isTestRoom && !room\.isTestController/);
+  assert.doesNotMatch(homeSession, /If-None-Match|X-WTK-Read-Mode/);
   assert.doesNotMatch(responseHelper, /roomSessionStore|room-session-store|Date\.now|performance\.now|setTimeout|localStorage/);
 });
 
@@ -1071,7 +1073,7 @@ function v1Response({ status = 200, value = room(), headers = {}, onJson } = {})
   return response;
 }
 
-function v1Harness({ onSessionChange } = {}) {
+function v1Harness({ onSessionChange, readCapability = "v1" } = {}) {
   const steps = [];
   const requests = [];
   const roomCalls = [];
@@ -1088,7 +1090,7 @@ function v1Harness({ onSessionChange } = {}) {
   let acceptRoom = true;
   let traceId = null;
   const gateway = new RoomCommandGateway({
-    readCapability: "v1",
+    readCapability,
     storage: () => storage,
     now: () => wall,
     monotonicNow: () => monotonic,
@@ -1153,6 +1155,27 @@ async function establishV1(h) {
   assert.equal(h.requests[1].cache, "no-store");
   return accepted;
 }
+
+test("local lobby capability retires its instance before publishing a non-lobby read", async () => {
+  const h = v1Harness({
+    readCapability: (candidate) => (candidate ?? h.store.getSnapshot())?.status === "lobby" ? "v1" : undefined,
+  });
+  const lobby = room("ABCDE", "player-1", { status: "lobby" });
+  const heroes = room("ABCDE", "player-1", { status: "heroes" });
+  h.queue(json(lobby));
+  await h.gateway.restoreSavedSession();
+  h.queue(v1Response({ value: lobby }));
+  await h.gateway.refresh();
+  const previous = h.gateway.view;
+  h.queue(json(heroes), json(heroes));
+  const result = await h.gateway.refresh();
+  assert.equal(result.status, "heroes");
+  assert.equal(h.gateway.view.instance, null);
+  assert.ok(h.gateway.view.epoch > previous.epoch);
+  assert.equal(h.store.getClockSnapshot(), null);
+  assert.deepEqual(h.requests.slice(-2).map(({ mode, tag }) => [mode, tag]), [["v1", wireTag], [null, null]]);
+  assert.equal(h.roomCalls.filter(({ value }) => value.status === "heroes").length, 1);
+});
 
 test("B01 accepted 200 and 304 share the Room reference while only the clock notifies", async () => {
   const h = v1Harness();

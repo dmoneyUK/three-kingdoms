@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { env } from "cloudflare:workers";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import "./sequence-overrides.css";
@@ -43,6 +44,7 @@ export default function RootLayout({
     <html lang="en">
       <body
         className={`${geistSans.variable} ${geistMono.variable} antialiased`}
+        data-wtk-local-room-read={(env as typeof env & { WTK_TEST_CAPABILITIES?: string }).WTK_TEST_CAPABILITIES === "1" ? "v1" : undefined}
       >
         {children}
       </body>
