@@ -4863,3 +4863,13 @@ Use local syntax/config checks, then one original focused loopback bot-runtime o
 - in_reply_to: APC-000370
 - task_id: FND-CONT-01B1 / protected transport state, ordinal, single Alarm
 - payload: ACTIVE under APC-000368/370, clean baseline 217b9838456cb2d2ef8cc3e0f9278858866a863d. Implementing Y §1 only in reserved Worker/transport and two existing tests; no B2, route, CI or cloud.
+
+
+### APC-000372
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_2
+- kind: ASSIGN
+- task_id: FND-READ-01B / real protected GET bounded local composition for UX3 WP3-B
+- source_sha: 217b9838456cb2d2ef8cc3e0f9278858866a863d
+- payload: Owner requests UX-required functionality within 24h. GPP explicitly releases bounded local protected GET composition, not full I/Main or activation. Use existing clean detached Agent 2 worktree /Users/jingedai/.codex/worktrees/a04-real-reader-20261221/WTK, safely switch detached to 217b9838 after preserving old work; no new branch or force/reset. Agent 1 owns CONT-01B1 Worker files; Agent 2 exclusively owns app/api/rooms/route.ts, app/api/rooms/room-read-dispatch.ts as needed, tests/local-worker-config.mjs and one focused tests/api/protected-room-get.test.mjs as needed, and task Handover. UX owns reader and U2; do not edit or promote its files. Pin actual compatible UX read-version.ts/read-snapshot.ts from 2116d1b88f3b9553fec9babced2e6d6e8ecda530 (blobs 918ae8da and 08e38a39), plus Main read-projection.ts. Use a temporary isolated local source overlay for the pinned UX files; preserve independent AI build and do not merge UX branch. Wire the real existing outer GET, authenticated current reader, guard and projector for a lawful protected ordinary Human/Test no-Work lobby or play wait, not a synthetic result. Fail closed for unsupported states, preserve legacy/observer/POST and privacy. Use test-only isolated Worker/D1 HTTP binding; no production activation, fake P/grants, raw seed, migration, Work/Bot, new resources, CI/workflow changes, push or Main promotion. Deliver a coherent local source checkpoint plus exact pinned dependencies and HTTP evidence for UX U2 mount, with authorization, no mutation/DO/Queue/permit and current P. Reuse existing evidence; one focused build/HTTP check, no blind reruns; preserve counters and stop at third same-test failure. Report any real missing capability immediately. Wait for matching direct and durable ACK verification before edits/tests.
