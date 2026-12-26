@@ -18,6 +18,45 @@ import "./ux3-public-game-history.test.mjs";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 
+test("WP4-A canonical visible representation and validator scope", async () => {
+  const { createRoomReadRepresentation } = await import("../app/api/rooms/read-representation.ts");
+  const metadata = {
+    fence: { roomUuid: "room-a", protocol: 1, projectionRevision: 2 },
+    currentGrant: { kind: "member", hostId: "host", controlledSeatIds: ["viewer"], viewerId: "viewer", visibilityClass: "seated_private" },
+    effectiveViewerId: "viewer", projectionSchemaVersion: "v1", projectionMode: "lobby", configVariant: "default",
+  };
+  const dto = { serverNow: 100, z: 1, a: { present: true, omitted: undefined }, list: [undefined, 2] };
+  const request = (tag = "") => new Request("http://localhost/api/rooms", {
+    headers: { "X-WTK-Read-Mode": "v1", "If-None-Match": tag },
+  });
+  const first = await createRoomReadRepresentation(request(), dto, metadata, false);
+  const tag = first.headers.get("ETag");
+  assert.match(tag, /^W\/"wtk1-[0-9a-f]{64}"$/);
+  assert.match(first.headers.get("X-WTK-Room-Instance"), /^[0-9a-f]{64}$/);
+  assert.equal(first.headers.get("X-WTK-Server-Now"), "100");
+  assert.equal(first.headers.get("Cache-Control"), "private, no-store");
+  assert.equal(first.headers.get("Vary"), "X-WTK-Read-Mode");
+  assert.equal(await first.text(), '{"a":{"present":true},"list":[null,2],"z":1}');
+  const reordered = { list: [null, 2], a: { present: true }, z: 1, serverNow: 200 };
+  const same = await createRoomReadRepresentation(request(tag), reordered, {
+    ...metadata, fence: { ...metadata.fence, projectionRevision: 3 },
+  }, false);
+  assert.equal(same.status, 304);
+  assert.equal(same.headers.get("X-WTK-Server-Now"), "200");
+  assert.equal(await same.text(), "");
+  for (const changed of [
+    { ...metadata, fence: { ...metadata.fence, roomUuid: "room-b" } },
+    { ...metadata, effectiveViewerId: "other" },
+    { ...metadata, configVariant: "other" },
+  ]) {
+    assert.equal((await createRoomReadRepresentation(request(tag), reordered, changed, false)).status, 200);
+  }
+  assert.equal((await createRoomReadRepresentation(request(tag), { ...reordered, z: 2 }, metadata, false)).status, 200);
+  assert.equal((await createRoomReadRepresentation(request("*"), reordered, metadata, false)).status, 200);
+  assert.equal((await createRoomReadRepresentation(request(tag), reordered, metadata, true)).status, 200);
+  await assert.rejects(createRoomReadRepresentation(request(tag), { ...dto, z: Infinity }, metadata, false));
+});
+
 test("WP3-A A01 rejects roster and overlay scope mismatches", async () => {
   const projection = await import("../app/api/rooms/read-projection.ts").catch((error) => {
     if (error?.code === "ERR_MODULE_NOT_FOUND") return null;
