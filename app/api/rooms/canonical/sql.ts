@@ -11,6 +11,7 @@ import type {
   CanonicalStatement,
 } from "./contracts";
 import { CANONICAL_MAX_COUNTER, CANONICAL_MAX_OUTSTANDING } from "./contracts";
+import { readPaidHandLossResume } from "./paid-checkpoint";
 import { MAX_AVAILABLE_CLASSIC_PLAYERS, MAX_BOT_DEMO_ACTIVE_ROOMS, MAX_BOT_SEATS_PER_ROOM, MAX_TEST_BOT_SEATS_PER_ROOM,
   MIN_CLASSIC_PLAYERS } from "../../../../game/room-availability";
 import { IMPLEMENTED_STANDARD_HEROES } from "../../../../game/heroes";
@@ -146,6 +147,23 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
       AND r.phase IS ?${oldPhase} AND r.pending_json IS ?${oldPending}
       AND EXISTS(SELECT 1 FROM players actor WHERE actor.room_id = r.id AND actor.id = ?${actorId}
         AND actor.token_hash = ?${tokenHash} AND actor.alive = 1 AND actor.seat >= 0 AND ${actorSeat} AND ${actorFence})`;
+  } else if (input.kind === "phase_resume") {
+    extra.push(input.actorId, input.expectedPendingJson, input.turnEpoch, input.turnSeat);
+    operation = `r.status = 'playing' AND r.write_protocol = 1 AND r.phase = 'resolving'
+      AND r.pending_json IS ?${next + 1} AND r.turn_epoch = ?${next + 2} AND r.turn_seat IS ?${next + 3}
+      AND EXISTS(SELECT 1 FROM players actor WHERE actor.room_id = r.id AND actor.id = ?${next}
+        AND actor.seat = r.turn_seat AND actor.alive = 1 AND actor.hero = 'lu-xun'
+        AND ((actor.controller_type = 'human' AND actor.is_test_player = 0)
+          OR (r.test_room = 1 AND actor.controller_type = 'test' AND actor.is_test_player = 1)))
+      AND NOT EXISTS(SELECT 1 FROM bot_work w WHERE w.room_id = r.id)
+      AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler l WHERE l.room_id = r.id)`;
+  } else if (input.kind === "w06_paid_hand_loss_restore") {
+    extra.push(input.actorId, input.tokenHash, input.expectedPendingJson);
+    operation = `r.status = 'playing' AND r.phase = 'response' AND r.pending_json IS ?${next + 2}
+      AND EXISTS(SELECT 1 FROM players actor WHERE actor.room_id = r.id AND actor.id = ?${next}
+        AND actor.token_hash = ?${next + 1} AND actor.alive = 1 AND actor.seat >= 0 AND actor.hero = 'lu-xun'
+        AND ((actor.controller_type = 'human' AND actor.is_test_player = 0)
+          OR (r.test_room = 1 AND actor.controller_type = 'test' AND actor.is_test_player = 1)))`;
   } else if (input.kind === "w05_play") {
     const actorId = next;
     const tokenHash = next + 1;
@@ -1073,6 +1091,46 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
     [snapshot.room.id, snapshot.room.code, input.turnSeat, input.phase, input.pendingJson,
       JSON.stringify(input.deck), JSON.stringify(input.discard), JSON.stringify(input.log), input.skillStateJson,
       snapshot.room.turn_epoch + input.turnEpochIncrement, input.turnStartPublicSequence, snapshot.players.length]));
+  } else if (input.kind === "phase_resume") {
+    const { room } = snapshot;
+    statements.push(spec(`UPDATE rooms SET phase = ?3, pending_json = NULL
+      WHERE id = ?1 AND phase = 'resolving' AND pending_json IS ?4 AND turn_epoch = ?5 AND turn_seat IS ?6
+        AND EXISTS(SELECT 1 FROM canonical_tx_step scope WHERE scope.room_uuid = ?1
+          AND scope.sequence = ?2 AND scope.step_id = 0 AND scope.value = 1 AND scope.ok = 1)`,
+    [room.id, permit.sequence, input.phase, input.expectedPendingJson, input.turnEpoch, input.turnSeat]));
+    statements.push(guardChanges(room.id, permit.sequence, 80, 1));
+    statements.push(guardStep(room.id, permit.sequence, 81,
+      `EXISTS(SELECT 1 FROM rooms r WHERE r.id = ?4 AND r.phase = ?5 AND r.pending_json IS NULL
+        AND r.turn_epoch = ?6 AND r.turn_seat IS ?7)`, [room.id, input.phase, input.turnEpoch, input.turnSeat]));
+  } else if (input.kind === "w06_paid_hand_loss_restore") {
+    const trigger = readPaidHandLossResume(snapshot.room);
+    const actor = snapshot.players.find((player) => player.id === input.actorId);
+    if (!trigger || !actor) throw new TypeError("The canonical hand-loss trigger is unavailable.");
+    const { room } = snapshot;
+    const pending = JSON.stringify(trigger.continuation.canonicalResume);
+    const roomScope = `EXISTS(SELECT 1 FROM canonical_tx_step scope WHERE scope.room_uuid = ?1
+      AND scope.sequence = ?2 AND scope.step_id = 0 AND scope.value = 1 AND scope.ok = 1)`;
+    if (input.handJson !== null) {
+      statements.push(spec(`UPDATE players SET hand_json = ?3
+        WHERE room_id = ?1 AND id = ?4 AND hand_json IS ?5 AND ${roomScope}`,
+      [room.id, permit.sequence, input.handJson, actor.id, actor.hand_json]));
+      statements.push(guardChanges(room.id, permit.sequence, 30, 1));
+    }
+    const updates = ["phase = 'resolving'", "pending_json = ?3", "log_json = ?4"];
+    const values: (string | number | null)[] = [room.id, permit.sequence, pending, input.logJson,
+      input.expectedPendingJson, room.turn_epoch, room.turn_seat];
+    if (input.deckJson !== room.deck_json) updates.push(`deck_json = ?${values.push(input.deckJson)}`);
+    if (input.discardJson !== room.discard_json) updates.push(`discard_json = ?${values.push(input.discardJson)}`);
+    statements.push(spec(`UPDATE rooms SET ${updates.join(", ")}
+      WHERE id = ?1 AND phase = 'response' AND pending_json IS ?5 AND turn_epoch = ?6 AND turn_seat IS ?7
+        AND ${roomScope}`, values));
+    statements.push(guardChanges(room.id, permit.sequence, 80, 1));
+    statements.push(guardStep(room.id, permit.sequence, 81,
+      `EXISTS(SELECT 1 FROM rooms r WHERE r.id = ?1 AND r.phase = 'resolving' AND r.pending_json IS ?4
+        AND r.turn_epoch = ?5 AND r.turn_seat IS ?6 AND r.deck_json IS ?7 AND r.discard_json IS ?8 AND r.log_json IS ?9)
+        AND EXISTS(SELECT 1 FROM players p WHERE p.room_id = ?1 AND p.id = ?10 AND p.hand_json IS ?11)`,
+    [pending, room.turn_epoch, room.turn_seat, input.deckJson, input.discardJson, input.logJson,
+      actor.id, input.handJson ?? actor.hand_json]));
   } else if (input.kind === "w05_play") {
     const actor = snapshot.players.find((player) => player.id === input.actorId);
     if (!actor) throw new TypeError("The canonical Play actor is unavailable.");

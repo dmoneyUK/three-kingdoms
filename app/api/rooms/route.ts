@@ -62,7 +62,9 @@ import { executeCanonicalHeroStart, executeCanonicalHeroChoice, executeCanonical
 import { executeCanonicalDrawTransition } from "./canonical/draw";
 import { executeCanonicalPlayTransition } from "./canonical/play";
 import { executeCanonicalStratagemContinueTransition, executeCanonicalStratagemRootTransition } from "./canonical/operations/play-root";
-import { canonicalCultivationHoldsRoot, canonicalCultivationResume } from "./canonical/registry";
+import { canonicalCultivationHoldsRoot, canonicalCultivationResume, bindPaidHandLossRestore } from "./canonical/registry";
+import { executeCanonicalPaidHandLossRestore } from "./canonical/writer";
+import { hasPaidHandLossResume, removePrivatePaidContinuations, suspendPaidCheckpoint, type PaidCheckpoint } from "./canonical/paid-checkpoint";
 import { executeCanonicalHeartbeat } from "./canonical/heartbeat";
 import { readCanonicalSnapshot } from "./canonical/room-snapshot";
 import type { CanonicalSnapshot, CanonicalW04TransitionInput, CanonicalW05PlayInput, CanonicalW05StratagemContinueInput, CanonicalW05StratagemRootInput } from "./canonical/contracts";
@@ -576,6 +578,7 @@ function parseDiscardTurnHandoff(value: string | null): DiscardTurnHandoffPendin
 }
 function parseTurnEndCheckpoint(value: string | null): TurnEndCheckpoint | null {
   const pending = parse<TurnEndCheckpoint | null>(value, null);
+  removePrivatePaidContinuations(pending);
   return pending?.kind === "turn_end_checkpoint" && pending.version === 1 && typeof pending.id === "string"
     && pending.continuation?.kind === "turn_end_event" && pending.continuation.stage === "activation"
     && typeof pending.continuation.endingPlayerId === "string" && Number.isSafeInteger(pending.continuation.endingSeat)
@@ -1076,8 +1079,10 @@ async function beginStandardHeroSelection(room: RoomRow, players: PlayerRow[], h
 }
 function parsePersistedPending(value: string | null): Pending | null {
   const pending = parse<Pending | TurnEndCheckpoint | BotActionCheckpoint | RecoveryCheckpoint | DefeatHandoffCheckpoint | JudgementEffectiveCheckpoint | null>(value, null);
+  // Presentation and trigger consumers never receive the private paid resume.
+  removePrivatePaidContinuations(pending);
   return pending?.kind === "turn_end_checkpoint" || pending?.kind === "bot_action_checkpoint" || pending?.kind === "recovery_checkpoint"
-    || pending?.kind === "defeat_handoff" || pending?.kind === "judgement_effective_checkpoint" ? null : pending;
+    || pending?.kind === "defeat_handoff" || pending?.kind === "judgement_effective_checkpoint" || (pending as { kind?: string } | null)?.kind === "canonical_paid_checkpoint" ? null : pending;
 }
 function actionPlayerIdForPending(room: RoomRow, pending: Pending | null, players: PlayerRow[]) {
   if (room.status !== "playing") return null;
@@ -1424,7 +1429,9 @@ async function actionRevisionFor(room: RoomRow, players: PlayerRow[], projectedA
   // timing/visual metadata, not the current decision; clients may already hold
   // a valid local card selection while those updates are in flight.
   const discardTurnHandoff = parseDiscardTurnHandoff(room.pending_json);
-  const persistedPending = discardTurnHandoff ? null : parsePersistedPending(room.pending_json);
+  const privateTrigger = parse<unknown>(room.pending_json, null);
+  const persistedPending = discardTurnHandoff ? null : hasPaidHandLossResume(privateTrigger)
+    ? privateTrigger as Pending : parsePersistedPending(room.pending_json);
   const pendingRevisionInput = persistedPending
     ? JSON.stringify(Object.fromEntries(Object.entries(persistedPending).filter(([key]) =>
       key !== "deadline" && !(persistedPending.kind === "harvest" && key === "previewCardId"))))
@@ -3306,6 +3313,27 @@ function drawCards(deck: Card[], discard: Card[], count: number, log: string[]) 
   }
   return { deck, discard, drawn, log };
 }
+function resolveSecondWindEffect(room: Pick<RoomRow, "deck_json" | "discard_json" | "log_json">,
+  actor: Pick<PlayerRow, "id" | "name" | "hand_json">,
+  effect: { amount: number; label: string; publicFact?: PublicPresentationEventFactDraft } | null) {
+  const deck = parse<Card[]>(room.deck_json, []);
+  const discard = parse<Card[]>(room.discard_json, []);
+  const log = parse<string[]>(room.log_json, []);
+  const hand = parse<Card[]>(actor.hand_json, []);
+  if (!effect) return { deck, discard, hand, log: addHistory(log, `${actor.name} declines Second Wind.`), drawn: [] as Card[] };
+  const draw = drawCards(deck, discard, effect.amount, log);
+  let nextLog = draw.log;
+  for (const card of draw.drawn) nextLog = addPrivateDrawEvent(nextLog, actor, card);
+  const count = draw.drawn.length;
+  const committedFact = withCommittedPublicTriggerOutcome(effect.publicFact, {
+    outcomeLabel: count > 0 ? `drew ${count} card${count === 1 ? "" : "s"}` : "used a draw effect; no cards were drawn",
+    changes: count > 0 ? [{ kind: "CARD_DRAWN", playerId: actor.id, amount: count, fromZone: "DECK", toZone: "HAND" }] : [],
+  });
+  nextLog = addTriggeredEffectNotice(nextLog, actor.name, effect.label, committedFact).log;
+  nextLog = addHistory(nextLog, `${actor.name} uses Second Wind and draws ${count} card${count === 1 ? "" : "s"}.`, actor.id);
+  return { deck: draw.deck, discard: draw.discard, hand: [...hand, ...draw.drawn], log: nextLog, drawn: draw.drawn };
+}
+
 function drawTopCards(deck: Card[], discard: Card[], count: number, log: string[]) {
   let nextDeck = [...deck];
   let nextDiscard = [...discard];
@@ -3403,6 +3431,7 @@ type W05CommitOptions = {
   players: PlayerRow[];
   phase: string;
   pending: Pending | null;
+  paidPendingJson?: string;
   discard: Card[];
   log: string[];
   skillStateJson?: string | null;
@@ -3425,7 +3454,7 @@ async function commitCanonicalW05(room: RoomRow, actor: PlayerRow, principal: Bo
     expectedPhase: room.phase ?? "", expectedPendingJson: null,
     cardId: options.cardId, targetId: options.targetId ?? null,
     attackProviderId: options.attackProviderId ?? null, observedAtMs: now,
-    phase: options.phase, pendingJson: options.pending ? serializePending(options.pending) : null,
+    phase: options.phase, pendingJson: options.paidPendingJson ?? (options.pending ? serializePending(options.pending) : null),
     discardJson: JSON.stringify(options.discard), logJson: JSON.stringify(options.log),
     skillStateJson: options.skillStateJson === undefined ? room.skill_state_json : options.skillStateJson,
     causalEnvelopeJson: options.causalEnvelopeJson === undefined ? room.causal_envelope_json : options.causalEnvelopeJson,
@@ -14484,6 +14513,42 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       action = triggerExecution ? "apply_trigger" : "decline_trigger_effect";
     }
   }
+  if (room.write_protocol === 1 && (action === "apply_trigger" || action === "decline_trigger_effect")
+    && hasPaidHandLossResume(parse<unknown>(room.pending_json, null))) {
+    if (!me || internalBot || typeof room.pending_json !== "string") return json({ error: "This hand-loss decision is unavailable." }, 409);
+    const read = await readCanonicalSnapshot(env.DB, room.id, room.code);
+    if (read.kind !== "snapshot" || read.snapshot.protocol.kind !== "protected") {
+      return json({ error: "The hand-loss continuation could not be safely read." }, 503);
+    }
+    const { snapshot } = read;
+    const actorId = me.id;
+    const authority = { actorId, tokenHash, expectedPendingJson: room.pending_json,
+      expectedSchedulingRevision: read.snapshot.protocol.control.scheduling_revision };
+    const actor = snapshot.players.find((player) => player.id === actorId);
+    const apply = action === "apply_trigger";
+    if (!actor || !bindPaidHandLossRestore(snapshot, authority) || apply && triggerExecution?.outcome.kind !== "draw_cards") {
+      return json({ error: "That hand-loss decision is no longer available.", stale: true }, 409);
+    }
+    const frozen = resolveSecondWindEffect(snapshot.room, actor,
+      apply && triggerExecution?.outcome.kind === "draw_cards" ? {
+        amount: triggerExecution.outcome.amount, label: triggerExecution.presentation?.label ?? "an optional effect",
+        publicFact: triggerPublicFact,
+      } : null);
+    const drew = frozen.drawn.length > 0;
+    const recycled = drew && parse<Card[]>(snapshot.room.deck_json, []).length === 0;
+    const actionRevision = await actionRevisionFor(room, allRoomPlayers, me.id);
+    const status = await executeCanonicalPaidHandLossRestore(env.DB,
+      (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO,
+      { roomId: room.id, roomCode: room.code }, {
+        kind: "w06_paid_hand_loss_restore", choice: apply ? "apply" : "decline", ...authority, actionRevision,
+        expectedLogJson: snapshot.room.log_json, handJson: drew ? JSON.stringify(frozen.hand) : null,
+        deckJson: drew ? JSON.stringify(frozen.deck) : snapshot.room.deck_json,
+        discardJson: recycled ? JSON.stringify(frozen.discard) : snapshot.room.discard_json,
+        logJson: JSON.stringify(frozen.log),
+      });
+    return status === 200 ? json({ room: await roomState(code, token) })
+      : json({ error: "The hand-loss continuation could not be safely confirmed." }, status);
+  }
   if (action !== "start") await recordAuditAction(room, me ?? null, name, action);
 
   // A provider may resolve an optional reaction without consuming the domain
@@ -16933,11 +16998,28 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
               { kind: "phase", phase: liveRoom.phase ?? "play", playerId: me.id }, log)
             : null;
           const handLoss = handLossTriggerTransition(projected, beforeHand, hand,
-            { phase: liveRoom.phase, turnSeat: liveRoom.turn_seat, pending: null, log });
-          if (equipmentLoss || handLoss) return json({ error: "This equipment-loss continuation is held until its optional trigger is supported." }, 503);
+            { phase: "resolving", turnSeat: liveRoom.turn_seat, pending: null, log });
+          if (equipmentLoss) return json({ error: "This equipment-loss continuation is not supported." }, 503);
+          let paidPendingJson: string | undefined;
+          if (handLoss) {
+            if (internalBot || me.hero !== "lu-xun" || beforeHand.length !== 1 || hand.length !== 0
+              || replacedEquipment || liveRoom.turn_seat === null
+              || !["play", "play-struck"].includes(liveRoom.phase ?? "")) {
+              return json({ error: "This hand-loss continuation is not supported." }, 503);
+            }
+            const checkpoint: PaidCheckpoint = { kind: "canonical_paid_checkpoint", version: 1,
+              id: crypto.randomUUID(), roomUuid: liveRoom.id, turnEpoch: liveRoom.turn_epoch,
+              turnSeat: liveRoom.turn_seat, rootEventId: equipEventId, paidEventId: equipEventId,
+              stage: "phase_resume", task: { phase: liveRoom.phase as "play" | "play-struck", playerId: me.id } };
+            const suspended = suspendPaidCheckpoint(handLoss.pending, { ...liveRoom, phase: "resolving",
+              pending_json: JSON.stringify(checkpoint) });
+            if (!suspended) return json({ error: "The hand-loss continuation could not be safely suspended." }, 503);
+            paidPendingJson = suspended;
+            log = handLoss.log;
+          }
           const committed = await commitCanonicalW05(liveRoom, me, internalBot, {
             mode: "equipment", cardId: card.id, players: allRoomPlayers,
-            phase: liveRoom.phase ?? "play", pending: null, discard, log,
+            phase: paidPendingJson ? "response" : liveRoom.phase ?? "play", pending: null, paidPendingJson, discard, log,
             skillStateJson: liveRoom.skill_state_json, causalEnvelopeJson: JSON.stringify(equipCausal.envelope),
             hand, equipment, hp: me.hp,
           });

@@ -1,9 +1,11 @@
 /* eslint-disable @typescript-eslint/no-unused-vars */
 import test from "node:test";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { derivePublicInteractionNarration } from "../../game/public-activity.ts";
 import { canonicalIntentDigest, compileCanonicalPlan } from "../../app/api/rooms/canonical/registry.ts";
+import * as canonicalRegistry from "../../app/api/rooms/canonical/registry.ts";
+import { CanonicalPermitStore } from "../../app/api/rooms/canonical/permit-store.ts";
 import { canonicalOperationStatements } from "../../app/api/rooms/canonical/sql.ts";
 import { parseCanonicalOperationInput } from "../../worker/canonical-permits.ts";
 import { hasCanonicalW05Snapshot } from "../../worker/bot-progress-do.ts";
@@ -13,7 +15,272 @@ import {
   restoreSequentialDyingFixture, advanceNegationWindow, assert, card, createHumanGame, createHumanSetupGame, createTestGame, createTestLobby, discardIds, distributeLegacy, drainEmptyPrivateDecisions, markReady, normalizeRoomData, openBorrowedSwordScenario, openFankuiAttack, openGanglieAttack, openGanglieGroup, openGuoDamage, openHujiaScenario, passNegationWindows, prepareGuoJudgement, query, quote, request, requestAndSettle, requestForViewer, roomCardCount, runBotScheduler, seedPlayingGame, setDeck, setEquipment, setHand, setJudgement, setTurn, sql, state, takeDamageIfPending, waitForState,
 } from "./test-support.mjs";
 
+test("FND-PORT-02D2A binds the private phase checkpoint to exact room and turn identity", () => {
+  assert.equal(typeof canonicalRegistry.readPaidCheckpoint, "function");
+  const checkpoint = {
+    kind: "canonical_paid_checkpoint", version: 1,
+    id: "042d2000-0000-4000-8000-000000000001", roomUuid: "042d2000-0000-4000-8000-000000000002",
+    turnEpoch: 5, turnSeat: 2, rootEventId: null, paidEventId: null,
+    stage: "phase_resume", task: { phase: "play-struck", playerId: null },
+  };
+  const room = {
+    id: checkpoint.roomUuid, write_protocol: 1, phase: "resolving", turn_epoch: 5, turn_seat: 2,
+    pending_json: JSON.stringify(checkpoint, null, 2),
+  };
+  const decoded = canonicalRegistry.readPaidCheckpoint(room);
+  assert.deepEqual(decoded?.checkpoint, checkpoint);
+  assert.equal(decoded?.pendingJson, room.pending_json, "the CAS fence uses the original persisted bytes");
+  for (const patch of [{ write_protocol: 0 }, { phase: "play" }, { turn_epoch: 6 }, { turn_seat: 3 },
+    { id: "042d2000-0000-4000-8000-000000000003" }]) {
+    assert.equal(canonicalRegistry.readPaidCheckpoint({ ...room, ...patch }), null);
+  }
+  for (const patch of [{ version: 2 }, { stage: "unknown" }, { permit: {} },
+    { task: { phase: "draw-invented", playerId: null } }]) {
+    const pending_json = JSON.stringify({ ...checkpoint, ...patch });
+    assert.equal(canonicalRegistry.readPaidCheckpoint({ ...room, pending_json }), null);
+  }
+});
+
+test("FND-PORT-02D2A round-trips the private stage union and rejects malformed continuations", () => {
+  const actor = "test-actor";
+  const target = "test-target";
+  const cardValue = card("Attack", "test-material");
+  const attack = { sourceId: actor, targetId: target, origin: "card", physicalCards: [cardValue],
+    sequenceStartCardId: cardValue.id, resumePhase: "play" };
+  const targeted = { kind: "attack_targeted_event", declaration: attack };
+  const targetedDraft = { sourceId: actor, targetId: target, sequenceStartCardId: cardValue.id, resumePhase: "play" };
+  const damage = { kind: "damage_suffered_event", ...targetedDraft, amount: 1, stage: "reaction" };
+  const group = { kind: "response", actorId: target, reason: "Dodge", requirement: { kind: "dodge" },
+    continuation: { kind: "group", cardKind: "RainingArrows", sourceId: actor,
+      remainingIds: [], requiredKind: "Dodge", resumePhase: "play" } };
+  const dying = { kind: "dying", sourceId: actor, targetId: target, actorId: target,
+    remainingIds: [], deadline: 0, resumePlayerId: actor, reason: "Peach" };
+  const stages = {
+    equipment_loss: { losses: [{ playerId: actor, lostCards: [cardValue] }], resume: { kind: "phase", phase: "play" } },
+    recovery: { records: [{ playerId: actor, amountRecovered: 1 }], resolvedEffectIds: [], resume: { kind: "dying", pending: dying } },
+    damage_suffered: { continuation: damage, mode: "next" },
+    attack_targeted: { continuation: targeted },
+    attack_dodged: { continuation: { kind: "attack_dodged_event", ...targetedDraft } },
+    damage_about_to_apply: { continuation: { kind: "damage_about_to_apply_event", ...targetedDraft } },
+    stratagem_use: { continuation: { kind: "stratagem_used_event", sourceId: actor, physicalCardId: cardValue.id,
+      effectiveCard: cardValue, targetName: "", effectTargetId: actor, effect: { kind: "draw_two", cardId: cardValue.id },
+      resume: "negation", resumePhase: "play" } },
+    dying_resume: { pending: dying },
+    dying_draw: { effect: { kind: "draw_cards", playerId: actor, amount: 2, label: "Skill" } },
+    judgement_final: { judgement: { targetId: actor, purpose: "luoshen", revealedCard: cardValue,
+      resume: { kind: "luoshen", playerId: actor } }, finalCard: cardValue, finalEventId: "test-reveal",
+      decision: "not_required", result: "satisfied", originalDestination: "held", finalDestination: "held" },
+    turn_start: { continuation: { kind: "turn_start_event", playerId: actor } },
+    turn_end: { continuation: { kind: "turn_end_event", endingPlayerId: actor, endingSeat: 2, stage: "equipment" } },
+    group_step: { pending: group, mode: "advance" },
+    forced_damage: { resume: { kind: "forced_damage", ...targetedDraft, amount: 1, label: "Skill" } },
+  };
+  const room = { id: "042d2000-0000-4000-8000-000000000010", write_protocol: 1,
+    phase: "resolving", turn_epoch: 7, turn_seat: 2 };
+  const checkpoint = (stage, task) => ({ kind: "canonical_paid_checkpoint", version: 1,
+    id: "042d2000-0000-4000-8000-000000000011", roomUuid: room.id, turnEpoch: 7, turnSeat: 2,
+    rootEventId: "test-root", paidEventId: "test-payment", stage, task });
+  const read = (value) => canonicalRegistry.readPaidCheckpoint({ ...room, pending_json: JSON.stringify(value) });
+  for (const [stage, task] of Object.entries(stages)) {
+    const value = checkpoint(stage, task);
+    assert.deepEqual(read(value)?.checkpoint, value, stage);
+    assert.equal(read(checkpoint(stage, { ...task, unchecked: true })), null, stage);
+  }
+  assert.equal(read(checkpoint("attack_targeted", { continuation: { ...targeted,
+    declaration: { ...attack, physicalCards: [cardValue, cardValue] } } })), null);
+  assert.equal(read(checkpoint("dying_resume", { pending: { ...dying, resumeEffect: { kind: "invented" } } })), null);
+  const heldGroup = { ...group, continuation: { ...group.continuation, heldCards: [cardValue] } };
+  const heldDamage = { ...damage, resumeGroup: heldGroup };
+  assert.ok(read(checkpoint("damage_suffered", { continuation: { ...heldDamage, damageCards: [cardValue] }, mode: "next" })),
+    "damageCards are references to the group's held zone");
+  assert.equal(read(checkpoint("damage_suffered", { continuation: { ...heldDamage, resumeDamageSuffered: heldDamage },
+    mode: "next" })), null, "two suspended groups cannot own the same physical card");
+  assert.equal(read(checkpoint("judgement_final", { ...stages.judgement_final, finalCard: { ...cardValue, suit: "♥" } })), null,
+    "the original and final card cannot disagree while representing the same physical card");
+
+  const nested = Array.from({ length: 32 }).reduce((previous) => ({ ...damage, resumeDamageSuffered: previous }), damage);
+  assert.equal(read(checkpoint("damage_suffered", { continuation: nested, mode: "next" })), null);
+  assert.equal(read(checkpoint("stratagem_use", { continuation: { ...stages.stratagem_use.continuation,
+    targetName: "中".repeat(40_000) } })), null, "the capacity fence is measured in UTF-8 bytes");
+});
+
+test("FND-PORT-02D2A binds a suspended checkpoint to the live Second Wind actor and exact old bytes", () => {
+  assert.equal(typeof canonicalRegistry.bindPaidHandLossRestore, "function");
+  const { snapshot } = port02bDrawSnapshot();
+  const actor = { ...snapshot.players[0], hero: "lu-xun" };
+  const checkpoint = { kind: "canonical_paid_checkpoint", version: 1, id: "042d2000-0000-4000-8000-000000000020",
+    roomUuid: snapshot.room.id, turnEpoch: snapshot.room.turn_epoch, turnSeat: snapshot.room.turn_seat,
+    rootEventId: null, paidEventId: null, stage: "phase_resume", task: { phase: "play", playerId: actor.id } };
+  const visibleTrigger = { kind: "trigger", actorId: actor.id, event: "hand_lost", reason: "Second Wind",
+    continuation: { kind: "hand_loss_event", playerId: actor.id, lostCards: [card("Dodge", "paid-before-resume")],
+      resumePhase: "resolving", resumeTurnSeat: checkpoint.turnSeat } };
+  assert.equal(typeof canonicalRegistry.suspendPaidCheckpoint, "function");
+  const resolved = { ...snapshot.room, phase: "resolving", pending_json: JSON.stringify(checkpoint) };
+  const suspended = canonicalRegistry.suspendPaidCheckpoint(visibleTrigger, resolved);
+  const trigger = JSON.parse(suspended);
+  assert.deepEqual(trigger, { ...visibleTrigger, continuation: { ...visibleTrigger.continuation, canonicalResume: checkpoint } });
+  assert.equal(Object.hasOwn(visibleTrigger.continuation, "canonicalResume"), false);
+  assert.equal(canonicalRegistry.suspendPaidCheckpoint({ ...visibleTrigger, actorId: "another-actor" }, resolved), null);
+  assert.equal(canonicalRegistry.suspendPaidCheckpoint({ ...visibleTrigger, continuation: { ...visibleTrigger.continuation,
+    resumeRecovery: { records: [], resume: { kind: "phase", phase: "play" } } } }, resolved), null);
+  const room = { ...snapshot.room, phase: "response", pending_json: JSON.stringify(trigger, null, 2) };
+  const observed = { ...snapshot, room, players: [actor] };
+  const authority = { actorId: actor.id, tokenHash: actor.token_hash, expectedPendingJson: room.pending_json,
+    expectedSchedulingRevision: snapshot.protocol.control.scheduling_revision };
+  const bind = (current = observed, fence = authority) => canonicalRegistry.bindPaidHandLossRestore(current, fence);
+  assert.deepEqual(bind(), { actorId: actor.id, expectedPendingJson: room.pending_json,
+    expectedSchedulingRevision: authority.expectedSchedulingRevision, nextPhase: "resolving", nextPendingJson: JSON.stringify(checkpoint) });
+  assert.equal(bind(observed, { ...authority, actorId: "another-actor" }), null);
+  assert.equal(bind(observed, { ...authority, tokenHash: "f".repeat(64) }), null);
+  assert.equal(bind(observed, { ...authority, expectedPendingJson: JSON.stringify(trigger) }), null);
+  assert.equal(bind(observed, { ...authority, expectedSchedulingRevision: authority.expectedSchedulingRevision + 1 }), null);
+  assert.equal(bind({ ...observed, players: [{ ...actor, hand_json: JSON.stringify([card("Peach", "already-drew")]) }] }), null);
+  assert.equal(bind({ ...observed, players: [{ ...actor, hero: "cao-cao" }] }), null);
+  assert.equal(bind({ ...observed, room: { ...room, phase: "resolving", pending_json: JSON.stringify(checkpoint) } }), null,
+    "after restore the old trigger cannot bind again");
+  const heldCard = card("RainingArrows", "paid-group-root");
+  const heldCheckpoint = { ...checkpoint, rootEventId: "held-root", paidEventId: "held-payment",
+    stage: "group_step", task: { mode: "advance", pending: {
+    kind: "response", actorId: actor.id, reason: "Dodge", requirement: { kind: "dodge" },
+    continuation: { kind: "group", cardKind: "RainingArrows", sourceId: "other-source", remainingIds: [],
+      requiredKind: "Dodge", resumePhase: "play", heldCards: [heldCard] },
+  } } };
+  const heldPending = canonicalRegistry.suspendPaidCheckpoint(visibleTrigger, { ...resolved, pending_json: JSON.stringify(heldCheckpoint) });
+  const heldRoom = { ...room, pending_json: heldPending };
+  const heldAuthority = { ...authority, expectedPendingJson: heldPending };
+  assert.ok(bind({ ...observed, room: heldRoom }, heldAuthority));
+  assert.equal(bind({ ...observed, room: { ...heldRoom, discard_json: JSON.stringify([heldCard]) } }, heldAuthority), null,
+    "one root cannot be both held and discarded");
+  const inconsistent = { ...trigger, continuation: { ...trigger.continuation,
+    resumeRecovery: { records: [], resume: { kind: "phase", phase: "play" } } } };
+  const pending_json = JSON.stringify(inconsistent);
+  assert.equal(bind({ ...observed, room: { ...room, pending_json } }, { ...authority, expectedPendingJson: pending_json }), null);
+});
+
+test("FND-PORT-02D2A compiles one exact atomic Second Wind restore", async () => {
+  const drawnCard = card("Peach", "second-wind-draw");
+  const { snapshot } = port02bDrawSnapshot({ oldDeck: [drawnCard] });
+  const actor = { ...snapshot.players[0], hero: "lu-xun" };
+  const checkpoint = { kind: "canonical_paid_checkpoint", version: 1, id: "042d2000-0000-4000-8000-000000000021",
+    roomUuid: snapshot.room.id, turnEpoch: snapshot.room.turn_epoch, turnSeat: snapshot.room.turn_seat,
+    rootEventId: null, paidEventId: null, stage: "phase_resume", task: { phase: "play", playerId: actor.id } };
+  const stored = { kind: "trigger", actorId: actor.id, event: "hand_lost", reason: "Second Wind", deadline: 100,
+    continuation: { kind: "hand_loss_event", playerId: actor.id, lostCards: [card("Dodge", "paid-loss")],
+      resumePhase: "resolving", resumeTurnSeat: checkpoint.turnSeat, canonicalResume: checkpoint } };
+  const { deadline: _displayDeadline, ...semanticPending } = stored;
+  const room = { ...snapshot.room, phase: "response", pending_json: JSON.stringify(stored, null, 2) };
+  const observed = { ...snapshot, room, players: [actor] };
+  const hash = (value) => createHash("sha256").update(value).digest("hex");
+  const actionRevision = ["playing", "response", room.turn_epoch, actor.id, hash(JSON.stringify(semanticPending)),
+    hash(room.skill_state_json), hash(`${actor.id}:[]`)].join("|");
+  const apply = { kind: "w06_paid_hand_loss_restore", choice: "apply", actorId: actor.id, tokenHash: actor.token_hash,
+    actionRevision, expectedPendingJson: room.pending_json, expectedSchedulingRevision: snapshot.protocol.control.scheduling_revision,
+    expectedLogJson: room.log_json, handJson: JSON.stringify([drawnCard]), deckJson: "[]", discardJson: room.discard_json,
+    logJson: JSON.stringify(["Second Wind draws one card."]) };
+  const decline = { ...apply, choice: "decline", handJson: null, deckJson: room.deck_json,
+    logJson: JSON.stringify(["Second Wind declined."]) };
+  const compile = async (input, current = observed) => {
+    const permit = { roomUuid: room.id, sequence: 2, mutationId: `2:${"a".repeat(32)}`,
+      intentDigest: "0".repeat(64), operationKind: "f1.w06.paid_hand_loss_restore" };
+    permit.intentDigest = await canonicalIntentDigest(current, permit, input);
+    return compileCanonicalPlan(current, permit, input);
+  };
+  assert.equal(JSON.stringify(parseCanonicalOperationInput(apply)) === JSON.stringify(apply), true);
+  assert.equal(parseCanonicalOperationInput({ ...apply, nextPendingJson: JSON.stringify(checkpoint) }), null);
+  for (const input of [apply, decline]) {
+    const { kind, plan } = await compile(input);
+    assert.equal(kind, "plan");
+    assert.equal(plan.noEffectReason, undefined);
+    const statements = canonicalOperationStatements(plan.snapshot, plan.permit, plan.input, plan.presetJson);
+    const roomWrites = statements.filter(({ sql }) => /^UPDATE rooms\b/.test(sql));
+    const playerWrites = statements.filter(({ sql }) => /^UPDATE players\b/.test(sql));
+    assert.equal(roomWrites.length, 1);
+    assert.equal(playerWrites.length, input.choice === "apply" ? 1 : 0);
+    assert.ok(roomWrites[0].values.includes(JSON.stringify(checkpoint)));
+    assert.ok(statements.some(({ sql, values }) => sql.includes("pending_json") && values.includes(room.pending_json)));
+    assert.ok(statements.some(({ sql }) => sql.includes("scheduling_revision = scheduling_revision + 1")));
+    assert.ok(statements.some(({ sql }) => sql.includes("SET state = 'committed'")));
+    if (input.choice === "decline") assert.doesNotMatch(roomWrites[0].sql.split("WHERE")[0], /deck_json|discard_json/);
+  }
+  for (const invalid of [{ ...apply, actionRevision: "stale" }, { ...apply, expectedPendingJson: JSON.stringify(stored) },
+    { ...apply, handJson: JSON.stringify([card("Peach", "forged")]) }, { ...decline, handJson: apply.handJson }]) {
+    assert.equal((await compile(invalid)).kind, "blocked");
+  }
+  const empty = { ...observed, room: { ...room, deck_json: "[]" } };
+  const emptyApply = { ...apply, handJson: null };
+  const exhausted = await compile(emptyApply, empty);
+  assert.equal(exhausted.kind, "plan");
+  const exhaustedWrites = canonicalOperationStatements(exhausted.plan.snapshot, exhausted.plan.permit,
+    exhausted.plan.input, exhausted.plan.presetJson);
+  assert.equal(exhaustedWrites.some(({ sql }) => /^UPDATE players\b/.test(sql)), false);
+  const refillCard = card("Dodge", "second-wind-refill");
+  const refill = { ...empty, room: { ...empty.room, discard_json: JSON.stringify([refillCard, drawnCard]) } };
+  assert.equal((await compile({ ...apply, deckJson: JSON.stringify([refillCard]) }, refill)).kind, "plan");
+  assert.equal((await compile(apply, refill)).kind, "blocked", "a frozen reshuffle cannot drop the other physical card");
+  assert.equal((await compile(apply, { ...observed, room: { ...room, pending_json: JSON.stringify(checkpoint) } })).kind, "blocked");
+});
+
+test("FND-PORT-02D2A permit readback accepts only the exact restore kind", async () => {
+  const permit = { roomUuid: "042d2000-0000-4000-8000-000000000024", sequence: 2,
+    mutationId: `2:${"4".repeat(32)}`, intentDigest: "1".repeat(64), operationKind: "f1.w06.paid_hand_loss_restore" };
+  const control = { room_uuid: permit.roomUuid, protocol: 1, lifecycle: "active", scheduler_initialized: 1,
+    scheduling_revision: 2, projection_revision: 2, reserved_high: 2, sealed_through: 1, acked_through: 1 };
+  const registered = { room_uuid: permit.roomUuid, sequence: permit.sequence, mutation_id: permit.mutationId,
+    intent_digest: permit.intentDigest, operation_kind: permit.operationKind, state: "registered", effect_id: null,
+    reason: null, committed_s: null, committed_p: null };
+  const schema = readFileSync(new URL("../../drizzle/production/0016_canonical_write_protocol.sql", import.meta.url), "utf8")
+    .split("--> statement-breakpoint").flatMap((sql) => {
+      const match = /^CREATE (?:UNIQUE )?(TABLE|INDEX|VIEW|TRIGGER) `?(\w+)/i.exec(sql.trim());
+      return match ? [{ type: match[1].toLowerCase(), name: match[2], sql }] : [];
+    });
+  let row = null;
+  // Model D1's boundary responses only. The production adapter still checks
+  // schema, operation kind and exact permit tuple, including on retry.
+  const database = {
+    prepare(sql) { return { sql, bind(...values) { return { sql, values }; } }; },
+    async batch(statements) {
+      const first = statements[0];
+      if (first.sql.includes("sqlite_master")) {
+        return [{ results: schema.filter(({ name }) => first.values.includes(name)) }, { results: [] }];
+      }
+      if (first.sql.trimStart().startsWith("SELECT")) {
+        return [{ results: [{ ...control, id: permit.roomUuid, write_protocol: 1 }] },
+          { results: row ? [row] : [] }, { results: [{ count: 0 }] }];
+      }
+      if (row) throw new Error("fixed registration already exists");
+      row = registered;
+      return [{ results: [{ ...control, ...row, scratch_count: 0 }] }];
+    },
+  };
+  const store = new CanonicalPermitStore(database);
+  assert.equal(await store.checkSchema(), true);
+  const registration = await store.register(permit);
+  assert.equal(registration.kind === "blocked" ? registration.code : registration.kind, "ok");
+  assert.equal((await store.lookup(permit.roomUuid, permit.sequence)).permit?.state, "registered");
+  row = { ...registered, state: "committed", effect_id: `f1:${permit.mutationId}`, committed_s: 3, committed_p: 3 };
+  control.scheduling_revision = 3;
+  control.projection_revision = 3;
+  const reopened = new CanonicalPermitStore(database);
+  assert.equal((await reopened.lookup(permit.roomUuid, permit.sequence)).permit?.state, "committed");
+  assert.deepEqual(await reopened.register(permit), { kind: "outcome", outcome: {
+    kind: "committed", permit, effectId: `f1:${permit.mutationId}`, s: 3, p: 3,
+  } });
+  row = { ...row, operation_kind: "f1.w06.unregistered_restore" };
+  assert.deepEqual(await reopened.lookup(permit.roomUuid, permit.sequence), { kind: "blocked", code: "receipt_mismatch" });
+  assert.deepEqual(await reopened.register({ ...permit, operationKind: row.operation_kind }), { kind: "blocked", code: "receipt_mismatch" });
+});
+
 // This concurrent protected API case is registered only in bot-runtime, which has real DO/Queue bindings.
+async function restartLocalWorker() {
+  const controlUrl = process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL;
+  const controlToken = process.env.GAME_TEST_WORKER_RESTART_CONTROL_TOKEN;
+  assert.ok(controlUrl && controlToken, "the opt-in runner exposes an authenticated loopback restart control");
+  const response = await fetch(controlUrl, { method: "POST", headers: { authorization: `Bearer ${controlToken}` } });
+  const data = await response.json().catch(() => null);
+  assert.equal(response.status, 200, `the local Worker restart completes; state=${data?.state ?? "unavailable"}`);
+  return data;
+}
+
 const registerProtectedRuntimeTest = process.env.GAME_TEST_PROFILE === "bot-runtime" ? test : () => {};
 
 function protectedApiStatusDiagnostic(label, ...responses) {
@@ -3173,4 +3440,248 @@ test("defeated current-turn owner persists and recovers one private handoff", { 
   assert.equal((await state(code, ownerMember.token)).data.currentAction.actorId, opponent.id);
   assert.equal((await state(code, lordMember.token)).data.currentAction.actorId, opponent.id);
   assert.equal(JSON.stringify(first.data).includes(hiddenOpponentCard.id), false, "private opponent hand stays private");
+});
+
+registerProtectedRuntimeTest("FND-PORT-02D2A PROTECTED: Lu Xun paid equipment resumes after Second Wind", {
+  timeout: 120_000,
+  skip: process.env.GAME_TEST_BOT_DECK_SEED !== "fnd-02d2a-14" && "requires the isolated lawful deck fixture",
+}, async () => {
+  // Only public Test Mode actions create or change game state. D1 reads are
+  // observations, including while the durable continuation runs autonomously.
+  const post = async (path, body, expected, label) => {
+    const response = await fetch(`${baseUrl}${path}`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    assert.equal(response.status, expected, `${label}: HTTP status`);
+    const data = await response.json().catch(() => null);
+    assert.ok(data && !JSON.stringify(data).includes('"canonicalResume"'), `${label}: private checkpoint stays server-side`);
+    return data;
+  };
+  const action = (name, values) => post("/api/rooms", { action: name, ...values }, 200, name);
+  const readRoom = (id) => JSON.parse(query(`SELECT json_object('phase',phase,'pending',pending_json,
+    'deck',deck_json,'discard',discard_json,'log',log_json,'seat',turn_seat,'epoch',turn_epoch)
+    FROM rooms WHERE id=${quote(id)}`));
+  const readPlayers = (id) => query(`SELECT json_object('id',id,'seat',seat,'role',role,'hero',hero,
+    'hand',hand_json,'equipment',equipment_json,'judgement',judgement_json)
+    FROM players WHERE room_id=${quote(id)} ORDER BY seat`).split("\n").map((row) => JSON.parse(row));
+  const control = (id) => JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+    'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through)
+    FROM canonical_room_control WHERE room_uuid=${quote(id)}`));
+  const physical = (room, players) => [
+    ...JSON.parse(room.deck ?? "[]"), ...JSON.parse(room.discard ?? "[]"),
+    ...players.flatMap((player) => [...JSON.parse(player.hand ?? "[]"),
+      ...Object.values(JSON.parse(player.equipment ?? "{}")).filter(Boolean), ...JSON.parse(player.judgement ?? "[]")]),
+  ].map((card) => card.id).sort();
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+  for (const choice of ["apply", "decline"]) {
+    let fixture;
+    // Roles are assigned by the real start transition. Only accept a fresh
+    // lawful roster when the preset seat is the Lord; no role overrides.
+    for (let attempt = 0; attempt < 24 && !fixture; attempt += 1) {
+      const lobby = await post("/__test/canonical", { action: "create-protected-lobby", hostName: "Second Wind host" }, 201, "create");
+      const code = lobby.room.code;
+      const token = lobby.token;
+      const id = query(`SELECT id FROM rooms WHERE code=${quote(code)}`);
+      const auth = { code, token };
+      await action("add_test_players", { ...auth, count: 3 });
+      await action("enable_test_room", auth);
+      await action("configure_test_hands", { ...auth, presetId: "custom", expectedRevision: 0,
+        handsBySeat: { 0: ["ZhugeCrossbow", "BlueSteelSword", "YinYangSwords", "FrostSword"] } });
+      await action("start", auth);
+      if (readPlayers(id).find((player) => player.seat === 0)?.role === "Lord") fixture = { ...auth, id };
+    }
+    assert.ok(fixture, "a fresh legal preset seat received the Lord role within the fixture budget");
+    const { code, token, id } = fixture;
+    const auth = { code, token };
+    const selected = new Set();
+    for (let index = 0; index < 4; index += 1) {
+      const actor = JSON.parse(query(`SELECT json_object('role',role,'options',hero_options_json) FROM players
+        WHERE room_id=${quote(id)} AND seat >= 0 AND hero IS NULL
+        ORDER BY CASE WHEN role='Lord' THEN 0 ELSE 1 END,seat,id LIMIT 1`));
+      const options = JSON.parse(actor.options);
+      const heroId = actor.role === "Lord" ? "lu-xun" : options.map((option) => option.id).find((hero) => !selected.has(hero));
+      assert.ok(heroId && !selected.has(heroId) && options.some((option) => option.id === heroId), "legal unique Hero");
+      await action("choose_hero", { ...auth, heroId });
+      selected.add(heroId);
+    }
+    await action("draw", auth);
+    const initialRoom = readRoom(id);
+    const initialPlayers = readPlayers(id);
+    const initialIds = physical(initialRoom, initialPlayers);
+    assert.ok(initialIds.length === 108 && new Set(initialIds).size === 108, "the lawful starting deck has 108 unique physical cards");
+    const initialHand = JSON.parse(initialPlayers.find((player) => player.seat === 0).hand);
+    assert.ok(initialHand.length === 6 && initialHand.some((card) => card.kind === "EightTrigrams"),
+      "the fixed legal deal contains the final armor");
+    const armor = initialHand.find((card) => card.kind === "EightTrigrams");
+    for (const card of [...initialHand.filter((item) => item.id !== armor.id), armor]) {
+      await action("play_card", { ...auth, cardId: card.id });
+    }
+    const suspended = readRoom(id);
+    const suspendedPlayers = readPlayers(id);
+    const pending = JSON.parse(suspended.pending ?? "null");
+    const actor = suspendedPlayers.find((player) => player.seat === 0);
+    assert.ok(suspended.phase === "response" && pending?.kind === "trigger" && pending.event === "hand_lost"
+      && pending.continuation?.canonicalResume?.stage === "phase_resume", "W05 suspended the exact private phase resume");
+    assert.ok(JSON.parse(actor.hand).length === 0 && Object.values(JSON.parse(actor.equipment)).some((card) => card?.id === armor.id),
+      "the last physical card was paid once to equipment");
+    assert.ok(same(physical(suspended, suspendedPlayers), initialIds), "physical identity is conserved at suspension");
+    const before = control(id);
+    const top = JSON.parse(suspended.deck)[0];
+    assert.ok(top, "the legal fixture has a next draw");
+    const result = await action(choice === "apply" ? "trigger" : "decline_trigger", {
+      ...auth, ...(choice === "apply" ? { providerId: "lu_xun_second_wind" } : {}),
+    });
+    assert.ok(!JSON.stringify(result).includes('"canonicalResume"'), "the restored checkpoint is private");
+    let after;
+    let finalRoom;
+    for (let attempt = 0; attempt < 150; attempt += 1) {
+      after = control(id);
+      finalRoom = readRoom(id);
+      if (finalRoom.phase === "play" && finalRoom.pending === null && after.acked === after.reserved
+        && after.s === before.s + 2 && after.p === before.p + 2) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.ok(finalRoom.phase === "play" && finalRoom.pending === null, "the durable continuation restores play without a client nudge");
+    assert.ok(after.s === before.s + 2 && after.p === before.p + 2
+      && after.reserved === before.reserved + 2 && after.sealed === after.reserved && after.acked === after.reserved,
+    "W06 and phase resume each commit and ACK once");
+    const finalPlayers = readPlayers(id);
+    const finalActor = finalPlayers.find((player) => player.id === actor.id);
+    const finalHand = JSON.parse(finalActor.hand);
+    assert.ok(choice === "apply" ? finalHand.length === 1 && same(finalHand[0], top) : finalHand.length === 0,
+      "Second Wind applies or declines exactly once");
+    const oldDeck = JSON.parse(suspended.deck);
+    assert.ok(same(JSON.parse(finalRoom.deck), choice === "apply" ? oldDeck.slice(1) : oldDeck)
+      && finalRoom.discard === suspended.discard && finalActor.equipment === actor.equipment,
+    "only the authorized draw changes the physical zones");
+    assert.ok(same(physical(finalRoom, finalPlayers), initialIds), "all physical identities remain conserved after resume");
+    assert.ok(Number(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(id)}`)) === 0
+      && Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(id)}`)) === 0
+      && Number(query(`SELECT COUNT(*) FROM bot_room_scheduler WHERE room_id=${quote(id)}`)) === 0,
+    "the human continuation leaves no scratch, Bot Work or scheduler");
+  }
+});
+
+registerProtectedRuntimeTest("FND-PORT-02D2A PROTECTED: Lu Xun running phase resume recovers after same-store restart", {
+  timeout: 120_000,
+  skip: !process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL
+    && "requires the opt-in local same-store Worker restart control",
+}, async () => {
+  const post = async (path, body, expected, label) => {
+    const response = await fetch(`${baseUrl}${path}`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    assert.equal(response.status, expected, `${label}: HTTP status`);
+    const data = await response.json().catch(() => null);
+    assert.ok(data && !JSON.stringify(data).includes('"canonicalResume"'), `${label}: checkpoint stays private`);
+    return data;
+  };
+  const action = (name, values) => post("/api/rooms", { action: name, ...values }, 200, name);
+  const readRoom = (id) => JSON.parse(query(`SELECT json_object('phase',phase,'pending',pending_json,
+    'deck',deck_json,'discard',discard_json,'seat',turn_seat,'epoch',turn_epoch) FROM rooms WHERE id=${quote(id)}`));
+  const readPlayers = (id) => query(`SELECT json_object('id',id,'seat',seat,'role',role,'hero',hero,
+    'hand',hand_json,'equipment',equipment_json,'judgement',judgement_json)
+    FROM players WHERE room_id=${quote(id)} ORDER BY seat`).split("\n").map((row) => JSON.parse(row));
+  const control = (id) => JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+    'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through) FROM canonical_room_control
+    WHERE room_uuid=${quote(id)}`));
+  const physical = (room, players) => [
+    ...JSON.parse(room.deck ?? "[]"), ...JSON.parse(room.discard ?? "[]"),
+    ...players.flatMap((player) => [...JSON.parse(player.hand ?? "[]"),
+      ...Object.values(JSON.parse(player.equipment ?? "{}")).filter(Boolean), ...JSON.parse(player.judgement ?? "[]")]),
+  ].map((card) => card.id).sort();
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  let fixture;
+  for (let attempt = 0; attempt < 24 && !fixture; attempt += 1) {
+    const lobby = await post("/__test/canonical", { action: "create-protected-lobby", hostName: "Second Wind host" }, 201, "create");
+    const auth = { code: lobby.room.code, token: lobby.token };
+    const id = query(`SELECT id FROM rooms WHERE code=${quote(auth.code)}`);
+    await action("add_test_players", { ...auth, count: 3 });
+    await action("enable_test_room", auth);
+    await action("configure_test_hands", { ...auth, presetId: "custom", expectedRevision: 0,
+      handsBySeat: { 0: ["ZhugeCrossbow", "BlueSteelSword", "YinYangSwords", "FrostSword"] } });
+    await action("start", auth);
+    if (readPlayers(id).find((player) => player.seat === 0)?.role === "Lord") fixture = { auth, id };
+  }
+  assert.ok(fixture, "a fresh lawful preset seat received the Lord role");
+  const { auth, id } = fixture;
+  const selected = new Set();
+  for (let index = 0; index < 4; index += 1) {
+    const actor = JSON.parse(query(`SELECT json_object('role',role,'options',hero_options_json) FROM players
+      WHERE room_id=${quote(id)} AND seat >= 0 AND hero IS NULL
+      ORDER BY CASE WHEN role='Lord' THEN 0 ELSE 1 END,seat,id LIMIT 1`));
+    const options = JSON.parse(actor.options);
+    const heroId = actor.role === "Lord" ? "lu-xun" : options.map((option) => option.id).find((hero) => !selected.has(hero));
+    assert.ok(heroId && !selected.has(heroId) && options.some((option) => option.id === heroId), "legal unique Hero");
+    await action("choose_hero", { ...auth, heroId });
+    selected.add(heroId);
+  }
+  await action("draw", auth);
+  const initial = readRoom(id);
+  const initialPlayers = readPlayers(id);
+  const ids = physical(initial, initialPlayers);
+  assert.ok(ids.length === 108 && new Set(ids).size === 108, "the lawful deal has 108 unique physical cards");
+  const hand = JSON.parse(initialPlayers.find((player) => player.seat === 0).hand);
+  const armor = hand.find((card) => card.kind === "EightTrigrams");
+  assert.ok(hand.length === 6 && armor, "the legal deal contains the final armor");
+  const arm = (operation) => post("/__test/canonical-permit", {
+    action: operation, roomId: id, roomCode: auth.code,
+  }, 200, "local phase-resume fault control");
+  assert.equal((await arm("arm-phase-resume-stop")).state, "armed");
+  for (const card of [...hand.filter((item) => item.id !== armor.id), armor]) {
+    await action("play_card", { ...auth, cardId: card.id });
+  }
+  const suspended = readRoom(id);
+  const suspendedPlayers = readPlayers(id);
+  const before = control(id);
+  assert.ok(suspended.phase === "response" && JSON.parse(suspended.pending)?.event === "hand_lost", "W05 suspended the real paid trigger");
+  assert.ok(same(physical(suspended, suspendedPlayers), ids), "W05 conserves physical cards");
+  const top = JSON.parse(suspended.deck)[0];
+  assert.ok(top, "the legal fixture has a next draw");
+  await action("trigger", { ...auth, providerId: "lu_xun_second_wind" });
+  let stopped = false;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if ((await arm("phase-resume-stop-status")).state === "registered") { stopped = true; break; }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.ok(stopped, "the running phase-resume grant is registered before interruption");
+  const interrupted = readRoom(id);
+  const interruptedControl = control(id);
+  assert.ok(interrupted.phase === "resolving" && interrupted.pending !== null
+    && interruptedControl.s === before.s + 1 && interruptedControl.p === before.p + 1
+    && interruptedControl.reserved === before.reserved + 2 && interruptedControl.acked === before.acked + 1,
+  "W06 committed once and the phase-resume permit is registered but not committed");
+  assert.ok(Number(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(id)}
+    AND sequence=${interruptedControl.reserved} AND operation_kind='f1.phase_resume' AND state='registered'`)) === 1,
+  "the exact phase-resume grant is present");
+  const generation = Number(process.env.GAME_TEST_WORKER_RESTART_GENERATION);
+  const restarted = await restartLocalWorker();
+  assert.ok(restarted.previousGeneration === generation && restarted.generation === generation + 1
+    && restarted.identity !== restarted.previousIdentity && restarted.pid !== restarted.previousPid
+    && restarted.persistPathStable === true, "a new Worker uses the exact same durable store");
+  let after;
+  let finalRoom;
+  for (let attempt = 0; attempt < 900; attempt += 1) {
+    after = control(id);
+    finalRoom = readRoom(id);
+    if (finalRoom.phase === "play" && finalRoom.pending === null && after.acked === after.reserved) break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.ok(finalRoom.phase === "play" && finalRoom.pending === null, "the real Alarm and Queue restore play without a client nudge");
+  assert.ok(after.s === before.s + 2 && after.p === before.p + 2 && after.reserved === before.reserved + 3
+    && after.sealed === after.reserved && after.acked === after.reserved,
+  "one expired uncommitted grant is closed and the new resume is committed and ACKed once");
+  const finalPlayers = readPlayers(id);
+  const actor = finalPlayers.find((player) => player.seat === 0);
+  const finalHand = JSON.parse(actor.hand);
+  assert.ok(finalHand.length === 1 && same(finalHand[0], top), "Second Wind draws exactly once");
+  assert.ok(same(JSON.parse(finalRoom.deck), JSON.parse(suspended.deck).slice(1))
+    && finalRoom.discard === suspended.discard && same(physical(finalRoom, finalPlayers), ids),
+  "restart preserves the exact physical cards and paid equipment");
+  assert.ok(Number(query(`SELECT COUNT(*) FROM canonical_write_permit WHERE room_uuid=${quote(id)}`)) === 0
+    && Number(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(id)}`)) === 0
+    && Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(id)}`)) === 0
+    && Number(query(`SELECT COUNT(*) FROM bot_room_scheduler WHERE room_id=${quote(id)}`)) === 0,
+  "receipts and scratch retire without Bot Work or scheduler");
 });

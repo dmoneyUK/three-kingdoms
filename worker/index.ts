@@ -14,6 +14,7 @@ import {
   BotProgressHttpError,
   createBotProgressRecovery,
   isBotProgressTicket,
+  isCanonicalServerTicket,
   type BotRoomIdentity,
   type BotProgressNamespace,
   type BotQueueBinding,
@@ -238,6 +239,20 @@ const worker = {
     for (const message of batch.messages) {
       const ack = () => message.ack?.();
       const retry = (delaySeconds: 2 | 5 = 2) => message.retry?.({ delaySeconds });
+      if (isCanonicalServerTicket(message.body)) {
+        const ticket = message.body;
+        if (!env.BOT_PROGRESS_DO) { retry(5); continue; }
+        try {
+          const response = await env.BOT_PROGRESS_DO.get(env.BOT_PROGRESS_DO.idFromName(ticket.roomId))
+            .fetch(new Request("https://bot-progress.invalid/canonical/server/run", { method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ roomId: ticket.roomId, roomCode: ticket.roomCode, ticket }) }));
+          const result: unknown = await response.json().catch(() => null);
+          if (response.ok && result && typeof result === "object" && "durable" in result && result.durable === true) ack();
+          else retry(2);
+        } catch { retry(2); }
+        continue;
+      }
       if (!isBotProgressTicket(message.body)) {
         console.warn(JSON.stringify({ event: "bot_progress_invalid_ticket", queue: batch.queue }));
         ack();
@@ -609,18 +624,21 @@ const worker = {
       if ((body.action !== "init" && body.action !== "allocate" && body.action !== "reconcile"
         && body.action !== "cover-and-ack" && body.action !== "deliver-alarm"
         && body.action !== "expire-and-deliver-alarm" && body.action !== "drop-owner-state"
-        && body.action !== "corrupt-owner-state") || typeof body.roomId !== "string"
+        && body.action !== "corrupt-owner-state" && body.action !== "arm-phase-resume-stop"
+        && body.action !== "phase-resume-stop-status") || typeof body.roomId !== "string"
         || typeof body.roomCode !== "string" || !env.BOT_PROGRESS_DO) {
         return Response.json({ kind: "blocked", code: "invalid_test_request" }, { status: 400 });
       }
       try {
         const transport = createCanonicalPermitTransport(env.BOT_PROGRESS_DO);
-        if (body.action === "drop-owner-state" || body.action === "corrupt-owner-state") {
+        if (body.action === "drop-owner-state" || body.action === "corrupt-owner-state"
+          || body.action === "arm-phase-resume-stop" || body.action === "phase-resume-stop-status") {
           const response = await env.BOT_PROGRESS_DO.get(env.BOT_PROGRESS_DO.idFromName(body.roomId))
             .fetch(new Request("https://bot-progress.invalid/__test/canonical-permit-state", {
               method: "POST", headers: { "content-type": "application/json" },
               body: JSON.stringify({ roomId: body.roomId, roomCode: body.roomCode,
-                operation: body.action === "drop-owner-state" ? "drop" : "corrupt" }),
+                operation: body.action === "drop-owner-state" ? "drop" : body.action === "corrupt-owner-state"
+                  ? "corrupt" : body.action }),
             }));
           const result: unknown = await response.json();
           return Response.json(result, { status: response.status });

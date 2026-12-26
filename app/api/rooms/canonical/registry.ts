@@ -19,11 +19,15 @@ import { IMPLEMENTED_STANDARD_HEROES } from "../../../../game/heroes";
 import { STANDARD_108_DECK } from "../../../../game/standard-deck";
 import { testHandPresetCompatibilityError, testHandPresetFor, validateStoredTestHandPreset, validateTestHandPreset } from "../../../../game/test-hand-presets";
 import {
+  CANONICAL_PROTOCOL_VERSION,
   CANONICAL_MAX_COUNTER,
   CANONICAL_MAX_OUTSTANDING,
   type CanonicalBlockReason,
   type CanonicalOperationInput,
   type CanonicalOperationKind,
+  type CanonicalPhaseResumeInput,
+  type CanonicalPaidHandLossAuthority,
+  type CanonicalPaidHandLossRestoreInput,
   type CanonicalPermit,
   type CanonicalPrivateSubmission,
   type CanonicalSubmissionRow,
@@ -34,6 +38,9 @@ import {
   type CanonicalW04TransitionInput,
   type CanonicalSnapshot,
 } from "./contracts";
+
+import { paidCheckpointHeldCardIds, readPaidCheckpoint, readPaidHandLossResume, type PaidCheckpoint } from "./paid-checkpoint";
+export { readPaidCheckpoint, suspendPaidCheckpoint } from "./paid-checkpoint";
 
 const OPERATION_KIND: Record<CanonicalOperationInput["kind"], CanonicalOperationKind> = {
   w01_join: "f1.w01.join",
@@ -53,6 +60,8 @@ const OPERATION_KIND: Record<CanonicalOperationInput["kind"], CanonicalOperation
   w05_play: "f1.w05.play",
   w05_stratagem_root: "f1.w05.play",
   w05_stratagem_continue: "f1.w05.play",
+  w06_paid_hand_loss_restore: "f1.w06.paid_hand_loss_restore",
+  phase_resume: "f1.phase_resume",
 };
 
 const compiledPlans = new WeakSet<object>();
@@ -87,6 +96,140 @@ function parsePending(value: string | null): Record<string, unknown> | null {
     const parsed: unknown = JSON.parse(value);
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
   } catch { return null; }
+}
+
+function paidCheckpointOwnershipIsDisjoint(snapshot: CanonicalSnapshot, checkpoint: PaidCheckpoint): boolean {
+  const held = paidCheckpointHeldCardIds(checkpoint);
+  if (!held) return false;
+  const ids = new Set(held);
+  const collect = (zone: readonly Card[] | null) => zone !== null && zone.every((card) => {
+    if (!card.id || ids.has(card.id)) return false;
+    ids.add(card.id);
+    return true;
+  });
+  if (!collect(cardsFromJson(snapshot.room.deck_json ?? "[]")) || !collect(cardsFromJson(snapshot.room.discard_json ?? "[]"))) return false;
+  for (const player of snapshot.players) {
+    const equipment = equipmentZoneFor(player);
+    if (!equipment || !collect(Object.values(equipment).filter(Boolean)) || !collect(cardsFromJson(player.hand_json ?? "[]"))
+      || !collect(cardsFromJson(player.judgement_json ?? "[]"))) return false;
+  }
+  return true;
+}
+
+/** Classify only the paid equipment/Second Wind resume selected by the contract. */
+export function bindCanonicalPhaseResume(snapshot: CanonicalSnapshot): CanonicalPhaseResumeInput | null {
+  const { room, protocol, players } = snapshot;
+  if (protocol.kind !== "protected" || protocol.control.lifecycle !== "active"
+    || protocol.control.scheduler_initialized !== 1 || room.status !== "playing" || room.test_room !== 1
+    || snapshot.scratchCount !== 0 || snapshot.submissions.length !== 0 || snapshot.work.length !== 0
+    || snapshot.scheduler !== null || room.turn_seat === null) return null;
+  const host = players.find((player) => player.id === room.host_player_id);
+  if (!host || !hostControlledTestRoster(snapshot, host.id, host.token_hash)) return null;
+  const parsed = readPaidCheckpoint(room);
+  if (!parsed || parsed.checkpoint.stage !== "phase_resume") return null;
+  const checkpoint = parsed.checkpoint;
+  const { task } = checkpoint;
+  if ((task.phase !== "play" && task.phase !== "play-struck") || !task.playerId
+    || !checkpoint.paidEventId || checkpoint.rootEventId !== checkpoint.paidEventId) return null;
+  const actor = players.find((player) => player.id === task.playerId);
+  if (!actor || actor.room_id !== room.id || actor.seat !== room.turn_seat || actor.alive !== 1
+    || actor.hero !== "lu-xun" || !(actor.controller_type === "human" && actor.is_test_player === 0
+      || actor.controller_type === "test" && actor.is_test_player === 1)) return null;
+  let events: Record<string, unknown>[];
+  try {
+    const log: unknown = JSON.parse(room.log_json ?? "[]");
+    if (!Array.isArray(log)) return null;
+    events = log.flatMap((entry: unknown) => {
+      if (typeof entry !== "string" || !entry.startsWith("@card:")) return [];
+      try { const event: unknown = JSON.parse(entry.slice(6)); return event && typeof event === "object" ? [event as Record<string, unknown>] : []; }
+      catch { return []; }
+    }).filter((event) => event.id === checkpoint.paidEventId);
+  } catch { return null; }
+  const event = events[0];
+  const equipment = equipmentZoneFor(actor);
+  if (events.length !== 1 || !event || event.action !== "equip" || event.player !== actor.name
+    || !equipment || !Object.values(equipment).filter(Boolean).some((card) =>
+      canonicalJson(card) === canonicalJson(event.card ?? null))
+    || !paidCheckpointOwnershipIsDisjoint(snapshot, checkpoint)) return null;
+  return { kind: "phase_resume", actorId: actor.id, checkpointId: checkpoint.id,
+    paidEventId: checkpoint.paidEventId, expectedPendingJson: parsed.pendingJson,
+    expectedSchedulingRevision: protocol.control.scheduling_revision,
+    expectedProjectionRevision: protocol.control.projection_revision, turnEpoch: room.turn_epoch,
+    turnSeat: room.turn_seat, phase: task.phase };
+}
+
+/** Freeze the private successor and the old row identity before a writer allocates a permit. */
+export function bindPaidHandLossRestore(snapshot: CanonicalSnapshot, authority: CanonicalPaidHandLossAuthority) {
+  const { room, protocol } = snapshot;
+  if (protocol.kind !== "protected" || protocol.control.room_uuid !== room.id
+    || protocol.control.protocol !== CANONICAL_PROTOCOL_VERSION || protocol.control.lifecycle !== "active"
+    || protocol.control.scheduler_initialized !== 1 || room.status !== "playing"
+    || !Number.isSafeInteger(authority.expectedSchedulingRevision) || authority.expectedSchedulingRevision < 0
+    || protocol.control.scheduling_revision !== authority.expectedSchedulingRevision
+    || protocol.control.scheduling_revision >= CANONICAL_MAX_COUNTER
+    || protocol.control.projection_revision >= CANONICAL_MAX_COUNTER
+    || room.pending_json !== authority.expectedPendingJson) return null;
+  const host = snapshot.players.find((player) => player.id === room.host_player_id);
+  if (room.test_room !== 1 || !host || !hostControlledTestRoster(snapshot, host.id, host.token_hash)
+    || authority.tokenHash !== host.token_hash) return null;
+  const trigger = readPaidHandLossResume(room);
+  if (!trigger || trigger.actorId !== authority.actorId || !/^[0-9a-f]{64}$/.test(authority.tokenHash)) return null;
+  const actor = snapshot.players.find((player) => player.id === trigger.actorId);
+  if (!actor || actor.room_id !== room.id || actor.token_hash !== authority.tokenHash || actor.seat < 0 || actor.alive !== 1
+    || !(actor.controller_type === "human" && actor.is_test_player === 0
+      || room.test_room === 1 && actor.controller_type === "test" && actor.is_test_player === 1)) return null;
+  const hand = cardsFromJson(actor.hand_json);
+  const equipment = equipmentZoneFor(actor);
+  if (!hand || hand.length || !equipment || !getTriggeredEffects({
+    event: "hand_lost", sourceId: actor.id, sourceEquipment: Object.values(equipment).filter(Boolean), sourceHand: hand,
+    lostCards: trigger.continuation.lostCards, playerId: actor.id, hero: actor.hero,
+  }, trigger.resolvedEffectIds).some((option) => option.effectId === "lu_xun_second_wind")) return null;
+  const { canonicalResume } = trigger.continuation;
+  if (!paidCheckpointOwnershipIsDisjoint(snapshot, canonicalResume)) return null;
+  return {
+    actorId: actor.id, expectedPendingJson: authority.expectedPendingJson,
+    expectedSchedulingRevision: authority.expectedSchedulingRevision, nextPhase: "resolving" as const,
+    nextPendingJson: JSON.stringify(canonicalResume),
+  };
+}
+
+async function paidHandLossRestoreAllowed(snapshot: CanonicalSnapshot, input: CanonicalPaidHandLossRestoreInput): Promise<boolean> {
+  const { room, players } = snapshot;
+  if (!bindPaidHandLossRestore(snapshot, input) || input.expectedLogJson !== room.log_json
+    || !validLogJson(input.logJson) || input.logJson === room.log_json) return false;
+  const pending = parsePending(room.pending_json);
+  if (!pending) return false;
+  const semanticPending = JSON.stringify(omitFields(pending, ["deadline"]));
+  const [pendingHash, skillHash, handHash] = await Promise.all([
+    sha256Text(semanticPending), sha256Text(room.skill_state_json ?? ""),
+    sha256Text(players.map((player) => `${player.id}:${player.hand_json ?? "[]"}`).join("|")),
+  ]);
+  if (input.actionRevision !== [room.status, room.phase, room.turn_epoch, input.actorId, pendingHash, skillHash, handHash].join("|")) return false;
+  const unchangedSupply = input.deckJson === room.deck_json && input.discardJson === room.discard_json;
+  if (input.choice === "decline") return input.handJson === null && unchangedSupply;
+  if (input.choice !== "apply") return false;
+  const deck = cardsFromJson(room.deck_json ?? "[]");
+  const discard = cardsFromJson(room.discard_json ?? "[]");
+  if (!deck || !discard) return false;
+  if (!deck.length && !discard.length) return input.handJson === null && unchangedSupply;
+  const hand = cardsFromJson(input.handJson);
+  const nextDeck = cardsFromJson(input.deckJson);
+  if (!hand || hand.length !== 1 || !nextDeck) return false;
+  if (deck.length) return sameOrderedCards(hand, deck.slice(0, 1)) && sameOrderedCards(nextDeck, deck.slice(1))
+    && input.discardJson === room.discard_json;
+  return input.discardJson === "[]" && sameCardMultiset(discard, [...hand, ...nextDeck]);
+}
+
+function validLogJson(json: string): boolean {
+  try {
+    const value: unknown = JSON.parse(json);
+    return Array.isArray(value) && value.length > 0 && value.every((line) => typeof line === "string");
+  } catch { return false; }
+}
+
+async function sha256Text(value: string): Promise<string> {
+  const bytes = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function privateChoice(value: CanonicalPrivateSubmission): CanonicalPrivateSubmission | null {
@@ -473,14 +616,39 @@ function w05PlayAllowed(snapshot: CanonicalSnapshot,
 
   let expectedDiscard: Card[];
   if (input.mode === "equipment") {
-    if (input.targetId !== null || input.attackProviderId !== null || input.phase !== room.phase
-      || input.pendingJson !== null || input.skillStateJson !== room.skill_state_json
+    if (input.targetId !== null || input.attackProviderId !== null || input.skillStateJson !== room.skill_state_json
       || input.hp !== actor.hp || cardDefinition(card.kind).equipmentSlot === undefined) return false;
     const slot = cardDefinition(card.kind).equipmentSlot!;
     const replaced = equipment[slot];
     const expectedEquipment = { ...equipment, [slot]: card };
     const nextEquipment = equipmentZoneFor({ ...actor, equipment_json: input.equipmentJson });
     if (!nextEquipment || canonicalJson(nextEquipment) !== canonicalJson(expectedEquipment)) return false;
+    if (input.pendingJson !== null || input.phase !== room.phase) {
+      if (room.test_room !== 1 || actor.hero !== "lu-xun" || input.runtimeFence !== null
+        || hand.length !== 1 || nextHand.length !== 0 || replaced || input.phase !== "response"
+        || !["play", "play-struck"].includes(room.phase ?? "") || !input.pendingJson) return false;
+      const suspendedRoom = { ...room, phase: "response", pending_json: input.pendingJson };
+      const trigger = readPaidHandLossResume(suspendedRoom);
+      const checkpoint = trigger?.continuation.canonicalResume;
+      if (!trigger || !checkpoint || checkpoint.stage !== "phase_resume" || checkpoint.task.phase !== room.phase
+        || checkpoint.task.playerId !== actor.id || !checkpoint.rootEventId
+        || checkpoint.rootEventId !== checkpoint.paidEventId || trigger.actorId !== actor.id
+        || trigger.continuation.resumePhase !== "resolving"
+        || !sameOrderedCards(trigger.continuation.lostCards, hand)
+        || !getTriggeredEffects({ event: "hand_lost", sourceId: actor.id, sourceHand: nextHand,
+          sourceEquipment: Object.values(nextEquipment).filter((value): value is Card => Boolean(value)),
+          lostCards: hand, playerId: actor.id, hero: actor.hero }).some((option) => option.effectId === "lu_xun_second_wind")) return false;
+      const paidEvents = nextLog.flatMap((entry: unknown) => {
+        if (typeof entry !== "string" || !entry.startsWith("@card:")) return [];
+        try { return [JSON.parse(entry.slice(6)) as Record<string, unknown>]; } catch { return []; }
+      }).filter((event) => event.id === checkpoint.rootEventId);
+      const paid = paidEvents[0];
+      if (paidEvents.length !== 1 || paid?.action !== "equip" || paid.player !== actor.name
+        || canonicalJson(paid.card ?? null) !== canonicalJson(card)
+        || !paidCheckpointOwnershipIsDisjoint({ ...snapshot, room: suspendedRoom,
+          players: players.map((player) => player.id === actor.id
+            ? { ...player, hand_json: input.handJson, equipment_json: input.equipmentJson } : player) }, checkpoint)) return false;
+    }
     expectedDiscard = replaced ? [...discard, replaced] : [...discard];
   } else if (input.mode === "peach") {
     if (card.kind !== "Peach" || (actor.hp ?? 0) >= (actor.max_hp ?? 0)
@@ -1284,16 +1452,12 @@ function testPresetRosterAllowed(snapshot: CanonicalSnapshot, actorId: string, t
 }
 
 async function heroSelectionActionRevision(snapshot: CanonicalSnapshot, actorId: string): Promise<string> {
-  const hash = async (value: string) => {
-    const bytes = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-    return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
-  };
   const players = [...snapshot.players].sort((left, right) => left.seat - right.seat || left.id.localeCompare(right.id));
   const [pending, skill, hand, heroes] = await Promise.all([
-    hash(""),
-    hash(snapshot.room.skill_state_json ?? ""),
-    hash(players.map((player) => `${player.id}:${player.hand_json ?? "[]"}`).join("|")),
-    hash(players.filter((player) => player.seat >= 0).map((player) => `${player.id}:${player.hero ?? ""}`).join("|")),
+    sha256Text(""),
+    sha256Text(snapshot.room.skill_state_json ?? ""),
+    sha256Text(players.map((player) => `${player.id}:${player.hand_json ?? "[]"}`).join("|")),
+    sha256Text(players.filter((player) => player.seat >= 0).map((player) => `${player.id}:${player.hero ?? ""}`).join("|")),
   ]);
   return [snapshot.room.status, snapshot.room.phase ?? "", snapshot.room.turn_epoch ?? 0, actorId,
     pending, skill, hand, heroes].join("|");
@@ -1474,6 +1638,13 @@ async function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPe
     || control.scheduling_revision < 0 || control.projection_revision < 0
     || control.scheduling_revision > CANONICAL_MAX_COUNTER || control.projection_revision > CANONICAL_MAX_COUNTER) {
     return { ok: false, reason: "stale_snapshot" };
+  }
+  if (input.kind === "phase_resume") {
+    const bound = bindCanonicalPhaseResume(snapshot);
+    return bound && canonicalJson(bound) === canonicalJson(input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
+  }
+  if (input.kind === "w06_paid_hand_loss_restore") {
+    return await paidHandLossRestoreAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
   }
   if (input.kind === "w03_start_heroes") {
     const seated = players.filter((player) => player.seat >= 0).sort((left, right) => left.seat - right.seat);
@@ -1774,6 +1945,7 @@ function digestSnapshot(snapshot: CanonicalSnapshot, permit: CanonicalPermit): u
 }
 
 function normalizedInput(input: CanonicalOperationInput): unknown {
+  if (input.kind === "w06_paid_hand_loss_restore") return omitFields(input, ["tokenHash"]);
   if (input.kind === "w03_start_heroes") return {
     actorId: input.actorId, tokenHash: input.tokenHash, claim: input.claim,
     assignments: input.assignments.map(({ playerId, role, heroOptionIds }) => ({

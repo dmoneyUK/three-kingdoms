@@ -1,3 +1,4 @@
+import type { PaidPhaseResumeObligation } from "../app/api/rooms/canonical/obligations";
 import {
   BotProgressHttpError,
   type BotProgressNamespace,
@@ -5,7 +6,7 @@ import {
   type CanonicalPermitRuntimeSummary,
   type CanonicalPermitTransportBinding,
 } from "./bot-progress";
-import type { CanonicalOperationInput, CanonicalPermit, CanonicalPermitRow } from "../app/api/rooms/canonical/contracts";
+import { isSafeCounter, type CanonicalOperationInput, type CanonicalPermit, type CanonicalPermitRow } from "../app/api/rooms/canonical/contracts";
 import type { Card } from "../game/model";
 import { isTestHandPresetId, STANDARD_PRESET_CARD_KINDS } from "../game/test-hand-presets";
 import { IMPLEMENTED_STANDARD_HEROES } from "../game/heroes";
@@ -18,7 +19,7 @@ const CANONICAL_OPERATION_KINDS: ReadonlySet<CanonicalPermit["operationKind"]> =
   "f1.w01.join", "f1.test.w19.ready", "f1.test.w02.enable_all_bot", "f1.test.w02.add_test_seats",
   "f1.w02.add_bot", "f1.w02.remove_bot", "f1.test.w02.enable_test_room", "f1.test.w02.configure_test_hands",
   "f1.test.w07.shared_submission", "f1.test.w07.negation_submission", "f1.w03.start_heroes",
-  "f1.w03.choose_hero", "f1.w03.initial_deal", "f1.w04.transition", "f1.w05.play",
+  "f1.w03.choose_hero", "f1.w03.initial_deal", "f1.w04.transition", "f1.w05.play", "f1.w06.paid_hand_loss_restore", "f1.phase_resume",
 ]);
 
 export type CanonicalPermitEntry = {
@@ -28,7 +29,7 @@ export type CanonicalPermitEntry = {
 };
 
 export type CanonicalPermitDescriptor = {
-  kind: "no_obligation_lobby" | "w03_hero_selection" | "w03_initial_deal" | "w04_turn_progress" | "w05_play";
+  kind: "no_obligation_lobby" | "w03_hero_selection" | "w03_initial_deal" | "w04_turn_progress" | "w05_play" | "w05_paid_hand_loss" | "w06_phase_resume" | "phase_resume_play";
   schedulingRevision: number;
   projectionRevision: number;
 };
@@ -38,6 +39,81 @@ export type CanonicalPermitGrant = {
   permit: CanonicalPermit;
   summary: CanonicalPermitRuntimeSummary;
 };
+
+export type CanonicalServerTransport = {
+  transportGeneration: number;
+  retiredGeneration: number;
+  state: "idle" | "scheduled" | "issued" | "running" | "blocked";
+  ticketId: string | null;
+  issuedCoveredS: number | null;
+  ticketKind: "server" | null;
+  nextWake: { descriptor: PaidPhaseResumeObligation; dueAt: number; sourceSequence: number; sourceMutationId: string } | null;
+  run: { token: string; claimedAt: number; watchdogAt: number; claimedOrdinal: number; issuedS: number } | null;
+  sendAttempts: { ordinal: number; startedAt: number; completedAt: number | null; outcome: "pending" | "accepted" | "rejected" | "unknown" }[];
+  retryDue: number | null;
+  issuedAt: number | null;
+  finalGraceUntil: number | null;
+};
+
+export function initialCanonicalServerTransport(): CanonicalServerTransport {
+  return { transportGeneration: 0, retiredGeneration: 0, state: "idle", ticketId: null,
+    issuedCoveredS: null, ticketKind: null, nextWake: null, run: null, sendAttempts: [],
+    retryDue: null, issuedAt: null, finalGraceUntil: null };
+}
+
+function validServerTransport(value: unknown, roomUuid: string): value is CanonicalServerTransport {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  const uuid = (s: unknown) => typeof s === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(s);
+  const nullableTime = (n: unknown) => n === null || safeCounter(n);
+  if (!exactKeys(v, ["transportGeneration","retiredGeneration","state","ticketId","issuedCoveredS","ticketKind",
+    "nextWake","run","sendAttempts","retryDue","issuedAt","finalGraceUntil"])
+    || !safeCounter(v.transportGeneration) || !safeCounter(v.retiredGeneration)
+    || v.retiredGeneration > v.transportGeneration || !["idle","scheduled","issued","running","blocked"].includes(String(v.state))
+    || v.ticketId !== null && !uuid(v.ticketId) || v.issuedCoveredS !== null && (!safeCounter(v.issuedCoveredS) || v.issuedCoveredS < 1)
+    || v.ticketKind !== null && v.ticketKind !== "server" || !nullableTime(v.retryDue)
+    || !nullableTime(v.issuedAt) || !nullableTime(v.finalGraceUntil) || !Array.isArray(v.sendAttempts) || v.sendAttempts.length > 3) return false;
+  if (v.nextWake !== null) {
+    const w = v.nextWake as Record<string, unknown>;
+    if (!w || typeof w !== "object" || !exactKeys(w, ["descriptor","dueAt","sourceSequence","sourceMutationId"])
+      || !safeCounter(w.dueAt) || !safeCounter(w.sourceSequence) || w.sourceSequence < 1
+      || typeof w.sourceMutationId !== "string" || !new RegExp(`^${w.sourceSequence}:[0-9a-f]{32}$`).test(w.sourceMutationId)) return false;
+    const d = w.descriptor as Record<string, unknown>;
+    if (!d || typeof d !== "object" || !exactKeys(d, ["kind","operation","roomUuid","turnEpoch","turnSeat","actorId",
+      "actionRevision","phase","observedS","observedP","checkpointId","paidEventId","checkpointRef"])
+      || d.kind !== "server_immediate" || d.operation !== "phase_resume" || d.roomUuid !== roomUuid
+      || !safeCounter(d.turnEpoch) || !safeCounter(d.turnSeat) || !uuid(d.actorId) || !uuid(d.checkpointId)
+      || typeof d.paidEventId !== "string" || !uuid(d.paidEventId) || typeof d.actionRevision !== "string"
+      || !d.actionRevision || d.actionRevision.length > 512 || !["play","play-struck"].includes(String(d.phase))
+      || !safeCounter(d.observedS) || !safeCounter(d.observedP)
+      || typeof d.checkpointRef !== "string" || !/^[0-9a-f]{64}$/.test(d.checkpointRef)) return false;
+  }
+  for (let i = 0; i < v.sendAttempts.length; i++) {
+    const a = v.sendAttempts[i] as Record<string, unknown>;
+    if (!a || typeof a !== "object" || !exactKeys(a, ["ordinal","startedAt","completedAt","outcome"])
+      || a.ordinal !== i + 1 || !safeCounter(a.startedAt) || !nullableTime(a.completedAt)
+      || !["pending","accepted","rejected","unknown"].includes(String(a.outcome))
+      || (a.outcome === "pending") !== (a.completedAt === null)) return false;
+  }
+  if (v.run !== null) {
+    const r = v.run as Record<string, unknown>;
+    if (!r || typeof r !== "object" || !exactKeys(r, ["token","claimedAt","watchdogAt","claimedOrdinal","issuedS"])
+      || !uuid(r.token) || !safeCounter(r.claimedAt) || !safeCounter(r.watchdogAt) || !safeCounter(r.issuedS)
+      || !safeCounter(r.claimedOrdinal) || r.claimedOrdinal < 1 || r.claimedOrdinal > v.sendAttempts.length) return false;
+  }
+  if (v.state === "idle") return v.nextWake === null && v.ticketId === null && v.run === null
+    && v.issuedCoveredS === null && v.ticketKind === null && !v.sendAttempts.length
+    && v.retryDue === null && v.issuedAt === null && v.finalGraceUntil === null
+    && v.retiredGeneration === v.transportGeneration;
+  if (v.state === "scheduled") return v.nextWake !== null && v.ticketId === null && v.run === null
+    && v.issuedCoveredS === null && v.ticketKind === null && !v.sendAttempts.length
+    && v.retryDue === null && v.issuedAt === null && v.finalGraceUntil === null
+    && v.retiredGeneration === v.transportGeneration;
+  if (v.state === "blocked") return true;
+  return v.nextWake !== null && v.ticketId !== null && v.issuedCoveredS !== null && v.ticketKind === "server"
+    && v.issuedAt !== null && v.sendAttempts.length > 0 && v.retiredGeneration < v.transportGeneration
+    && (v.state === "running" ? v.run !== null : v.run === null);
+}
 
 export type StoredCanonicalPermitState = {
   version: 1;
@@ -55,6 +131,7 @@ export type StoredCanonicalPermitState = {
   recoveryDue: number | null;
   failures: number;
   blocked: boolean;
+  serverTransport?: CanonicalServerTransport;
 };
 
 function safeCounter(value: unknown): value is number {
@@ -69,7 +146,9 @@ export function canonicalPermitRecord(value: unknown, identity: BotRoomIdentity)
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   if (!exactKeys(record, ["version", "roomUuid", "roomCode", "initState", "generation", "allocatedHigh",
-    "coveredThrough", "confirmedAckThrough", "coveredS", "entries", "descriptor", "ackPending", "recoveryDue", "failures", "blocked"])
+    "coveredThrough", "confirmedAckThrough", "coveredS", "entries", "descriptor", "ackPending", "recoveryDue", "failures", "blocked",
+    ...(Object.hasOwn(record, "serverTransport") ? ["serverTransport"] : [])])
+    || Object.hasOwn(record, "serverTransport") && !validServerTransport(record.serverTransport, identity.roomId)
     || record.version !== 1 || record.roomUuid !== identity.roomId || record.roomCode !== identity.roomCode
     || !["awaiting_latch", "ready", "blocked"].includes(String(record.initState))
     || record.blocked !== (record.initState === "blocked")
@@ -80,7 +159,7 @@ export function canonicalPermitRecord(value: unknown, identity: BotRoomIdentity)
     || !Array.isArray(record.entries) || record.entries.length > 32
     || !record.descriptor || typeof record.descriptor !== "object" || Array.isArray(record.descriptor)
     || !exactKeys(record.descriptor as Record<string, unknown>, ["kind", "schedulingRevision", "projectionRevision"])
-    || !["no_obligation_lobby", "w03_hero_selection", "w03_initial_deal", "w04_turn_progress", "w05_play"]
+    || !["no_obligation_lobby", "w03_hero_selection", "w03_initial_deal", "w04_turn_progress", "w05_play", "w05_paid_hand_loss", "w06_phase_resume", "phase_resume_play"]
       .includes(String((record.descriptor as Record<string, unknown>).kind))
     || !safeCounter((record.descriptor as Record<string, unknown>).schedulingRevision)
     || !safeCounter((record.descriptor as Record<string, unknown>).projectionRevision)
@@ -123,6 +202,13 @@ export function canonicalPermitNextAlarmAt(record: StoredCanonicalPermitState, n
     .filter((entry) => entry.expiresAt > now || record.recoveryDue === null)
     .map((entry) => Math.max(now, entry.expiresAt));
   if (record.recoveryDue !== null) deadlines.push(record.recoveryDue);
+  const transport = record.serverTransport;
+  if (transport && !record.blocked && transport.state !== "blocked") {
+    if (transport.state === "scheduled" && transport.nextWake && !record.ackPending
+      && record.confirmedAckThrough >= transport.nextWake.sourceSequence) deadlines.push(transport.nextWake.dueAt);
+    if (transport.state === "issued" && transport.retryDue !== null) deadlines.push(transport.retryDue);
+    if (transport.state === "running" && transport.run) deadlines.push(transport.run.watchdogAt);
+  }
   return deadlines.length ? Math.min(...deadlines) : null;
 }
 
@@ -157,6 +243,8 @@ export function canonicalPermitOperationKind(operation: CanonicalOperationInput)
     w05_play: "f1.w05.play",
     w05_stratagem_root: "f1.w05.play",
     w05_stratagem_continue: "f1.w05.play",
+    w06_paid_hand_loss_restore: "f1.w06.paid_hand_loss_restore",
+    phase_resume: "f1.phase_resume",
   };
   return operationKinds[operation.kind];
 }
@@ -534,6 +622,25 @@ function parseCanonicalW05StratagemContinue(value: Record<string, unknown>): Ext
     handJson: value.handJson, judgementJson: value.judgementJson, runtimeFence };
 }
 
+function parseCanonicalPaidHandLossRestore(value: Record<string, unknown>): Extract<CanonicalOperationInput, { kind: "w06_paid_hand_loss_restore" }> | null {
+  if (!exactRecord(value, ["kind", "choice", "actorId", "tokenHash", "actionRevision", "expectedPendingJson",
+    "expectedSchedulingRevision", "expectedLogJson", "handJson", "deckJson", "discardJson", "logJson"])
+    || value.kind !== "w06_paid_hand_loss_restore" || (value.choice !== "apply" && value.choice !== "decline")
+    || typeof value.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(value.actorId)
+    || typeof value.tokenHash !== "string" || !/^[0-9a-f]{64}$/.test(value.tokenHash)
+    || typeof value.actionRevision !== "string" || !value.actionRevision || value.actionRevision.length > 512
+    || typeof value.expectedPendingJson !== "string" || !value.expectedPendingJson || value.expectedPendingJson.length > 100_000
+    || typeof value.expectedSchedulingRevision !== "number" || !isSafeCounter(value.expectedSchedulingRevision)
+    || (value.expectedLogJson !== null && typeof value.expectedLogJson !== "string")
+    || (value.handJson !== null && typeof value.handJson !== "string")
+    || (value.deckJson !== null && typeof value.deckJson !== "string")
+    || (value.discardJson !== null && typeof value.discardJson !== "string") || typeof value.logJson !== "string") return null;
+  return { kind: value.kind, choice: value.choice, actorId: value.actorId, tokenHash: value.tokenHash,
+    actionRevision: value.actionRevision, expectedPendingJson: value.expectedPendingJson,
+    expectedSchedulingRevision: value.expectedSchedulingRevision, expectedLogJson: value.expectedLogJson,
+    handJson: value.handJson, deckJson: value.deckJson, discardJson: value.discardJson, logJson: value.logJson };
+}
+
 /** Accepts only the existing fixed canonical operation inputs; callers never supply SQL or tuple fields. */
 export function parseCanonicalOperationInput(value: unknown): CanonicalOperationInput | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -542,6 +649,20 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
   if (operation.kind === "w05_play") return parseCanonicalW05Play(operation);
   if (operation.kind === "w05_stratagem_root") return parseCanonicalW05StratagemRoot(operation);
   if (operation.kind === "w05_stratagem_continue") return parseCanonicalW05StratagemContinue(operation);
+  if (operation.kind === "w06_paid_hand_loss_restore") return parseCanonicalPaidHandLossRestore(operation);
+  if (operation.kind === "phase_resume") {
+    if (!exactRecord(operation, ["kind", "actorId", "checkpointId", "paidEventId", "expectedPendingJson",
+      "expectedSchedulingRevision", "expectedProjectionRevision", "turnEpoch", "turnSeat", "phase"])
+      || typeof operation.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.actorId)
+      || typeof operation.checkpointId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.checkpointId)
+      || typeof operation.paidEventId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.paidEventId)
+      || typeof operation.expectedPendingJson !== "string" || !operation.expectedPendingJson
+      || operation.expectedPendingJson.length > 100_000 || !isSafeCounter(operation.expectedSchedulingRevision)
+      || !isSafeCounter(operation.expectedProjectionRevision) || !isSafeCounter(operation.turnEpoch)
+      || !Number.isSafeInteger(operation.turnSeat) || (operation.turnSeat as number) < 0 || (operation.turnSeat as number) >= 6
+      || operation.phase !== "play" && operation.phase !== "play-struck") return null;
+    return operation as unknown as Extract<CanonicalOperationInput, { kind: "phase_resume" }>;
+  }
   if (operation.kind === "w03_start_heroes") {
     const heroIds = new Set(IMPLEMENTED_STANDARD_HEROES.map((hero) => hero.id));
     if (!exactRecord(operation, ["kind", "actorId", "tokenHash", "claim", "assignments", "activeRoomCutoff"])
@@ -822,9 +943,7 @@ export function createCanonicalPermitTransport(namespace: BotProgressNamespace):
         || permit.roomUuid !== identity.roomId || !Number.isSafeInteger(permit.sequence) || permit.sequence < 1
         || !new RegExp(`^${permit.sequence}:[0-9a-f]{32}$`).test(permit.mutationId)
         || !/^[0-9a-f]{64}$/.test(permit.intentDigest)
-        || !["f1.w01.join", "f1.test.w19.ready", "f1.test.w02.enable_all_bot", "f1.test.w02.add_test_seats", "f1.w02.add_bot", "f1.w02.remove_bot",
-          "f1.test.w02.enable_test_room", "f1.test.w02.configure_test_hands", "f1.test.w07.shared_submission", "f1.test.w07.negation_submission", "f1.w03.start_heroes", "f1.w03.choose_hero", "f1.w03.initial_deal", "f1.w04.transition", "f1.w05.play"]
-          .includes(permit.operationKind)) throw new Error("canonical_permit_invalid_grant");
+        || !CANONICAL_OPERATION_KINDS.has(permit.operationKind)) throw new Error("canonical_permit_invalid_grant");
       return { kind: "registered", permit, summary };
     },
     async reconcile(identity) {
