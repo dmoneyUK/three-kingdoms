@@ -423,10 +423,16 @@ test("U2-T06 invalid and oversized JSON admission releases only its exact reserv
   assert.equal(JSON.stringify(small.stats()).includes("kept"), false);
 });
 
-test("U2-T07 cache stays inert in production and runs through the existing Fast contract suite", () => {
+test("U2-T07 cache stays within the protected route adapter and runs through the existing Fast contract suite", () => {
   const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+  const route = read("../app/api/rooms/route.ts");
+  const cacheImport = 'import { ViewerCoreCache } from "./projection-cache";';
+  const cacheInstance = "const protectedRoomCache = new ViewerCoreCache();";
+  assert.equal(route.split(cacheImport).length - 1, 1);
+  assert.equal(route.split(cacheInstance).length - 1, 1);
+  assert.equal((route.match(/cache: protectedRoomCache,\s*project:/g) ?? []).length, 1);
+  assert.doesNotMatch(route.replace(cacheImport, "").replace(cacheInstance, ""), /projection-cache|ViewerCoreCache|ViewerCoreTicket/);
   const productionFiles = [
-    "../app/api/rooms/route.ts",
     "../app/api/rooms/read-snapshot.ts",
     "../app/room-session/room-command-gateway.ts",
     "../worker/index.ts",
