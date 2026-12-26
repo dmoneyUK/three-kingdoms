@@ -217,7 +217,7 @@ export type StoredCanonicalPermitState = {
   recoveryDue: number | null;
   failures: number;
   blocked: boolean;
-  serverTransport?: CanonicalServerTransport;
+  serverTransport: CanonicalServerTransport;
 };
 
 function safeCounter(value: unknown): value is number {
@@ -232,9 +232,8 @@ export function canonicalPermitRecord(value: unknown, identity: BotRoomIdentity)
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   if (!exactKeys(record, ["version", "roomUuid", "roomCode", "initState", "generation", "allocatedHigh",
-    "coveredThrough", "confirmedAckThrough", "coveredS", "entries", "descriptor", "ackPending", "recoveryDue", "failures", "blocked",
-    ...(Object.hasOwn(record, "serverTransport") ? ["serverTransport"] : [])])
-    || Object.hasOwn(record, "serverTransport") && !validServerTransport(record.serverTransport, identity.roomId)
+    "coveredThrough", "confirmedAckThrough", "coveredS", "entries", "descriptor", "ackPending", "recoveryDue", "failures", "blocked", "serverTransport"])
+    || !validServerTransport(record.serverTransport, identity.roomId)
     || record.version !== 1 || record.roomUuid !== identity.roomId || record.roomCode !== identity.roomCode
     || !["awaiting_latch", "ready", "blocked"].includes(String(record.initState))
     || record.blocked !== (record.initState === "blocked")
@@ -283,12 +282,12 @@ export function canonicalPermitRecord(value: unknown, identity: BotRoomIdentity)
   return record as unknown as StoredCanonicalPermitState;
 }
 
-export function canonicalPermitNextAlarmAt(record: StoredCanonicalPermitState, now = 0): number | null {
+export function canonicalPermitNextAlarmAt(record: StoredCanonicalPermitState, now = 0, includeTransport = true): number | null {
   const deadlines = record.entries.filter((entry) => entry.disposition === "allocated" || entry.disposition === "registered")
     .filter((entry) => entry.expiresAt > now || record.recoveryDue === null)
     .map((entry) => Math.max(now, entry.expiresAt));
   if (record.recoveryDue !== null) deadlines.push(record.recoveryDue);
-  const transport = record.serverTransport;
+  const transport = includeTransport ? record.serverTransport : null;
   if (transport && !record.blocked && transport.state !== "blocked") {
     if (transport.state === "scheduled" && transport.nextWake && !record.ackPending
       && record.confirmedAckThrough === record.coveredThrough) deadlines.push(transport.nextWake.dueAt);

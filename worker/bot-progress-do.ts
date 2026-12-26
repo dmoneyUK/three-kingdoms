@@ -1889,7 +1889,7 @@ export class BotProgressAlarm {
             state: "scheduled", nextWake: { ...transport.nextWake, dueAt: this.now() } };
         }
         if (coverageKind === "w06_phase_resume" && resumeObligation && lastPermit?.operationKind === "f1.w06.paid_hand_loss_restore") {
-          const transport = current.serverTransport ?? initialCanonicalServerTransport();
+          const transport = current.serverTransport;
           if (transport.state !== "idle" && transport.state !== "scheduled") return null;
           next.serverTransport = { ...transport, state: "scheduled", nextWake: {
             descriptor: resumeObligation, dueAt: this.now() } };
@@ -2317,7 +2317,7 @@ export class BotProgressAlarm {
     // A corrupt private owner is never normalized from v2 or inferred as idle.
     if (!record || record.blocked || record.initState === "blocked") return;
     const now = this.now();
-    const f1AlarmAt = canonicalPermitNextAlarmAt({ ...record, serverTransport: undefined }, now);
+    const f1AlarmAt = canonicalPermitNextAlarmAt(record, now, false);
     if (f1AlarmAt !== null && f1AlarmAt <= now) {
       // Re-arm a durable watchdog before any D1 work. An exception, lost
       // response or Worker shutdown after this point therefore remains

@@ -1,7 +1,7 @@
 import test from "node:test";
 import { isCanonicalTransportTicket } from "../../worker/bot-progress.ts";
 import { BotProgressAlarm } from "../../worker/bot-progress-do.ts";
-import { CANONICAL_PERMIT_STORAGE_KEY, initialCanonicalServerTransport, validServerTransport } from "../../worker/canonical-permits.ts";
+import { CANONICAL_PERMIT_STORAGE_KEY, canonicalPermitRecord, initialCanonicalServerTransport, validServerTransport } from "../../worker/canonical-permits.ts";
 import {
   assert, card, query, quote, request, requestAndSettle, runBotScheduler, runBotStep,
   setDeck, setEquipment, setHand, setJudgement, setTurn, roomCardCount, sql, state,
@@ -52,6 +52,9 @@ test("FND-CONT-01B1 durable transport preserves ordinal receipts and one Alarm a
   } } };
   const owner = () => new BotProgressAlarm({ storage }, env, { now: () => now, uuid });
   const read = () => data.get(CANONICAL_PERMIT_STORAGE_KEY).serverTransport;
+  const withoutTransport = { ...data.get(CANONICAL_PERMIT_STORAGE_KEY) };
+  delete withoutTransport.serverTransport;
+  assert.equal(canonicalPermitRecord(withoutTransport, { roomId, roomCode }), null, "missing transport cannot reset its generation");
   const protectedBefore = JSON.stringify(data.get(CANONICAL_PERMIT_STORAGE_KEY));
   const legacyStop = await owner().fetch(new Request("https://bot-progress.invalid/request-stop", {
     method: "POST", body: JSON.stringify({ roomId, roomCode }),
