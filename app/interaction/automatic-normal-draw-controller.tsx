@@ -59,6 +59,7 @@ function useAutomaticNormalDraw({
 }: AutomaticNormalDrawProps) {
   const attemptRef = useRef<AutomaticDrawAttempt | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const waitingForClockRef = useRef(false);
   const mountedRef = useRef(true);
   const [attemptVersion, setAttemptVersion] = useState(0);
   const latestRoomRef = useRef(room);
@@ -91,7 +92,9 @@ function useAutomaticNormalDraw({
   useEffect(() => actionClock?.subscribe(() => {
     const attempt = attemptRef.current;
     const reading = actionClock.read();
-    if (attempt?.phase === "awaiting" && reading && reading.serverEpochMs > attempt.lastAttemptServerNow) {
+    if (reading && (waitingForClockRef.current
+      || attempt?.phase === "awaiting" && reading.serverEpochMs > attempt.lastAttemptServerNow)) {
+      waitingForClockRef.current = false;
       setAttemptVersion((version) => version + 1);
     }
   }), [actionClock]);
@@ -110,6 +113,7 @@ function useAutomaticNormalDraw({
       if (timerRef.current) clearTimeout(timerRef.current);
       timerRef.current = null;
       attemptRef.current = null;
+      waitingForClockRef.current = false;
       return;
     }
     if (attemptRef.current?.identity !== identity) {
@@ -120,11 +124,13 @@ function useAutomaticNormalDraw({
     const attempt = attemptRef.current;
     const reading = actionClock?.read();
     if (actionClock && !reading) {
+      waitingForClockRef.current = true;
       if (!busy && attempt.phase !== "sending" && attempt.phase !== "done" && attempt.phase !== "exhausted") {
         actionClock.recover();
       }
       return;
     }
+    waitingForClockRef.current = false;
     const plan = prepareAutomaticDrawAttempt(attempt, {
       identity,
       busy,
@@ -141,6 +147,7 @@ function useAutomaticNormalDraw({
       const latestRoom = actionClock ? actionClock.getRoom() : latestRoomRef.current;
       const latestReading = actionClock?.read();
       if (!latestRoom || actionClock && (!latestReading || latestReading.generation !== clockGeneration)) {
+        if (latestRoom && actionClock && !latestReading) waitingForClockRef.current = true;
         attempt.phase = attempt.requests === 0 ? "idle" : "awaiting";
         if (actionClock && !latestReading) actionClock.recover();
         return;
