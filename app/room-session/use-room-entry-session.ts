@@ -3,7 +3,7 @@ import type { GameplayAction } from "../../game/protocol.js";
 import { runSharedResponseExpiryAttempt } from "../../game/shared-response-expiry";
 import { shouldAcceptPublicPresentationTurn, type PublicPresentationTurnViewer } from "../../game/public-presentation-turn";
 import type { Room } from "./room-contracts";
-import { isLocalDrawTwoNegation, isLocalDrawTwoPostHint, isLocalDrawTwoSuccessor, isLocalEightTrigramsPostHint, isLocalEightTrigramsResponsePostHint, isLocalEightTrigramsResponseSuccessor, isLocalEightTrigramsSuccessor, isLocalEightTrigramsWindow, isLocalGuoJiaPostHint, isLocalGuoJiaSuccessor, isLocalJijiangDamagePostHint, isLocalJijiangDamageSuccessor, isLocalJijiangDodge, isLocalJijiangDodgeSuccessor, isLocalLightningPostHint, isLocalLightningSuccessor, localRoomReadCapability, isLocalKirinPending, isLocalKirinPostHint, isLocalKirinSuccessor } from "./local-room-read-capability";
+import { isLocalDrawTwoNegation, isLocalDrawTwoPostHint, isLocalDrawTwoSuccessor, isLocalEightTrigramsPostHint, isLocalEightTrigramsResponsePostHint, isLocalEightTrigramsResponseSuccessor, isLocalEightTrigramsSuccessor, isLocalEightTrigramsWindow, isLocalGuoJiaPostHint, isLocalGuoJiaSuccessor, isLocalJijiangDamagePostHint, isLocalJijiangDamageSuccessor, isLocalJijiangDodge, isLocalJijiangDodgeSuccessor, isLocalLightningPostHint, isLocalLightningSuccessor, localRoomReadCapability, isLocalKirinPending, isLocalKirinPostHint, isLocalKirinSuccessor, isLocalBumperHarvestFinalHold, isLocalBumperHarvestSuccessor, localBumperHarvestFinalHoldIdentity } from "./local-room-read-capability";
 import { resolveTestControllerHeroViewer, RoomCommandGateway, type RoomSessionView, type TestControllerHeroViewerReturn } from "./room-command-gateway";
 import { RoomSessionStore, useRoomActionClock, type RoomActionClock } from "./room-session-store";
 import { reducePublicGameHistory } from "./public-game-history";
@@ -117,6 +117,7 @@ export function useRoomEntrySession(): RoomEntrySession {
       readCapability: (candidate) => localRoomReadCapability(candidate ?? roomSessionStore.getSnapshot()),
       allowLegacyDrawTwoRead: (candidate) => isLocalDrawTwoNegation(candidate ?? null),
       allowLegacyEightTrigramsRead: (candidate) => isLocalEightTrigramsWindow(candidate ?? null),
+      allowLegacyHarvestRead: (candidate) => isLocalBumperHarvestFinalHold(candidate ?? null),
       canRefreshLocalJijiangDodgeFromPost: (current, candidate, view) => {
         const pair = roomSessionStore.getPairedSnapshot();
         return pair.room === current && view.active && Boolean(view.instance) && view.roomCode === current.code
@@ -190,7 +191,8 @@ export function useRoomEntrySession(): RoomEntrySession {
         return Boolean(view.instance && view.active && view.viewerId === current?.meId && view.roomCode === current?.code
           && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
           && pair.sessionView.viewerId === view.viewerId)
-          && (isLocalJijiangDodgeSuccessor(current, candidate) || isLocalDrawTwoSuccessor(current, candidate));
+          && (isLocalJijiangDodgeSuccessor(current, candidate) || isLocalDrawTwoSuccessor(current, candidate)
+            || isLocalBumperHarvestSuccessor(current, candidate));
       },
     });
   });
@@ -410,7 +412,7 @@ export function useRoomEntrySession(): RoomEntrySession {
   const refreshClock = useCallback(() => fetchRoom({ forceFresh: true, reason: "room-clock-recovery" }), [fetchRoom]);
   const { clock: actionClock } = useRoomActionClock(
     roomSessionStore, sessionView, refreshClock, localRoomReadCapability(room) === "local-coherent"
-      && (!isLocalDrawTwoNegation(room) || sessionView.instance !== null),
+      && (!(isLocalDrawTwoNegation(room) || isLocalBumperHarvestFinalHold(room)) || sessionView.instance !== null),
   );
 
   const advanceTimers = useCallback(() => sharedResponseExpiryAdvanceRef.current(), []);
@@ -467,6 +469,7 @@ export function useRoomDeadlineWatchers({
   const harvestDeadline = room?.pendingHarvest?.complete ? room.pendingHarvest.countdownUntil : 0;
   const harvestComplete = room?.phase === "response" && room.pendingHarvest?.complete === true;
   const harvestRevealEventId = room?.pendingHarvest?.revealEventId ?? "";
+  const harvestProofIdentity = localBumperHarvestFinalHoldIdentity(room);
   useEffect(() => {
     if (!roomCode || !sessionView.active || !harvestComplete || !harvestDeadline
       || actionClock && !harvestRevealEventId) {
@@ -508,10 +511,10 @@ export function useRoomDeadlineWatchers({
       }, Math.max(0, actionClock ? Math.ceil(delay) : delay));
       watcher!.timer = timer;
     };
-    const scheduleRetry = () => {
+    const scheduleRetry = (observingServer = false) => {
       watcher!.attempt += 1;
       const delay = retryDelays[Math.min(watcher!.attempt - 1, retryDelays.length - 1)];
-      console.warn(`Harvest completion state could not be confirmed; the next room check is in ${delay} ms.`);
+      if (!observingServer) console.warn(`Harvest completion state could not be confirmed; the next room check is in ${delay} ms.`);
       schedule(delay);
     };
     const refresh = () => fetchRoom({ viewerId, forceFresh: true, reason: "harvest-deadline" });
@@ -532,6 +535,14 @@ export function useRoomDeadlineWatchers({
         }
         if (!sameExpiredHarvest(fresh)) return;
         if (!checkRoomDeadline(actionClock, undefined, harvestDeadline, schedule)) return;
+        // A negotiated instance and scoped clock establish the protected
+        // session. Only the same proven terminal result is server-owned.
+        if (sessionView.instance && sessionView.viewerId === fresh.meId && actionClock?.getRoom() === fresh
+          && actionClock.read() && harvestProofIdentity
+          && localBumperHarvestFinalHoldIdentity(fresh) === harvestProofIdentity) {
+          scheduleRetry(true);
+          return;
+        }
         await advanceTimers();
         const after = await refresh();
         if (!isCurrent()) return;
@@ -567,7 +578,7 @@ export function useRoomDeadlineWatchers({
   // Only the final result-hold deadline advances Harvest state. Each attempt
   // first refreshes authoritative room state and retries only the same expired
   // completion. Chooser countdown expiry never selects a card automatically.
-  }, [actionClock, advanceTimers, roomCode, sessionView.active, sessionView.epoch, sessionView.instance, sessionView.viewerId, pageVisible, harvestComplete, harvestDeadline, harvestRevealEventId, room?.meId, fetchRoom]);
+  }, [actionClock, advanceTimers, roomCode, sessionView.active, sessionView.epoch, sessionView.instance, sessionView.viewerId, pageVisible, harvestComplete, harvestDeadline, harvestRevealEventId, harvestProofIdentity, room?.meId, fetchRoom]);
   const sharedWindow = room?.presentationV2?.sharedResponseWindow ?? room?.presentationSnapshot?.sharedResponseWindow;
   useEffect(() => {
     const validWindow = roomCode && sessionView.active && sharedWindow?.semantics === "PROVEN"
