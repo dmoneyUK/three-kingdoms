@@ -247,6 +247,7 @@ export type CanonicalOperationKind =
   | "f1.w11.axe"
   | "f1.w11.axe_resume"
   | "f1.w05.yin_yang_choice"
+  | "f1.w11.green_dragon"
   | "f1.w08.window_claim"
   | "f1.w09.window_settle"
   | "f1.w09.harvest_step"
@@ -432,6 +433,14 @@ export type CanonicalYinYangInput = {
   phase: "response"; pendingJson: string; deckJson: string; discardJson: string;
   sourceHandJson: string; targetHandJson: string; logJson: string; causalEnvelopeJson: string;
   ids: { event: string; notice: string; finish: string };
+};
+
+export type CanonicalGreenDragonInput = Omit<CanonicalAxeInput, "kind" | "stage" | "cardIds" | "equipmentJson" | "phase" | "ids"> & {
+  kind: "w11_green_dragon";
+  stage: "open" | "apply" | "decline" | "hit";
+  ids: { event: string; notice: string; finish: string; checkpoint: string; frame: string; interaction: string };
+  attackCardId: string | null;
+  phase: "response" | "play" | "play-struck";
 };
 
 export type CanonicalW05InfluencingAttackInput = {
@@ -622,6 +631,7 @@ export type CanonicalOperationInput =
   | CanonicalFrostSwordInput
   | CanonicalAxeInput
   | CanonicalYinYangInput
+  | CanonicalGreenDragonInput
   | CanonicalW05InfluencingAttackInput
   | CanonicalW08WindowClaimInput
   | CanonicalW09WindowSettleInput

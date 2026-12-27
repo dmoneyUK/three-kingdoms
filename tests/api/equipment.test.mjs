@@ -2470,3 +2470,82 @@ registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Yin-Yang Swords resolves 
     assert.equal(protectedCounters(game.roomId).split(":").map(Number).every((v, i) => v === after[i]), true, "replay does not commit");
   }
 });
+
+registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Green Dragon Blade follows a Dodge or declines", { timeout: 120_000 }, async () => {
+  for (const choice of ["apply", "decline"]) {
+    const heroes = { 0: "sun-quan", 1: "guan-yu", 2: "zhang-fei", 3: "liu-bei" };
+    const hands = { 0: ["GreenDragonBlade", "Attack", "Attack", "Peach"],
+      1: ["Attack", "Dodge", "Peach", "Duel"], 2: ["Attack", "Dodge", "Peach", "Duel"],
+      3: ["Shadowrunner", "Attack", "Dodge", "Peach"] };
+    let game, rows;
+    for (let attempt = 0; attempt < 24; attempt += 1) {
+      game = await createProtectedPlayGame("Protected Green Dragon " + choice, hands, heroes);
+      rows = protectedRows(game.roomId);
+      if (rows.some(player => player.seat === 3 && player.role === "Lord")) break;
+    }
+    assert.equal(rows.some(player => player.seat === 3 && player.role === "Lord"), true, "a fresh lawful fixture starts with the target as Lord");
+    const target = rows.find(player => player.seat === 3), source = rows.find(player => player.seat === 0);
+    const hand = id => JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(id)}`));
+    const cardOf = (id, kind) => hand(id).find(card => card.kind === kind);
+    const send = async (action, actor, values = {}) => {
+      const token = game.tokensByPlayer.get(actor.id);
+      const view = await state(game.code, token, false, actor.id);
+      assert.equal(view.status, 200, "the controlled actor has a lawful view");
+      return requestOnce(action, { code: game.code, token, ...values, context: {
+        actionRevision: view.data.actionRevision, meId: actor.id, phase: view.data.phase,
+        pendingKind: view.data.pending?.kind ?? null, actorId: view.data.actionPlayerId } });
+    };
+    const ok = (response, label) => assert.equal(response.status, 200, protectedDiagnostic(label, response));
+    await enterProtectedPlayPhase(game, target.id);
+    ok(await send("play_card", target, { cardId: cardOf(target.id, "Shadowrunner").id }), "equip target mount");
+    ok(await send("end_turn", target), "end Lord turn");
+    const untilSource = Date.now() + 15_000;
+    while (Date.now() < untilSource && query(`SELECT phase='draw' AND turn_seat=0 FROM rooms WHERE id=${quote(game.roomId)}`) !== "1") {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.equal(query(`SELECT phase='draw' AND turn_seat=0 FROM rooms WHERE id=${quote(game.roomId)}`) === "1", true, "attacker begins the next turn");
+    await enterProtectedPlayPhase(game, source.id);
+    const blade = cardOf(source.id, "GreenDragonBlade");
+    const attacks = hand(source.id).filter(card => card.kind === "Attack");
+    assert.equal(Boolean(blade && attacks.length === 2), true, "the source owns the blade and two physical Attacks");
+    const [original, follow] = attacks;
+    ok(await send("play_card", source, { cardId: blade.id }), "equip Green Dragon Blade");
+    ok(await send("play_card", source, { cardId: original.id, targetId: target.id }), "play original Attack");
+    const dodge = cardOf(target.id, "Dodge");
+    const hp = Number(query(`SELECT hp FROM players WHERE id=${quote(target.id)}`));
+    const before = protectedCounters(game.roomId).split(":").map(Number);
+    ok(await send("respond", target, { providerId: "card", cardId: dodge.id }), "play physical Dodge");
+    const pending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(game.roomId)}`));
+    assert.equal(pending?.kind === "trigger" && pending.event === "attack_dodged" && pending.actorId === source.id
+      && pending.continuation?.targetId === target.id, true, "the original attacker owns the optional follow-up");
+    ok(await send(choice === "apply" ? "trigger" : "decline_trigger", source, choice === "apply"
+      ? { providerId: "green_dragon_blade_attack_dodged", cardId: follow.id, cardIds: [follow.id] } : {}), "resolve Green Dragon choice");
+    if (choice === "apply") {
+      const response = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(game.roomId)}`));
+      assert.equal(response?.kind === "response" && response.actorId === target.id && response.continuation?.kind === "attack"
+        && response.continuation?.damageCards?.[0]?.id === follow.id, true, "the follow-up opens the real target response");
+      ok(await send("decline_response", target), "decline the follow-up Dodge");
+    }
+    const until = Date.now() + 15_000;
+    let after = [];
+    while (Date.now() < until) {
+      if (query(`SELECT phase IN ('play','play-struck') AND pending_json IS NULL AND turn_seat=0 FROM rooms WHERE id=${quote(game.roomId)}`) === "1") {
+        after = protectedCounters(game.roomId).split(":").map(Number);
+        if (after.length === 5 && after.every((value, index) => value - before[index] === (choice === "apply" ? 3 : 2))) break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.equal(after.length === 5 && after.every((value, index) => value - before[index] === (choice === "apply" ? 3 : 2)), true,
+      "each physical transition has one matching committed, sealed and acknowledged revision");
+    assert.equal(Number(query(`SELECT hp FROM players WHERE id=${quote(target.id)}`)) === hp - (choice === "apply" ? 1 : 0), true,
+      "only the follow-up causes one actual damage");
+    assert.equal(protectedCardCount(game.roomId, original.id, "discard") === 1 && protectedCardCount(game.roomId, dodge.id, "discard") === 1
+      && protectedCardCount(game.roomId, blade.id, "equipment") === 1
+      && protectedCardCount(game.roomId, follow.id, choice === "apply" ? "discard" : "hand") === 1, true,
+    "all physical cards retain their exact destinations");
+    const replay = await send("decline_trigger", source);
+    assert.equal([400, 409].includes(replay.status), true, "the completed choice cannot be replayed");
+    assert.equal(protectedCounters(game.roomId).split(":").map(Number).every((value, index) => value === after[index]), true,
+      "replay does not commit again");
+  }
+});

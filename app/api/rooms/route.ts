@@ -67,7 +67,8 @@ import { executeCanonicalPlayTransition } from "./canonical/play";
 import { readCanonicalKirin } from "./canonical/operations/attack-reactions";
 import { readCanonicalFrostSword, selectCanonicalFrostSwordHandCards, FROST_SWORD_PROVIDER } from "./canonical/operations/frost-sword";
 import { YIN_YANG_PROVIDER, readCanonicalYinYang } from "./canonical/operations/yin-yang-swords";
-import type { CanonicalYinYangInput, CanonicalFrostSwordInput, CanonicalAxeInput } from "./canonical/contracts";
+import { GREEN_DRAGON_PROVIDER, readCanonicalGreenDragon } from "./canonical/operations/green-dragon-blade";
+import type { CanonicalYinYangInput, CanonicalFrostSwordInput, CanonicalAxeInput, CanonicalGreenDragonInput } from "./canonical/contracts";
 import { AXE_PROVIDER, readCanonicalAxe, selectCanonicalAxeCards } from "./canonical/operations/rock-cleaving-axe";
 import type { CanonicalKirinInput } from "./canonical/contracts";
 import { executeCanonicalStratagemContinueTransition, executeCanonicalStratagemRootTransition } from "./canonical/operations/play-root";
@@ -5873,6 +5874,157 @@ export function buildCanonicalDelayedJudgementSettlement(snapshot: CanonicalSnap
     phase: "response", pendingJson: JSON.stringify(decision.pending), deckJson: JSON.stringify(deck), discardJson: JSON.stringify(discard),
     logJson: JSON.stringify(decision.log), skillStateJson: room.skill_state_json,
     causalEnvelopeJson: JSON.stringify(decision.envelope), playerChanges: changes };
+}
+
+/** A physical Dodge, optional physical follow-up, and its ordinary hit each use one fenced batch. */
+export function buildCanonicalGreenDragon(snapshot: CanonicalSnapshot,
+  command: Pick<CanonicalGreenDragonInput, "stage" | "actorId" | "tokenHash" | "actionRevision" | "observedAtMs" | "dodgeCardId" | "attackCardId" | "ids">): CanonicalGreenDragonInput | null {
+  const bound = readCanonicalGreenDragon(snapshot, command.stage === "apply" || command.stage === "decline" ? "choice" : command.stage);
+  const { room } = snapshot;
+  if (!bound || room.turn_seat === null || !room.pending_json || snapshot.protocol.kind !== "protected") return null;
+  const { source, target, continuation, envelope, rootCard, sourceHand, targetHand, sourceEquipment, discard } = bound;
+  const actor = command.stage === "open" || command.stage === "hit" ? target : source;
+  if (actor.id !== command.actorId || actor.token_hash !== command.tokenHash || !/^[0-9a-f]{64}$/.test(command.tokenHash)
+    || !command.actionRevision || command.actionRevision.length > 1024 || !Number.isSafeInteger(command.observedAtMs)
+    || command.observedAtMs < 0 || Object.values(command.ids).some(id => !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id))
+    || new Set(Object.values(command.ids)).size !== 6) return null;
+  const sourceRow = source as PlayerRow, targetRow = target as PlayerRow;
+  const sourceEquipmentCards = equipmentCards(sourceRow), targetEquipment = equipmentCards(targetRow);
+  const options = getTriggeredEffects({ event: "attack_dodged", sourceEquipment: sourceEquipmentCards, sourceHand, targetHand, targetEquipment });
+  if (options.some(option => option.effectId !== GREEN_DRAGON_PROVIDER) || options.length > 1) return null;
+  const skill = parse<KingSkillState>(room.skill_state_json, {});
+  let log = parse<string[]>(room.log_json, []), pendingJson: string | null = null, causalEnvelopeJson = room.causal_envelope_json;
+  let phase: CanonicalGreenDragonInput["phase"] = "response";
+  let handJson: string | null = null, hp: number | null = null;
+  const nextDiscard = [...discard];
+  if (command.stage === "open") {
+    if (command.attackCardId !== null || !command.dodgeCardId) return null;
+    const pending = parse<Pending | null>(room.pending_json, null);
+    const matches = targetHand.filter(card => card.id === command.dodgeCardId);
+    if (pending?.kind !== "response" || matches.length !== 1 || matches[0].kind !== "Dodge") return null;
+    const dodge = matches[0], nextHand = targetHand.filter(card => card.id !== dodge.id);
+    if (!nextHand.length && getTriggeredEffects({ event: "hand_lost", sourceId: target.id, playerId: target.id,
+      hero: target.hero, sourceEquipment: targetEquipment, sourceHand: nextHand, lostCards: [dodge] }).length) return null;
+    const proof = attackDodgeResponseProof(log, pending, target.id, room.turn_seat, dodge,
+      { status: "satisfied", providerId: "card", satisfies: "dodge", consumeCardIds: [dodge.id], resolution: "cards" },
+      target.hero, null, command.ids.event).proof;
+    if (!proof) return null;
+    log = addCardEvent(log, target.name, dodge, source.name, "play", true, { actorId: target.id,
+      resolutionId: proof.rootResolutionId, attackDodgeResponse: proof }, command.ids.event);
+    if (options.length) {
+      log = addLogWithId(log, `${source.name}'s Attack is blocked. Use Green Dragon Blade may apply.`,
+        undefined, { resolutionId: proof.rootResolutionId }, command.ids.finish).log;
+      const nextEnvelope = causalEnvelopeAtStage({ ...room, last_activity_at: null }, continuation.causal!, "DAMAGE", {
+        currentSourceId: source.id, currentEffect: "Attack", currentTargetIds: [target.id], resolvingPlayerId: source.id });
+      if (!nextEnvelope) return null;
+      nextEnvelope.checkpoint = { ...nextEnvelope.checkpoint, checkpointId: command.ids.checkpoint };
+      causalEnvelopeJson = JSON.stringify(nextEnvelope);
+      const trigger: TriggerPending = { kind: "trigger", event: "attack_dodged", actorId: source.id,
+        resolutionId: proof.rootResolutionId, reason: `Choose an optional reaction to ${target.name}'s Dodge, or skip`,
+        deadline: nextResponseDeadline(source), continuation: { ...continuation, resolutionId: proof.rootResolutionId } };
+      pendingJson = JSON.stringify(withPresentationBarrier(trigger, log, command.ids.finish));
+    } else {
+      log = addLogWithId(log, `${target.name} blocks the Attack. Action returns to ${source.name}.`,
+        undefined, { resolutionId: proof.rootResolutionId }, command.ids.finish).log;
+      phase = continuation.resumePhase as "play" | "play-struck";
+      causalEnvelopeJson = null;
+    }
+    handJson = JSON.stringify(nextHand);
+    nextDiscard.push(dodge);
+  } else if (command.stage === "apply" || command.stage === "decline") {
+    if (command.dodgeCardId !== null || options.length !== 1) return null;
+    if (command.stage === "decline") {
+      if (command.attackCardId !== null) return null;
+      phase = continuation.resumePhase as "play" | "play-struck";
+      causalEnvelopeJson = null;
+      log = addLogWithId(log, `${source.name} declines Green Dragon Blade. The Attack remains dodged.`,
+        undefined, undefined, command.ids.finish).log;
+    } else {
+      const matching = sourceHand.filter(card => card.id === command.attackCardId && card.kind === "Attack");
+      if (matching.length !== 1) return null;
+      const attack = matching[0], nextHand = sourceHand.filter(card => card.id !== attack.id);
+      const execution = resolveTriggeredEffect(GREEN_DRAGON_PROVIDER, { event: "attack_dodged",
+        sourceEquipment: sourceEquipmentCards, sourceHand, targetHand, targetEquipment }, { cardId: attack.id });
+      if (execution?.outcome.kind !== "follow_up_attack" || execution.outcome.attackCardId !== attack.id) return null;
+      if (!nextHand.length && getTriggeredEffects({ event: "hand_lost", sourceId: source.id, playerId: source.id,
+        hero: source.hero, sourceEquipment: sourceEquipmentCards, sourceHand: nextHand, lostCards: sourceHand }).length) return null;
+      const players = snapshot.players as PlayerRow[];
+      const eligibility = evaluatePlayTarget(playTargetPlayers(players), source.id, target.id,
+        { mode: "card", cardId: attack.id, effectiveKind: "Attack" });
+      if (!eligibility.eligible || attackTargetedOptions(sourceRow, targetRow, [], players).length) return null;
+      const root = publicRootLink(log, continuation.rootEventId);
+      const materials = publicCardMaterials([attack], [{ playerId: source.id, hand: sourceHand, equipment: sourceEquipmentCards }], "DISCARD");
+      if (!root || !materials) return null;
+      // The compiler rebuilds this plan from the signed input. Keep the new
+      // causal root's identities fixed across both constructions.
+      const frame = createCausalFrame({ frameId: command.ids.frame, stage: "ATTACK_RESPONSE",
+        origin: { originSourceId: source.id, originEffect: "card", originalTargetIds: [target.id] },
+        current: { currentSourceId: source.id, currentEffect: "card", currentTargetIds: [target.id], resolvingPlayerId: target.id } });
+      const nextEnvelope = createCausalEnvelope({ interactionId: command.ids.interaction, frames: [frame],
+        activeFrameId: frame.frameId, checkpoint: { checkpointId: command.ids.checkpoint, frameId: frame.frameId, stage: "ATTACK_RESPONSE" } });
+      const causal = contextFor(nextEnvelope, frame.frameId);
+      const declaration = attackDeclaration(sourceRow, targetRow, "card", [attack], continuation.resumePhase, attack, causal, command.ids.event);
+      log = addCardEventWithPublicEffect(log, source.name, attack, target.name, "play", {
+        effectId: GREEN_DRAGON_PROVIDER, effectClass: "EFFECT", activationOwnerId: source.id, materials,
+        targetId: target.id, outcome: "FOLLOW_UP_ATTACK_PLAYED", ...root,
+      }, { actorId: source.id, resolutionId: root.rootResolutionId }, command.ids.event).log;
+      const prevention = addPassiveAttackPreventionNotice(log, sourceRow, targetRow, attack, declaration.value.causal,
+        command.ids.event, nextEnvelope);
+      if (prevention) return null;
+      const presentation = addLogWithId(log, `${source.name} plays a follow-up Attack on ${target.name}. Action passes to ${target.name} for Dodge response.`,
+        undefined, undefined, command.ids.finish);
+      log = presentation.log;
+      pendingJson = JSON.stringify(withPresentationBarrier(attackResponseDecision(declaration.value, targetRow), log, command.ids.event));
+      causalEnvelopeJson = JSON.stringify(nextEnvelope);
+      handJson = JSON.stringify(nextHand);
+      nextDiscard.push(attack);
+    }
+  } else {
+    if (command.dodgeCardId !== null || command.attackCardId !== null) return null;
+    const amount = resolveDamageModifiers({ sourceId: source.id, sourceHero: source.hero, cause: "attack", baseAmount: 1, turnState: skill });
+    const nextHp = applyDamage(target.hp ?? 1, amount);
+    if (amount !== 1 || isDying(nextHp) || damageTriggerOptions(sourceRow, targetRow).length
+      || damageSufferedTriggerOptions(sourceRow, { ...targetRow, hp: nextHp }, amount, undefined, [],
+        [rootCard], [], "attack", rootCard.suit, skill, true, [rootCard.id]).length) return null;
+    const root = publicRootLink(log, continuation.rootEventId);
+    const fact = root && publicFactFor(continuation.causal, "DAMAGE_APPLIED", { rootEventId: root.rootEventId,
+      actorId: source.id, affectedPlayerIds: [target.id], label: "Attack", amount: 1, outcomeLabel: "lost 1 HP to damage",
+      effect: { kind: "damage_applied" }, committedOutcome: { source: { kind: "damage", label: "Attack", cardKind: "Attack" },
+        changes: [{ kind: "DAMAGE_APPLIED", playerId: target.id, amount: 1 }] } },
+    envelope, publicIdentityFromCommittedRoot(log, continuation.rootEventId, continuation.causal));
+    if (!root || !fact?.committedIdentity || !fact.committedOutcome) return null;
+    log = addLogWithId(log, `${target.name} takes 1 damage.`, undefined,
+      { resolutionId: root.rootResolutionId, actorId: source.id, publicFact: fact }, command.ids.event).log;
+    log = attachAttackHitSettlement(log, { semantics: "PROVEN", rootEventId: root.rootEventId,
+      rootResolutionId: root.rootResolutionId, sourceId: source.id, targetId: target.id, outcome: "ATTACK_DAMAGE_APPLIED" });
+    phase = continuation.resumePhase as "play" | "play-struck";
+    causalEnvelopeJson = null;
+    hp = nextHp;
+  }
+  return { kind: "w11_green_dragon", stage: command.stage, actorId: command.actorId, tokenHash: command.tokenHash,
+    actionRevision: command.actionRevision, expectedTurnSeat: room.turn_seat, expectedTurnEpoch: room.turn_epoch,
+    expectedPendingJson: room.pending_json, observedAtMs: command.observedAtMs, dodgeCardId: command.dodgeCardId,
+    attackCardId: command.attackCardId, targetId: target.id, ids: command.ids, phase, pendingJson,
+    discardJson: JSON.stringify(nextDiscard), handJson, hp, logJson: JSON.stringify(log), causalEnvelopeJson };
+}
+
+function readGreenDragonFollowUpRoot(room: RoomRow, id: string | undefined) {
+  return Boolean(id && gameTimeline(parse<string[]>(room.log_json, [])).some(event => event.id === id
+    && event.type === "card" && event.publicCardEffects?.some(effect => effect.effectId === GREEN_DRAGON_PROVIDER
+      && effect.outcome === "FOLLOW_UP_ATTACK_PLAYED")));
+}
+
+async function commitCanonicalGreenDragon(room: RoomRow, actor: PlayerRow, stage: CanonicalGreenDragonInput["stage"],
+  dodgeCardId: string | null, attackCardId: string | null) {
+  const read = await readCanonicalSnapshot(env.DB, room.id, room.code);
+  if (read.kind !== "snapshot" || read.snapshot.protocol.kind !== "protected") return { kind: "blocked" as const, status: 503 as const };
+  const actionRevision = await actionRevisionFor(room, read.snapshot.players as PlayerRow[], actor.id);
+  const input = buildCanonicalGreenDragon(read.snapshot, { stage, actorId: actor.id, tokenHash: actor.token_hash, actionRevision,
+    observedAtMs: Date.now(), dodgeCardId, attackCardId, ids: { event: crypto.randomUUID(), notice: crypto.randomUUID(),
+      finish: crypto.randomUUID(), checkpoint: crypto.randomUUID(), frame: crypto.randomUUID(), interaction: crypto.randomUUID() } });
+  if (!input) return { kind: "blocked" as const, status: 409 as const };
+  return executeCanonicalPlayTransition(env.DB, (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO,
+    room.id, room.code, input);
 }
 
 /** Commit the real Dodge before offering the Axe; settle its paid or declined outcome once. */
@@ -12727,6 +12879,13 @@ async function commitCanonicalResponse(input: {
     const costActorId = responseCostActor(response!);
     let hand = parse<Card[]>(me.hand_json, []); const handBeforeResponse = [...hand]; const discard = parse<Card[]>(liveRoom.discard_json, []); let log = parse<string[]>(liveRoom.log_json, []); const source = await db.prepare("SELECT * FROM players WHERE id = ?").bind(continuation.sourceId).first<PlayerRow>();
     if (liveRoom.write_protocol === 1 && canonicalResponseDeclined && continuation.origin === "card"
+      && source?.alive && semanticTarget && readGreenDragonFollowUpRoot(liveRoom, continuation.rootEventId)) {
+      if (botContext || response.delegation || me.id !== semanticTarget.id) return json({ error: "That Green Dragon hit is unavailable." }, 409);
+      const result = await commitCanonicalGreenDragon(liveRoom, me, "hit", null, null);
+      if (result.kind !== "committed") return json({ error: "That Green Dragon hit could not be committed." }, result.status);
+      return json({ room: await roomState(code, token) });
+    }
+    if (liveRoom.write_protocol === 1 && canonicalResponseDeclined && continuation.origin === "card"
       && source?.alive && semanticTarget && damageTriggerOptions(source, semanticTarget)
         .some(option => option.effectId === FROST_SWORD_PROVIDER)) {
       if (botContext || response.delegation || me.id !== semanticTarget.id || !liveRoom.pending_json) {
@@ -12793,6 +12952,17 @@ async function commitCanonicalResponse(input: {
       recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       const endedLog = addLog(log, "The Attack target is no longer available; the response ends without applying damage.");
       await db.prepare("UPDATE rooms SET phase = ?, pending_json = NULL, log_json = ? WHERE id = ? AND phase = 'resolving'").bind(continuation.resumePhase ?? phaseAfterAttack(source), JSON.stringify(endedLog), room.id).run();
+      return json({ room: await roomState(code, token) });
+    }
+    if (liveRoom.write_protocol === 1 && canonicalResponseSatisfied && continuation.origin === "card"
+      && source && equipmentCards(source).some(card => card.kind === "GreenDragonBlade")
+      && responseExecution?.status === "satisfied" && responseExecution.providerId === "card"
+      && responseExecution.playedAs === undefined && responseExecution.consumeCardIds?.length === 1) {
+      if (botContext || response?.delegation || !semanticTarget || me.id !== semanticTarget.id || !liveRoom.pending_json) {
+        return json({ error: "That protected Green Dragon response is unavailable." }, 409);
+      }
+      const result = await commitCanonicalGreenDragon(liveRoom, me, "open", responseExecution.consumeCardIds[0], null);
+      if (result.kind !== "committed") return json({ error: "That protected Green Dragon response could not be committed." }, result.status);
       return json({ room: await roomState(code, token) });
     }
     if (liveRoom.write_protocol === 1 && canonicalResponseSatisfied && continuation.origin === "card"
@@ -17498,6 +17668,15 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       const hand = parse<Card[]>(source?.hand_json ?? null, []);
       const discard = parse<Card[]>(liveRoom.discard_json, []);
       let log = parse<string[]>(liveRoom.log_json, []);
+      if (liveRoom.write_protocol === 1 && source && target && equipmentCards(source).some(card => card.kind === "GreenDragonBlade")) {
+        const applying = action === "apply_trigger";
+        if (botContext || applying && (triggerExecution?.effectId !== GREEN_DRAGON_PROVIDER
+          || triggerExecution.outcome.kind !== "follow_up_attack")) return json({ error: "That protected Green Dragon choice is unavailable." }, 409);
+        const attackId = applying && triggerExecution?.outcome.kind === "follow_up_attack" ? triggerExecution.outcome.attackCardId : null;
+        const result = await commitCanonicalGreenDragon(liveRoom, me, applying ? "apply" : "decline", null, attackId);
+        if (result.kind !== "committed") return json({ error: "That protected Green Dragon choice could not be committed." }, result.status);
+        return json({ room: await roomState(code, token) });
+      }
       if (liveRoom.write_protocol === 1 && source && target && equipmentCards(source).some(card => card.kind === "RockCleavingAxe")) {
         const applying = action === "apply_trigger";
         if (botContext || !liveRoom.pending_json || applying && (triggerExecution?.effectId !== AXE_PROVIDER

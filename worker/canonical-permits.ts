@@ -30,6 +30,7 @@ const CANONICAL_OPERATION_KINDS: ReadonlySet<CanonicalPermit["operationKind"]> =
   "f1.w11.kirin", "f1.w11.kirin_resume", "f1.w11.frost", "f1.w11.frost_resume", "f1.w11.axe", "f1.w11.axe_resume",
   "f1.w03.choose_hero", "f1.w03.initial_deal", "f1.w04.transition", "f1.w13.turn_end", "f1.w05.play", "f1.w11.damage", "f1.w06.paid_hand_loss_restore", "f1.w10.judgement_record", "f1.w10.judgement_step", "f1.w10.judgement_destination", "f1.w10.judgement_resume", "f1.phase_resume", "f1.w08.window_claim", "f1.w09.window_settle", "f1.w09.harvest_step", "f1.w09.target_hand",
   "f1.w05.yin_yang_choice",
+  "f1.w11.green_dragon",
 ]);
 
 export type CanonicalPermitEntry = {
@@ -370,6 +371,7 @@ export function canonicalPermitOperationKind(operation: CanonicalOperationInput)
     w11_frost: "f1.w11.frost",
     w11_axe: "f1.w11.axe",
     w05_yin_yang_choice: "f1.w05.yin_yang_choice",
+    w11_green_dragon: "f1.w11.green_dragon",
     w05_influencing_attack: "f1.w05.play",
     w08_window_claim: "f1.w08.window_claim",
     w09_window_settle: "f1.w09.window_settle",
@@ -972,6 +974,31 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || Object.values(operation.ids as Record<string, unknown>).some(id => typeof id !== "string" || !/^[0-9a-f-]{36}$/i.test(id))
       || new Set(Object.values(operation.ids as Record<string, unknown>)).size !== 3) return null;
     return operation as unknown as Extract<CanonicalOperationInput, { kind: "w05_yin_yang_choice" }>;
+  }
+  if (operation.kind === "w11_green_dragon") {
+    const nullableText = (item: unknown) => item === null || typeof item === "string";
+    const uuid = (item: unknown) => typeof item === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(item);
+    if (!exactRecord(operation, ["kind", "stage", "actorId", "tokenHash", "actionRevision", "expectedTurnSeat",
+      "expectedTurnEpoch", "expectedPendingJson", "observedAtMs", "dodgeCardId", "attackCardId", "targetId", "ids", "phase",
+      "pendingJson", "discardJson", "handJson", "hp", "logJson", "causalEnvelopeJson"])
+      || !["open", "apply", "decline", "hit"].includes(String(operation.stage))
+      || !uuid(operation.actorId) || !uuid(operation.targetId) || !validCredentialHash(operation.tokenHash)
+      || typeof operation.actionRevision !== "string" || !operation.actionRevision.length || operation.actionRevision.length > 1024
+      || !safeCounter(operation.expectedTurnSeat) || (operation.expectedTurnSeat as number) >= 6
+      || !safeCounter(operation.expectedTurnEpoch) || !safeCounter(operation.observedAtMs)
+      || typeof operation.expectedPendingJson !== "string" || !operation.expectedPendingJson.length || operation.expectedPendingJson.length > 100_000
+      || (operation.stage === "open" ? !uuid(operation.dodgeCardId) : operation.dodgeCardId !== null)
+      || (operation.stage === "apply" ? !uuid(operation.attackCardId) : operation.attackCardId !== null)
+      || !["response", "play", "play-struck"].includes(String(operation.phase))
+      || !nullableText(operation.pendingJson) || !nullableText(operation.handJson) || !nullableText(operation.causalEnvelopeJson)
+      || typeof operation.discardJson !== "string" || operation.discardJson.length > 100_000
+      || typeof operation.logJson !== "string" || operation.logJson.length > 200_000
+      || operation.hp !== null && (!Number.isSafeInteger(operation.hp) || (operation.hp as number) < 1 || (operation.hp as number) > 20)
+      || !operation.ids || typeof operation.ids !== "object" || Array.isArray(operation.ids)
+      || !exactRecord(operation.ids as Record<string, unknown>, ["event", "notice", "finish", "checkpoint", "frame", "interaction"])
+      || Object.values(operation.ids as Record<string, unknown>).some(id => !uuid(id))
+      || new Set(Object.values(operation.ids as Record<string, unknown>)).size !== 6) return null;
+    return operation as unknown as Extract<CanonicalOperationInput, { kind: "w11_green_dragon" }>;
   }
   if (operation.kind === "w11_axe") {
     const nullableText = (item: unknown) => item === null || typeof item === "string";
