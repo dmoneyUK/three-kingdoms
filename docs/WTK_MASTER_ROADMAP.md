@@ -59,6 +59,16 @@ No promotion of fragments without independent product value. Apply §2.2 to boun
 
 The [Product Delivery Scorecard](WTK_PRODUCT_DELIVERY_SCORECARD.md) is the current measure of independently useful scoped outcomes. The technical DAG in §§3–4 remains the implementation and dependency reference. Its leaf count is historical and is no longer the product progress percentage. Count each outcome once under its primary owner, reuse merged evidence, and preserve uncovered scope. The scorecard grants no new execution or activation authority. Change the denominator only with a versioned scope reconciliation.
 
+
+### 2.4 Owner approval — two independently useful hero behaviors (2026-12-27)
+
+Owner approved the following two Human/Test behaviors together. AI Manager may release the necessary protected producers, choices, settlement, receipt/ACK and resume within these paths. Use the existing R7 review and PR/CI route, with BDD player outcomes as acceptance. This is scope authority, not a claim of implementation or completion.
+
+- **FND-PORT-03F2A, Guo Jia's legacy** — After ordinary non-dying damage, the player can resolve the real two-card draw and legally distribute the cards, then resume play. Handle insufficient cards and private ownership according to the existing rules.
+- **FND-PORT-03F2B, Zhuge Liang's observing the stars** — At the normal turn start, the player can inspect the lawful top cards, reorder them legally and continue the turn. Preserve the existing private visibility and physical deck order rules.
+
+Only the necessary protected paths for these two behaviors are released. Other skills, Bot/Work execution, formal migrations and production activation remain outside this approval. Preserve existing authorization, privacy, card conservation, replay and restart safety. Managers own implementation review and normal integration without another Owner approval for this scope.
+
 ## 3. AI global DAG index — 53 existing leaves
 
 Predecessor column is the exact F1.12 dependency row (D unless a different stage is named). All common acceptance/actual Main/producer and applicable authority constraints in linked contracts apply; B/P/R/X/Y are the immutable contract links in the pinned F1.12 section above. No new task, no live completion state.
