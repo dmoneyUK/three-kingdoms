@@ -1,4 +1,5 @@
 import type { Room } from "./room-contracts";
+import type { LocalAxeReadIntent } from "./room-command-gateway";
 import { PRIVATE_HAND_REVEAL_DURATION_MS } from "../../game/private-hand.js";
 import { privateProofWindowContains } from "../../game/room-safety.js";
 import { cardDefinition } from "../../game/cards";
@@ -102,6 +103,107 @@ export function isLocalKirinSuccessor(current: Room | null, candidate: Room): bo
     && fact.committedOutcome.changes[0].playerId === choice.targetId && fact.committedOutcome.changes[0].amount === 1
     && fact.committedOutcome.changes[0].fromZone === "EQUIPMENT" && fact.committedOutcome.changes[0].toZone === "DISCARD");
   return discards.length === 1 && discards[0].order < damages[0].order;
+}
+
+/** Only a physical Dodge of the current single-target Attack can open this choice. */
+function localAxeChoice(room: Room | null) {
+  if (!localReadEnabled() || room?.status !== "playing" || room.phase !== "response"
+    || room.players.some((player) => player.isBot || player.isTestPlayer && !room.isTestRoom)) return null;
+  const action = room.currentAction;
+  if (action?.kind !== "trigger" || action.actorId !== room.meId || action.triggerEvent !== "attack_dodged"
+    || !action.legalActions.includes("trigger") || !action.legalActions.includes("decline_trigger")
+    || action.triggerOptions?.length !== 1) return null;
+  const source = room.players.find((player) => player.id === room.meId && player.alive && player.seat === room.turnSeat);
+  if (!source) return null;
+  // The trigger can have no snapshot interaction identity. The server's typed
+  // Dodge proof, rather than an inferred scene, identifies the exact root.
+  const dodges = room.presentationSnapshot?.attackDodgeResponses?.filter((proof) => proof.semantics === "PROVEN"
+    && proof.counterRelation === "BLOCKS_TARGET_EFFECT" && proof.rootCardKind === "Attack" && proof.responseCardKind === "Dodge"
+    && proof.rootSourceId === source.id && proof.targetId !== source.id && proof.responseActorId === proof.targetId
+    && Boolean(proof.interactionId && proof.rootFrameId && proof.rootEventId && proof.rootResolutionId && proof.responseEventId)
+    && proof.responseResolutionId === proof.rootResolutionId && proof.turnSeatAtCommit === source.seat
+    && !proof.entourage && proof.responsePhysicalCardKind === undefined && proof.responsePlayedAs === undefined
+    && proof.responseConversionEffectId === undefined) ?? [];
+  if (dodges.length !== 1) return null;
+  const dodge = dodges[0];
+  const target = room.players.find((player) => player.id === dodge.targetId && player.alive);
+  const options = action.triggerOptions?.filter((option) => option.effectId === "rock_cleaving_axe_attack_dodged") ?? [];
+  const selection = options[0]?.selection;
+  if (!source?.equipmentCards.some((card) => card.kind === "RockCleavingAxe") || !target || options.length !== 1
+    || selection?.type !== "cards" || selection.min !== 2 || selection.max !== 2
+    || selection.eligibleCardIds.length < 2 || new Set(selection.eligibleCardIds).size !== selection.eligibleCardIds.length) return null;
+  const cards = [...room.myHand.map((card) => ({ card, zone: "HAND" as const })),
+    ...source.equipmentCards.map((card) => ({ card, zone: "EQUIPMENT" as const }))];
+  if (new Set(cards.map(({ card }) => card.id)).size !== cards.length
+    || !selection.eligibleCardIds.every((id) => cards.some(({ card }) => card.id === id))) return null;
+  const roots = room.timeline.filter((event) => event.id === dodge.rootEventId);
+  const responses = room.timeline.filter((event) => event.id === dodge.responseEventId);
+  const root = roots[0], response = responses[0];
+  if (roots.length !== 1 || root.type !== "card" || root.action !== "play" || root.card.kind !== "Attack"
+    || root.playedAs !== undefined || root.presentation === false || root.resolutionId !== dodge.rootResolutionId
+    || responses.length !== 1 || response.type !== "card" || response.action !== "play" || response.card.kind !== "Dodge"
+    || response.presentation === false || response.actorId !== target.id || response.resolutionId !== dodge.rootResolutionId) return null;
+  return { source, target, dodge, cards, eligible: selection.eligibleCardIds };
+}
+
+export function isLocalAxePostHint(current: Room | null, candidate: Room): boolean {
+  return Boolean(current && localAxeChoice(current) && candidate.code === current.code && candidate.status === "playing"
+    && (candidate.meId === current.meId || current.isTestController && candidate.isTestController));
+}
+
+export function isLocalAxePending(current: Room | null, candidate: Room): boolean {
+  return Boolean(current && localAxeChoice(current) && candidate.code === current.code && candidate.meId === current.meId
+    && candidate.status === "playing" && candidate.phase === "resolving" && candidate.currentAction?.kind === "none"
+    && candidate.actionRevision && candidate.actionRevision !== current.actionRevision);
+}
+
+export function isLocalAxeSuccessor(current: Room | null, candidate: Room, intent: LocalAxeReadIntent): boolean {
+  const choice = localAxeChoice(current);
+  if (!current || !choice || candidate.code !== current.code || candidate.meId !== current.meId || candidate.status !== "playing"
+    || !candidate.actionRevision || candidate.actionRevision === current.actionRevision || candidate.turnSeat !== choice.source.seat
+    || !["play", "play-struck"].includes(candidate.phase ?? "") || candidate.currentAction?.kind !== "turn"
+    || candidate.currentAction.actorId !== choice.source.id) return false;
+  const snapshot = candidate.presentationSnapshot;
+  const dodges = snapshot?.attackDodgeResponses?.filter((proof) => proof.semantics === "PROVEN"
+    && proof.rootEventId === choice.dodge.rootEventId && proof.rootResolutionId === choice.dodge.rootResolutionId
+    && proof.responseEventId === choice.dodge.responseEventId && proof.interactionId === choice.dodge.interactionId
+    && proof.rootFrameId === choice.dodge.rootFrameId && proof.rootSourceId === choice.source.id
+    && proof.targetId === choice.target.id && proof.responseActorId === choice.target.id
+    && proof.counterRelation === "BLOCKS_TARGET_EFFECT" && proof.rootCardKind === "Attack" && proof.responseCardKind === "Dodge"
+    && !proof.entourage && proof.responsePhysicalCardKind === undefined && proof.responsePlayedAs === undefined
+    && proof.responseConversionEffectId === undefined) ?? [];
+  if (dodges.length !== 1) return false;
+  const effects = snapshot!.publicCardEffects.filter((effect) => effect.effectId === "rock_cleaving_axe_attack_dodged"
+    && effect.rootEventId === choice.dodge.rootEventId && effect.rootResolutionId === choice.dodge.rootResolutionId);
+  const hits = snapshot!.attackHitSettlements.filter((hit) => hit.rootEventId === choice.dodge.rootEventId
+    && hit.rootResolutionId === choice.dodge.rootResolutionId && hit.sourceId === choice.source.id && hit.targetId === choice.target.id);
+  if (intent.kind === "decline") return effects.length === 0 && hits.length === 0;
+  if (!effects.length || intent.cardIds.length !== 2 || new Set(intent.cardIds).size !== 2) return false;
+  if (effects.length !== 1 || hits.length !== 1 || hits[0].semantics !== "PROVEN" || hits[0].outcome !== "ATTACK_DAMAGE_APPLIED") return false;
+  const effect = effects[0];
+  if (effect.semantics !== "PROVEN" || effect.effectClass !== "COST" || effect.activationOwnerId !== choice.source.id
+    || effect.targetId !== choice.target.id || effect.source?.kind !== "equipment"
+    || effect.source.providerId !== "rock_cleaving_axe_attack_dodged" || effect.outcome !== "FORCED_HIT"
+    || effect.materials.length !== 2 || effect.cards.length !== 2 || new Set(effect.materials.map((material) => material.cardId)).size !== 2
+    || !effect.materials.every((material) => intent.cardIds.includes(material.cardId))
+    || !effect.materials.every((material, index) => {
+      const original = choice.cards.find(({ card }) => card.id === material.cardId);
+      const shown = effect.cards[index];
+      return original && choice.eligible.includes(material.cardId) && material.ownerId === choice.source.id
+        && material.fromZone === original.zone && material.toZone === "DISCARD" && shown?.id === original.card.id
+        && shown.kind === original.card.kind && shown.suit === original.card.suit && shown.rank === original.card.rank;
+    })) return false;
+  const facts = [...snapshot!.publicEventFacts, ...(snapshot!.retainedPublicEventFacts ?? [])];
+  const damages = facts.filter((fact) => fact.eventId === hits[0].eventId && fact.category === "DAMAGE_APPLIED"
+    && fact.semantics === "PROVEN" && fact.visibility === "PUBLIC" && fact.rootEventId === choice.dodge.rootEventId
+    && fact.resolutionId === choice.dodge.rootResolutionId && fact.identity.interactionId === choice.dodge.interactionId
+    && fact.identity.rootFrameId === choice.dodge.rootFrameId && fact.actorId === choice.source.id
+    && fact.affectedPlayerIds.length === 1 && fact.affectedPlayerIds[0] === choice.target.id
+    && fact.committedOutcome?.semantics === "PROVEN" && fact.committedOutcome.visibility === "PUBLIC"
+    && fact.committedOutcome.source.kind === "damage" && fact.committedOutcome.source.cardKind === "Attack"
+    && fact.committedOutcome.changes.length === 1 && fact.committedOutcome.changes[0].kind === "DAMAGE_APPLIED"
+    && fact.committedOutcome.changes[0].playerId === choice.target.id && fact.committedOutcome.changes[0].amount === 1);
+  return damages.length === 1;
 }
 
 /** A terminal public result must belong to the current Harvest root and pool. */
@@ -531,7 +633,8 @@ export function localRoomReadCapability(room: Room | null): "v1" | "local-cohere
   if (room?.status === "lobby" && !room.isTestRoom && !room.isTestController) return "v1";
   if (room?.status !== "playing") return undefined;
   if (isLocalBumperHarvestFinalHold(room)) return "local-coherent";
-  if (localGuoJiaJudgement(room) || localGuoJiaArrival(room) || localLightningJudgement(room) || isLocalEightTrigramsWindow(room) || localKirinChoice(room)) return "local-coherent";
+  if (localGuoJiaJudgement(room) || localGuoJiaArrival(room) || localLightningJudgement(room) || isLocalEightTrigramsWindow(room)
+    || localKirinChoice(room) || localAxeChoice(room)) return "local-coherent";
   const window = room.presentationV2?.sharedResponseWindow ?? room.presentationSnapshot?.sharedResponseWindow;
   return window?.mode === "INFLUENCING_ATTACK" || isLocalJijiangDodge(room) || isLocalJijiangDodgeDecline(room)
     || isLocalDrawTwoNegation(room) ? "local-coherent" : undefined;
