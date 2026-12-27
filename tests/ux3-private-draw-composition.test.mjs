@@ -8,6 +8,7 @@ import { CardFace } from "../app/card-face.tsx";
 import { PrivateDrawView } from "../app/components/game/private-draw-view.tsx";
 import { deriveNextOperationCommitGate } from "../app/interaction/next-operation-commit-gate.ts";
 import {
+  privateHandEventsAtClock,
   privateHandTimelineEvents,
   readSeenPrivateHandTransfers,
   rememberPrivateHandTransfers,
@@ -17,7 +18,8 @@ import {
   visiblePrivateDrawArrivalReceipts,
   withNormalDrawPresentation,
 } from "../app/presentation/lifecycle/use-private-draw-presentation.ts";
-import { updatePrivateHand } from "../game/private-hand.js";
+import { pendingPrivateHandCardIds, updatePrivateHand } from "../game/private-hand.js";
+import { selectPrivateHandDockCards } from "../app/presentation/lifecycle/private-hand-arrival-model.ts";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -83,6 +85,70 @@ function privateTransferEvent(transferId, cardId, recipientId, {
     },
   };
 }
+
+test("protected physical gain uses the current proof clock without extending a queued arrival", () => {
+  withSessionStorage(() => {
+    const roomCode = "ABCDE";
+    const viewerId = "viewer-a";
+    const instance = "a".repeat(64);
+    const hand = [card("ordinary"), card("gained")];
+    const events = [privateTransferEvent("gain-event", "gained", viewerId, {
+      sourceZone: "hand", committedAt: 1_000, revealUntil: 4_000,
+    })];
+    let bounds = { lower: 1_000, upper: 1_100 };
+    let revision = 1;
+    const readProofClock = () => bounds;
+    let arrivals;
+    function Probe() {
+      arrivals = usePrivateHandArrivalAdapter({
+        roomCode, viewerId, instance, hand, privateHandEvents: events, serverNow: 1_100,
+        holdMs: 3_000, readProofClock, proofClockRevision: revision,
+      });
+      return null;
+    }
+    let root;
+    act(() => { root = TestRenderer.create(React.createElement(Probe)); });
+    try {
+      const gain = updatePrivateHand({ playerId: viewerId, cardIds: new Set(["ordinary"]), eventIds: new Set() },
+        viewerId, hand, privateHandEventsAtClock(events, readProofClock), { now: bounds.upper });
+      assert.deepEqual(gain.presentedTransfers.map(({ transferId, cardId }) => [transferId, cardId]), [["gain-event", "gained"]]);
+      act(() => arrivals.admit(gain.presentedTransfers, gain.drawn, bounds.upper));
+      const firstCap = arrivals.arrivals[0].proofExpiresAtWallMs;
+      const dockIds = () => selectPrivateHandDockCards({
+        hand, genericReceipts: arrivals.arrivals,
+        pendingCardIds: pendingPrivateHandCardIds(viewerId, hand, privateHandEventsAtClock(events, readProofClock), {
+          now: bounds?.upper ?? Number.POSITIVE_INFINITY,
+        }),
+      }).map(({ id }) => id);
+      assert.deepEqual(dockIds(), ["ordinary"]);
+
+      bounds = { lower: 1_500, upper: 2_200 };
+      revision += 1;
+      act(() => root.update(React.createElement(Probe)));
+      const tightenedCap = arrivals.arrivals[0].proofExpiresAtWallMs;
+      assert.ok(tightenedCap < firstCap - 500, "a newer conservative clock shortens the pending receipt");
+      revision += 1;
+      act(() => root.update(React.createElement(Probe)));
+      assert.equal(arrivals.arrivals[0].proofExpiresAtWallMs, tightenedCap, "a repeated clock cannot extend the receipt");
+
+      bounds = null;
+      revision += 1;
+      act(() => root.update(React.createElement(Probe)));
+      assert.deepEqual(arrivals.arrivals, [], "missing clock hides timed presentation");
+      assert.deepEqual(privateHandEventsAtClock(events, readProofClock), []);
+      assert.deepEqual(dockIds(), ["ordinary", "gained"], "the authoritative hand remains available");
+
+      bounds = { lower: 3_900, upper: 4_000 };
+      revision += 1;
+      act(() => root.update(React.createElement(Probe)));
+      assert.deepEqual(arrivals.arrivals, []);
+      assert.deepEqual(dockIds(), ["ordinary", "gained"]);
+      assert.equal(readSeenPrivateHandTransfers(roomCode, viewerId, instance).has("gain-event"), true);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+});
 
 test("private transfer seen storage keeps the v1 scope, deduplicates, caps at 500, and fails closed", () => {
   withSessionStorage(({ values }) => {
