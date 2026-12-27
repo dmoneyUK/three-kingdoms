@@ -158,7 +158,7 @@ export type CanonicalJudgementRecordInput = {
 /** The authenticated start or replacement of the single delayed D101 judgement. */
 export type CanonicalJudgementStepInput = {
   kind: "w10_judgement_step";
-  step: "open" | "replace" | "keep";
+  step: "open" | "replace" | "keep" | "eight_trigrams";
   actorId: string;
   tokenHash: string;
   seed: string;
@@ -307,7 +307,7 @@ export type CanonicalW04TransitionInput = {
 
 export type CanonicalW05PlayInput = {
   kind: "w05_play";
-  mode: "equipment" | "peach" | "attack" | "jijiang_dodge";
+  mode: "equipment" | "peach" | "attack" | "jijiang_dodge" | "ordinary_dodge";
   actorId: string;
   tokenHash: string;
   actionRevision: string;

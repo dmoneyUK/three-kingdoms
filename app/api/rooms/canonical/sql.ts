@@ -216,7 +216,8 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
     extra.push(input.actorId, input.tokenHash, input.expectedTurnSeat, input.expectedTurnEpoch,
       input.expectedPhase, input.observedAtMs);
     const responsePending = next + 6;
-    if (input.mode === "jijiang_dodge") extra.push(input.expectedPendingJson);
+    const responseMode = input.mode === "jijiang_dodge" || input.mode === "ordinary_dodge";
+    if (responseMode) extra.push(input.expectedPendingJson);
     let actorFence: string;
     if (input.runtimeFence) {
       const decisionId = next + 6;
@@ -239,9 +240,9 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
           AND s.lease_until > ?${observedAt})`;
     }
     operation = `r.status = 'playing' AND r.write_protocol = 1 AND r.turn_seat IS ?${turnSeat}
-      AND r.turn_epoch = ?${turnEpoch} AND r.phase IS ?${phase} AND ${input.mode === "jijiang_dodge" ? `r.pending_json IS ?${responsePending}` : "r.pending_json IS NULL"}
+      AND r.turn_epoch = ?${turnEpoch} AND r.phase IS ?${phase} AND ${responseMode ? `r.pending_json IS ?${responsePending}` : "r.pending_json IS NULL"}
       AND EXISTS(SELECT 1 FROM players actor WHERE actor.room_id = r.id AND actor.id = ?${actorId}
-        AND actor.token_hash = ?${tokenHash} AND actor.alive = 1 AND ${input.mode === "jijiang_dodge" ? "actor.seat >= 0 AND actor.seat <> r.turn_seat" : `actor.seat = ?${turnSeat}`} AND ${actorFence})
+        AND actor.token_hash = ?${tokenHash} AND actor.alive = 1 AND ${responseMode ? "actor.seat >= 0 AND actor.seat <> r.turn_seat" : `actor.seat = ?${turnSeat}`} AND ${actorFence})
       AND EXISTS(SELECT 1 FROM canonical_tx_step actor_snapshot WHERE actor_snapshot.room_uuid = ?1
         AND actor_snapshot.sequence = ?2 AND actor_snapshot.step_id = ${actorSnapshotStep}
         AND actor_snapshot.ok = 1)`;
