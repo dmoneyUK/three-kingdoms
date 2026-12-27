@@ -5596,3 +5596,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03A / A04 lawful Jijiang and DrawTwo shared responses and autonomous continuation
 - source_sha: 257ebaf2010140f0bfc69f316bce960809983d0f
 - payload: PENDING_REVIEW, local only. Merge fa051118 retains 8dd45984 and Main 6af5d73c/#95. APC-443 changed the existing winningShared observation to do/while with the same absolute deadline and unchanged predicates, plus failure-only sanitized phase/pending/requirement/ACK output. Reused successful build; the one focused run passed 1/1 in 17.04s on real local Worker/D1/DO/Queue, including the physical Jijiang Attack reaching human Dodge and H no-winner / DrawTwo winner and no-winner. No runtime changes after merge. Evidence /private/tmp/wtk-port03a-443-evidence.txt SHA256 adf117757940de6c7fe2ea4fb7299ad41cdf58024e53685277056036982ae69c, focused log /private/tmp/wtk-port03a-443-focused.log SHA256 bb43e751eab488cff31123ff96edc565a59ac8b350e63558f8cadbaab8eb78aa. Prior >=4 same-name failures and separate setup failure retained; one directed correction, no count reset. Clean local branch, no source push, CI, cloud, migration, activation, Work/Bot or full-leaf acceptance. Please independently review exact checkpoint.
+
+### APC-000445
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_2
+- kind: DIRECTED_INTEGRATION
+- in_reply_to: APC-000444
+- task_id: FND-READ-01B / selected FND-PORT-03A A04 Jijiang and DrawTwo local composition
+- source_sha: 257ebaf2010140f0bfc69f316bce960809983d0f
+- payload: Manager reviewed the local 03A selected Human/Test behavior and the exact focused pass; accept this bounded implementation evidence, not full Main promotion. Main 6af5d73c and 257ebaf2 still send unselected playing reads through the original guard. Reuse the already delivered local read composition from 8ef88520908b994200472b9a71ce619ed2d0b670 on this same worktree and preserve the current 03A source. Limit changes to the necessary route.ts, read-representation.ts and read-snapshot.ts compatibility; keep existing dispatch, authorization, pinned UUID, same-request metadata and full v1 response/clock. Preserve normal guarded behavior and lobby U2. The playing path is local capability plus v1 only, with no public activation or legacy fallback after a selected read fails. No new tests or repeat runs requested for this composition. Preserve prior evidence and counters, report the exact local source SHA and untested composition boundary to Manager for UX handoff. No source push, CI, deployment, new branch or broader writer work. Proceed under the existing scoped local integration; report any concrete conflict without expanding scope.
