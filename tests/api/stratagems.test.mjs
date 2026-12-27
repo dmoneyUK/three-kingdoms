@@ -886,7 +886,14 @@ registerProtectedStratagemTest("FND-PORT-03D1 protected Bumper Harvest resolves 
     } else if (current?.kind === "harvest" && !current.completeAt) {
       const choice = current.availableIds[0];
       assert.ok(choice && !chosenIds.has(choice), "only an unchosen revealed card is available");
-      const prior = control();
+      // A preceding window can be visible before its permit is sealed and acknowledged.
+      let prior = control();
+      for (let attempt = 0; (prior.reserved !== prior.sealed || prior.sealed !== prior.acked) && attempt < 200; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 75));
+        prior = control();
+      }
+      assert.equal(prior.reserved, prior.sealed, "the preceding permit is sealed before choosing");
+      assert.equal(prior.sealed, prior.acked, "the preceding permit is acknowledged before choosing");
       const selected = await requestForViewer("choose_harvest", { code: game.code, token: game.token, cardId: choice }, current.actorId);
       assert.equal(selected.status, 200, "the current seat chooses a physical revealed card");
       chosenIds.add(choice);
