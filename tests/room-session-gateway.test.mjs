@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { resolveTestControllerHeroViewer, RoomCommandGateway } from "../app/room-session/room-command-gateway.ts";
 import { RoomSessionStore } from "../app/room-session/room-session-store.ts";
 import { estimateRoomClock } from "../app/room-session/room-clock.ts";
-import { isLocalDrawTwoPostHint, isLocalDrawTwoSuccessor, isLocalEightTrigramsPostHint, isLocalEightTrigramsResponsePostHint, isLocalEightTrigramsResponseSuccessor, isLocalEightTrigramsSuccessor, isLocalJijiangDamagePostHint, isLocalJijiangDamageSuccessor, isLocalJijiangDodgeSuccessor, isLocalLightningPostHint, isLocalLightningSuccessor, localRoomReadCapability } from "../app/room-session/local-room-read-capability.ts";
+import { isLocalDrawTwoPostHint, isLocalDrawTwoSuccessor, isLocalEightTrigramsPostHint, isLocalEightTrigramsResponsePostHint, isLocalEightTrigramsResponseSuccessor, isLocalEightTrigramsSuccessor, isLocalJijiangDamagePostHint, isLocalJijiangDamageSuccessor, isLocalJijiangDodgeSuccessor, isLocalLightningPostHint, isLocalLightningSuccessor, localRoomReadCapability, isLocalKirinPending, isLocalKirinPostHint, isLocalKirinSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { projectPublicJudgementPresentations } from "../game/public-judgement-presentation.ts";
 import { reducePublicGameHistory } from "../app/room-session/public-game-history.ts";
 import {
@@ -1076,7 +1076,7 @@ function v1Response({ status = 200, value = room(), headers = {}, onJson } = {})
   return response;
 }
 
-function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherentResult, allowLegacyDrawTwoRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost } = {}) {
+function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherentResult, allowLegacyDrawTwoRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalKirinFromPost, canWaitForLocalKirinRead } = {}) {
   const steps = [];
   const requests = [];
   const roomCalls = [];
@@ -1100,6 +1100,8 @@ function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherent
     canRefreshLocalDrawTwoFromPost,
     canRefreshLocalLightningFromPost,
     canRefreshLocalEightTrigramsFromPost,
+    canRefreshLocalKirinFromPost,
+    canWaitForLocalKirinRead,
     storage: () => storage,
     now: () => wall,
     monotonicNow: () => monotonic,
@@ -2062,6 +2064,84 @@ test("local Eight Trigrams uses the proven judgement and a clocked viewer read",
     assert.equal(await h.gateway.command({ action: "decline_response", name: "Target", code: "ABCDE", room: black }), true);
     assert.equal(h.store.getSnapshot().actionRevision, "hit");
     assert.ok(h.store.getClockSnapshot());
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else delete globalThis.document;
+  }
+});
+
+test("local Kirin choice waits for the scoped physical discard and original Attack result", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { body: { dataset: { wtkLocalRoomRead: "v1" } } } });
+  try {
+    const bow = { id: "bow", kind: "KirinBow", suit: "♥", rank: "5" };
+    const mount = { id: "mount", kind: "Shadowrunner", suit: "♠", rank: "A" };
+    const players = [{ id: "source", name: "Source", alive: true, hp: 4, isTestPlayer: true, equipmentCards: [bow] },
+      { id: "target", name: "Target", alive: true, hp: 3, isTestPlayer: true, equipmentCards: [mount] }];
+    const identity = { interactionId: "interaction", rootFrameId: "frame", checkpointId: "checkpoint", presentationRevision: 1 };
+    const scene = { semantics: "PROVEN", stage: "DAMAGE", effect: "card", interactionId: "interaction",
+      rootFrameId: "frame", activeFrameId: "frame", parentFrameId: null, checkpointId: "checkpoint",
+      presentationRevision: 1, sourceId: "source", activeSourceId: "source", decisionActorId: "source",
+      targetIds: ["target"], activeTargetIds: ["target"], continuity: { relation: "ROOT_FRAME" },
+      participantRoles: { sourceId: "source", originalTargetIds: ["target"], activeTargetIds: ["target"] } };
+    const current = room("ABCDE", "source", { isTestRoom: true, isTestController: true, phase: "response", players,
+      actionRevision: "choice", currentAction: { version: 3, kind: "trigger", actorId: "source", triggerEvent: "damage_about_to_apply",
+        legalActions: ["trigger", "decline_trigger"], triggerOptions: [{ effectId: "kirin_bow_damage_about_to_apply", label: "Kirin Bow",
+          selection: { type: "target_cards", targetId: "target", min: 1, max: 1, eligibleKeys: ["mount"] } }] },
+      presentationSnapshot: { identity, interaction: scene } });
+    const pending = { ...current, phase: "resolving", actionRevision: "pending", currentAction: { version: 3, kind: "none", actorId: null } };
+    const fact = (eventId, category, order, source, changes) => ({ semantics: "PROVEN", visibility: "PUBLIC", eventId,
+      rootEventId: "attack", resolutionId: "resolution", frameId: "frame", identity, category, order, actorId: "source",
+      affectedPlayerIds: ["target"], committedOutcome: { semantics: "PROVEN", visibility: "PUBLIC", eventId,
+        rootEventId: "attack", frameId: "frame", identity, source, changes } });
+    const damage = fact("damage", "DAMAGE_APPLIED", 3, { kind: "damage", label: "Attack", cardKind: "Attack" },
+      [{ kind: "DAMAGE_APPLIED", playerId: "target", amount: 1 }]);
+    const discard = fact("discard", "EFFECT_APPLIED", 2, { kind: "equipment", label: "Kirin Bow" },
+      [{ kind: "CARD_DISCARDED", playerId: "target", amount: 1, fromZone: "EQUIPMENT", toZone: "DISCARD" }]);
+    const effect = { semantics: "PROVEN", effectId: "kirin_bow_damage_about_to_apply", effectClass: "EFFECT",
+      eventId: "discard", rootEventId: "attack", rootResolutionId: "resolution", activationOwnerId: "source", targetId: "target",
+      source: { kind: "equipment", providerId: "kirin_bow_damage_about_to_apply" }, outcome: "MOUNT_DISCARDED_DAMAGE_CONTINUES",
+      materials: [{ cardId: "mount", ownerId: "target", fromZone: "EQUIPMENT", toZone: "DISCARD" }], cards: [mount] };
+    const hit = { semantics: "PROVEN", eventId: "damage", rootEventId: "attack", rootResolutionId: "resolution",
+      sourceId: "source", targetId: "target", outcome: "ATTACK_DAMAGE_APPLIED" };
+    assert.equal(localRoomReadCapability(current), "local-coherent");
+    assert.equal(localRoomReadCapability({ ...current, presentationSnapshot: { identity, interaction: { ...scene, activeFrameId: "other" } } }), undefined);
+    for (const apply of [true, false]) {
+      const successor = { ...current, phase: "play", actionRevision: "resumed",
+        currentAction: { version: 3, kind: "turn", actorId: "source", legalActions: [] },
+        players: [players[0], { ...players[1], equipmentCards: apply ? [] : [mount] }],
+        presentationSnapshot: { attackHitSettlements: [hit], publicEventFacts: [],
+          retainedPublicEventFacts: apply ? [discard, damage] : [damage], publicCardEffects: apply ? [effect] : [] } };
+      assert.equal(isLocalKirinSuccessor(current, successor), true);
+      assert.equal(isLocalKirinSuccessor(current, { ...successor, presentationSnapshot: { ...successor.presentationSnapshot,
+        retainedPublicEventFacts: [{ ...damage, identity: { ...identity, rootFrameId: "other" } }] } }), false);
+      if (apply) assert.equal(isLocalKirinSuccessor(current, { ...successor, presentationSnapshot: {
+        ...successor.presentationSnapshot, publicCardEffects: [] } }), false);
+      const h = v1Harness({ readCapability: (candidate) => localRoomReadCapability(candidate ?? h.store.getSnapshot()),
+        canRefreshLocalKirinFromPost: (previousRoom, candidate) => isLocalKirinPostHint(previousRoom, candidate),
+        canWaitForLocalKirinRead: (candidate) => isLocalKirinPending(h.store.getSnapshot(), candidate),
+        retainLocalCoherentResult: (candidate) => isLocalKirinSuccessor(h.store.getSnapshot(), candidate) });
+      h.queue(json(current));
+      assert.ok(await h.gateway.restoreSavedSession(), "restore the selected viewer");
+      h.queue(v1Response({ value: current }));
+      assert.ok(await h.gateway.refresh(), "bind the coherent instance");
+      assert.equal(localRoomReadCapability(h.store.getSnapshot()), "local-coherent");
+      assert.equal(h.gateway.stale, false);
+      const before = h.roomCalls.length, currentRoom = h.store.getSnapshot();
+      h.queue(json({ room: { ...pending, meId: "host" } }), v1Response({ value: pending }));
+      assert.equal(await h.gateway.command({ action: apply ? "trigger" : "decline_trigger", name: "Player One",
+        code: "ABCDE", room: currentRoom, extra: apply ? { providerId: "kirin_bow_damage_about_to_apply", cardKeys: ["mount"] } : {} }), true);
+      assert.equal(h.roomCalls.length, before);
+      assert.equal(h.store.getClockSnapshot(), null);
+      assert.equal(h.store.getSnapshot(), currentRoom);
+      h.queue(v1Response({ value: successor }));
+      await h.gateway.refresh({ forceFresh: true });
+      assert.equal(h.roomCalls.length, before + 1);
+      assert.equal(h.store.getSnapshot().actionRevision, "resumed");
+      assert.equal(h.requests.at(-1).mode, "v1");
+      assert.equal(h.requests.at(-1).url.searchParams.get("testViewerId"), "source");
+      assert.ok(h.store.getClockSnapshot());
+    }
   } finally {
     if (previous) Object.defineProperty(globalThis, "document", previous);
     else delete globalThis.document;
