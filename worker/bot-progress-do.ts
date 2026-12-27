@@ -33,6 +33,7 @@ import { bindCanonicalPhaseResume, readCanonicalResponseWindow, readCanonicalCla
 import { classifyPaidPhaseResume, type PaidPhaseResumeObligation } from "../app/api/rooms/canonical/obligations";
 import { classifyCanonicalKirinResume, readCanonicalKirin, type KirinResumeObligation } from "../app/api/rooms/canonical/operations/attack-reactions";
 import { readCanonicalYinYang } from "../app/api/rooms/canonical/operations/yin-yang-swords";
+import { readCanonicalGreenDragon } from "../app/api/rooms/canonical/operations/green-dragon-blade";
 import { classifyCanonicalAxeResume, readCanonicalAxe, type AxeResumeObligation } from "../app/api/rooms/canonical/operations/rock-cleaving-axe";
 import { classifyCanonicalFrostSwordResume, readCanonicalFrostSword, type FrostSwordResumeObligation } from "../app/api/rooms/canonical/operations/frost-sword";
 import { classifyCanonicalJudgementCheckpoint, readCanonicalJudgementEffectiveWait, readCanonicalJudgementRevealedWait, readCanonicalLightningResolution, readCanonicalEightTrigramsResolution, type JudgementCheckpointObligation } from "../app/api/rooms/canonical/operations/judgement-checkpoint";
@@ -1775,7 +1776,7 @@ export class BotProgressAlarm {
     if (kirinObligation) coverageKind = "w11_kirin_checkpoint";
     else if (readCanonicalKirin(snapshot, "choice")) coverageKind = "w11_damage";
     if (axeObligation) coverageKind = "w11_axe_checkpoint";
-    else if (readCanonicalAxe(snapshot, "choice")) coverageKind = "w11_damage";
+    else if (readCanonicalAxe(snapshot, "choice") || readCanonicalGreenDragon(snapshot, "choice")) coverageKind = "w11_damage";
     if (frostObligation) coverageKind = "w11_frost_checkpoint";
     else if (readCanonicalFrostSword(snapshot, "choice")) coverageKind = "w11_damage";
     if (paidHandLoss) coverageKind = "w05_paid_hand_loss";
@@ -2017,6 +2018,11 @@ export class BotProgressAlarm {
       && previous.schedulingRevision === control.scheduling_revision && previous.projectionRevision === control.projection_revision)) {
       return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
     }
+    if (readCanonicalGreenDragon(snapshot, "choice") && !(exactCommit && lastPermit?.operationKind === "f1.w11.green_dragon"
+      || previous.kind === "w11_damage" && previous.schedulingRevision === control.scheduling_revision
+        && previous.projectionRevision === control.projection_revision)) {
+      return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+    }
     if (readCanonicalAxe(snapshot, "choice") && !(axeCommit
       || previous.kind === "w11_damage" && previous.schedulingRevision === control.scheduling_revision
         && previous.projectionRevision === control.projection_revision)) {
@@ -2039,6 +2045,8 @@ export class BotProgressAlarm {
     }
     if (!windowRead && hasCanonicalW05Snapshot(snapshot) && lastPermit?.operationKind === "f1.w11.frost_resume"
       && frostCommit && frostOwner) coverageKind = "w11_damage";
+    if (!windowRead && hasCanonicalW05Snapshot(snapshot) && lastPermit?.operationKind === "f1.w11.green_dragon"
+      && lastTerminalRow?.state === "committed" && exactCommit) coverageKind = "w11_damage";
     if (!windowRead && hasCanonicalW05Snapshot(snapshot) && lastPermit?.operationKind === "f1.w11.damage"
       && lastTerminalRow?.state === "committed" && exactCommit) coverageKind = "w11_damage";
     if (!lastPermit && hasCanonicalW05Snapshot(snapshot) && captured.record.descriptor.kind === "w11_damage"

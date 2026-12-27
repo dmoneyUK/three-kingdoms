@@ -239,6 +239,23 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
         AND a.step_id = ${10 + actorIndex} AND a.ok = 1)
       AND EXISTS(SELECT 1 FROM canonical_tx_step t WHERE t.room_uuid = ?1 AND t.sequence = ?2
         AND t.step_id = ${10 + sourceIndex} AND t.ok = 1)`;
+  } else if (input.kind === "w11_green_dragon") {
+    const actorIndex = snapshot.players.findIndex(player => player.id === input.actorId);
+    const targetIndex = snapshot.players.findIndex(player => player.id === input.targetId);
+    if (actorIndex < 0 || targetIndex < 0) throw new TypeError("The Green Dragon participants are unavailable.");
+    extra.push(input.actorId, input.tokenHash, input.expectedTurnSeat, input.expectedTurnEpoch, input.expectedPendingJson);
+    operation = `r.status = 'playing' AND r.write_protocol = 1 AND r.phase = 'response'
+      AND r.turn_seat IS ?${next + 2} AND r.turn_epoch = ?${next + 3} AND r.pending_json IS ?${next + 4}
+      AND EXISTS(SELECT 1 FROM players actor WHERE actor.room_id = r.id AND actor.id = ?${next}
+        AND actor.token_hash = ?${next + 1} AND actor.alive = 1 AND actor.seat ${input.stage === "open" || input.stage === "hit" ? "<>" : "="} r.turn_seat
+        AND ((actor.controller_type = 'human' AND actor.is_test_player = 0)
+          OR (r.test_room = 1 AND actor.controller_type = 'test' AND actor.is_test_player = 1)))
+      AND NOT EXISTS(SELECT 1 FROM bot_work w WHERE w.room_id = r.id)
+      AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = r.id)
+      AND EXISTS(SELECT 1 FROM canonical_tx_step a WHERE a.room_uuid = ?1 AND a.sequence = ?2
+        AND a.step_id = ${10 + actorIndex} AND a.ok = 1)
+      AND EXISTS(SELECT 1 FROM canonical_tx_step t WHERE t.room_uuid = ?1 AND t.sequence = ?2
+        AND t.step_id = ${10 + targetIndex} AND t.ok = 1)`;
   } else if (input.kind === "w11_axe") {
     const actorIndex = snapshot.players.findIndex(player => player.id === input.actorId);
     const targetIndex = snapshot.players.findIndex(player => player.id === input.targetId);
@@ -780,7 +797,7 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
   const scopedRoom = input.kind === "w03_choose_hero" || input.kind === "w03_initial_deal"
     ? `EXISTS(SELECT 1 FROM canonical_tx_step room_scope WHERE room_scope.room_uuid = ?1
         AND room_scope.sequence = ?2 AND room_scope.step_id = 2 AND room_scope.ok = 1)`
-    : (input.kind === "w11_jijiang_damage" || input.kind === "w11_yin_yang_damage") || input.kind === "w11_kirin" || input.kind === "w11_frost" || input.kind === "w11_axe" || input.kind === "w05_yin_yang_choice" || input.kind === "w05_play" || input.kind === "w05_influencing_attack" || input.kind === "w05_stratagem_root" || input.kind === "w05_stratagem_continue"
+    : (input.kind === "w11_jijiang_damage" || input.kind === "w11_yin_yang_damage") || input.kind === "w11_kirin" || input.kind === "w11_frost" || input.kind === "w11_axe" || input.kind === "w11_green_dragon" || input.kind === "w05_yin_yang_choice" || input.kind === "w05_play" || input.kind === "w05_influencing_attack" || input.kind === "w05_stratagem_root" || input.kind === "w05_stratagem_continue"
       ? `EXISTS(SELECT 1 FROM canonical_tx_step room_scope WHERE room_scope.room_uuid = ?1
           AND room_scope.sequence = ?2 AND room_scope.step_id = 2 AND room_scope.ok = 1)`
     : roomEquality;
@@ -1522,6 +1539,29 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
       AND EXISTS(SELECT 1 FROM canonical_tx_step s WHERE s.room_uuid = ?2 AND s.sequence = ?5 AND s.step_id = 30 AND s.value = 1 AND s.ok = 1)`,
       [input.choice === "discard" ? input.targetHandJson : input.sourceHandJson, room.id, affected.id, affected.hand_json, permit.sequence]));
     statements.push(guardChanges(room.id, permit.sequence, 40, 1));
+  } else if (input.kind === "w11_green_dragon") {
+    const playerId = input.stage === "apply" ? input.actorId : input.targetId;
+    const targetIndex = snapshot.players.findIndex(player => player.id === playerId);
+    const target = snapshot.players[targetIndex], room = snapshot.room;
+    if (!target) throw new TypeError("The Green Dragon player is unavailable.");
+    statements.push(spec(`UPDATE rooms SET phase = ?1, pending_json = ?2, discard_json = ?3, log_json = ?4,
+      causal_envelope_json = ?5 WHERE id = ?6 AND code = ?7 AND write_protocol = 1 AND status = 'playing'
+      AND turn_seat IS ?8 AND turn_epoch = ?9 AND phase IS ?10 AND pending_json IS ?11
+      AND discard_json IS ?12 AND log_json IS ?13 AND causal_envelope_json IS ?14
+      AND EXISTS(SELECT 1 FROM canonical_tx_step s WHERE s.room_uuid = ?6 AND s.sequence = ?15 AND s.step_id = 0 AND s.ok = 1)
+      AND EXISTS(SELECT 1 FROM canonical_tx_step s WHERE s.room_uuid = ?6 AND s.sequence = ?15 AND s.step_id = 2 AND s.ok = 1)`,
+      [input.phase, input.pendingJson, input.discardJson, input.logJson, input.causalEnvelopeJson, room.id, room.code,
+        input.expectedTurnSeat, input.expectedTurnEpoch, room.phase, input.expectedPendingJson, room.discard_json,
+        room.log_json, room.causal_envelope_json, permit.sequence]));
+    statements.push(guardChanges(room.id, permit.sequence, 30, 1));
+    if (input.stage !== "decline") {
+      statements.push(spec(`UPDATE players SET hand_json = ?1, hp = ?2 WHERE room_id = ?3 AND id = ?4
+        AND hand_json IS ?5 AND hp IS ?6
+        AND EXISTS(SELECT 1 FROM canonical_tx_step s WHERE s.room_uuid = ?3 AND s.sequence = ?7 AND s.step_id = ${10 + targetIndex} AND s.ok = 1)
+        AND EXISTS(SELECT 1 FROM canonical_tx_step s WHERE s.room_uuid = ?3 AND s.sequence = ?7 AND s.step_id = 30 AND s.value = 1 AND s.ok = 1)`,
+        [input.handJson ?? target.hand_json, input.hp ?? target.hp, room.id, target.id, target.hand_json, target.hp, permit.sequence]));
+      statements.push(guardChanges(room.id, permit.sequence, 40, 1));
+    }
   } else if (input.kind === "w11_axe") {
     const target = snapshot.players.find(player => player.id === (input.stage === "apply" ? input.actorId : input.targetId));
     const targetIndex = snapshot.players.findIndex(player => player.id === (input.stage === "apply" ? input.actorId : input.targetId));

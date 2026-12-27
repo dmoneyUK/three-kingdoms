@@ -79,6 +79,7 @@ const OPERATION_KIND: Record<CanonicalOperationInput["kind"], CanonicalOperation
   w11_frost: "f1.w11.frost",
   w11_axe: "f1.w11.axe",
   w05_yin_yang_choice: "f1.w05.yin_yang_choice",
+  w11_green_dragon: "f1.w11.green_dragon",
   w05_influencing_attack: "f1.w05.play",
   w08_window_claim: "f1.w08.window_claim",
   w09_window_settle: "f1.w09.window_settle",
@@ -2920,6 +2921,11 @@ async function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPe
     const expected = buildCanonicalYinYang(snapshot, input);
     return expected && canonicalJson(expected) === canonicalJson(input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
   }
+  if (input.kind === "w11_green_dragon") {
+    const { buildCanonicalGreenDragon } = await import("../route");
+    const expected = buildCanonicalGreenDragon(snapshot, input);
+    return expected && canonicalJson(expected) === canonicalJson(input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
+  }
   if (input.kind === "w11_axe") {
     const { buildCanonicalAxe } = await import("../route");
     const expected = buildCanonicalAxe(snapshot, input);
@@ -3136,7 +3142,7 @@ function digestSnapshot(snapshot: CanonicalSnapshot, permit: CanonicalPermit): u
 }
 
 function normalizedInput(input: CanonicalOperationInput): unknown {
-  if (input.kind === "w05_yin_yang_choice" || input.kind === "w11_yin_yang_damage" || input.kind === "w05_influencing_attack" || input.kind === "w08_window_claim" || input.kind === "w11_jijiang_damage" || input.kind === "w11_kirin" || input.kind === "w09_harvest_step" || input.kind === "w11_frost" || input.kind === "w11_axe" || input.kind === "w09_target_hand") return { ...input };
+  if (input.kind === "w11_green_dragon" || input.kind === "w05_yin_yang_choice" || input.kind === "w11_yin_yang_damage" || input.kind === "w05_influencing_attack" || input.kind === "w08_window_claim" || input.kind === "w11_jijiang_damage" || input.kind === "w11_kirin" || input.kind === "w09_harvest_step" || input.kind === "w11_frost" || input.kind === "w11_axe" || input.kind === "w09_target_hand") return { ...input };
   if (input.kind === "w09_window_settle") return { ...input, playerChanges: input.playerChanges.map(change => ({ ...change })) };
   if (input.kind === "w06_paid_hand_loss_restore" || input.kind === "w10_judgement_record") return omitFields(input, ["tokenHash"]);
   if (input.kind === "w10_judgement_step") return omitFields(input, ["tokenHash"]);
