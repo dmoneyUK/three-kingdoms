@@ -2148,6 +2148,45 @@ export function buildCanonicalW09NegationNoWinnerSettleInput(snapshot: Canonical
       },
     });
   }
+  // Publish only a result tied to the actual paid DrawTwo root and its
+  // persisted causal frame. Drawn card identities remain in private receipts.
+  const envelope = parseCausalEnvelope(snapshot.room.causal_envelope_json);
+  const causal = continuation.causal;
+  const frame = envelope?.frames.find((candidate) => candidate.frameId === causal?.frameId);
+  const roots = envelope?.frames.filter((candidate) => candidate.parentFrameId == null) ?? [];
+  const matchingRoots = (oldLog as string[]).flatMap((entry) => {
+    if (!entry.startsWith("@card:")) return [];
+    try {
+      const event: unknown = JSON.parse(entry.slice("@card:".length));
+      if (!event || typeof event !== "object" || Array.isArray(event)) return [];
+      const root = event as Record<string, unknown>;
+      const card = root.card as Partial<Card> | undefined;
+      return root.id === continuation.rootEventId && root.resolutionId === continuation.rootResolutionId
+        && root.action === "play" && root.presentation === true && root.player === source.name
+        && root.target === source.name && card?.id === continuation.effect.cardId && card.kind === "DrawTwo"
+        ? [root] : [];
+    } catch { return []; }
+  });
+  const provenDraw = !cancelled && draw.drawn.length > 0 && Boolean(continuation.rootEventId
+    && continuation.rootResolutionId && causal && envelope && frame && roots.length === 1
+    && matchingRoots.length === 1 && envelope.interactionId === causal.interactionId
+    && envelope.activeFrameId === causal.frameId && frame.stage === "NEGATION"
+    && (frame.parentFrameId ?? undefined) === (causal.parentFrameId ?? undefined)
+    && frame.current.currentSourceId === source.id && frame.current.currentEffect === continuation.cardName
+    && canonicalJson(frame.current.currentTargetIds) === canonicalJson([source.id]));
+  const drawFact = provenDraw && envelope && causal && roots[0] ? {
+    semantics: "PROVEN" as const, visibility: "PUBLIC" as const,
+    interactionId: causal.interactionId, frameId: causal.frameId,
+    ...(causal.parentFrameId ? { parentFrameId: causal.parentFrameId } : {}),
+    category: "EFFECT_APPLIED" as const, rootEventId: continuation.rootEventId,
+    actorId: source.id, affectedPlayerIds: [source.id], label: continuation.cardName,
+    effect: { kind: "draw", label: continuation.cardName },
+    committedIdentity: { interactionId: envelope.interactionId, rootFrameId: roots[0].frameId,
+      checkpointId: envelope.checkpoint.checkpointId, presentationRevision: envelope.presentationRevision },
+    committedOutcome: { source: { kind: "card", label: continuation.cardName },
+      changes: [{ kind: "CARD_DRAWN", playerId: source.id, amount: draw.drawn.length, fromZone: "DECK", toZone: "HAND" }] },
+    amount: draw.drawn.length, outcomeLabel: `drew ${draw.drawn.length} card${draw.drawn.length === 1 ? "" : "s"}`,
+  } : undefined;
   nextLog = appendSequencedLogRecord(nextLog, "@event:", cancelled ? {
     id: claimId, message: `${continuation.cardName}'s effect on ${source.name} is cancelled by Negation.`,
     importance: "essential", finalResult: true, actorId: continuation.latestNegationPlayerId ?? source.id,
@@ -2155,6 +2194,7 @@ export function buildCanonicalW09NegationNoWinnerSettleInput(snapshot: Canonical
     effect: { kind: "cancel_effect", label: continuation.cardName },
   } : { id: claimId, message: "DrawTwo resolves after Negation.", importance: "essential", finalResult: true,
     actorId: source.id, affectedPlayerIds: [source.id], rootEventId: continuation.rootEventId,
+    ...(drawFact ? { resolutionId: continuation.rootResolutionId, effectNotice: true, publicFact: drawFact } : {}),
     effect: { kind: "draw", label: "DrawTwo", amount: draw.drawn.length } });
   return { kind: "w09_window_settle", windowId, claimId, now, transitionKind: "negation_no_winner",
     phase: "play", pendingJson: null, deckJson: JSON.stringify(draw.deck), discardJson: JSON.stringify(draw.discard),

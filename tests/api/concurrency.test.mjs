@@ -4719,5 +4719,47 @@ if (process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL) {
     assert.equal(dodgePermit.status, 200);
     assert.equal(dodgePermit.data.confirmedAckThrough, afterControl.acked, "the Dodge receipt is covered and acknowledged");
 
+    const drawnFixture = await openProtectedCanonicalResponseWindow("negation");
+    const drawPending = parsePrivateState(query(`SELECT pending_json FROM rooms WHERE id=${quote(drawnFixture.roomUuid)}`));
+    const drawRoot = drawPending?.continuation;
+    assert.equal(drawPending?.kind === "negation_window" && drawRoot?.effect?.kind === "draw_two"
+      && !drawRoot.negated && Boolean(drawRoot.rootEventId && drawRoot.rootResolutionId && drawRoot.causal), true,
+    "the real DrawTwo root has a server-owned causal identity");
+    const drawDeckBefore = parsePrivateState(query(`SELECT deck_json FROM rooms WHERE id=${quote(drawnFixture.roomUuid)}`));
+    const drawHandBefore = parsePrivateState(query(`SELECT hand_json FROM players WHERE id=${quote(drawRoot.sourceId)}`));
+    assert.equal(Array.isArray(drawDeckBefore) && drawDeckBefore.length >= 2, true, "the legal fixture has two drawable cards");
+    let drawSettled = false;
+    while (Date.now() < drawPending.deadline + 1_500) {
+      const state = query(`SELECT status='playing' AND phase='play' AND pending_json IS NULL FROM rooms
+        WHERE id=${quote(drawnFixture.roomUuid)}`) === "1";
+      const control = JSON.parse(query(`SELECT json_object('reserved',reserved_high,'sealed',sealed_through,'acked',acked_through)
+        FROM canonical_room_control WHERE room_uuid=${quote(drawnFixture.roomUuid)}`));
+      drawSettled = state && control.reserved === control.sealed && control.sealed === control.acked;
+      if (drawSettled) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(drawSettled, true, "the unnegated DrawTwo resolves and is ACKed without a client nudge");
+    const drawHandAfter = parsePrivateState(query(`SELECT hand_json FROM players WHERE id=${quote(drawRoot.sourceId)}`));
+    assert.equal(JSON.stringify(drawHandAfter) === JSON.stringify([...drawHandBefore, ...drawDeckBefore.slice(0, 2)]), true,
+      "the source receives exactly the two physical cards from the top of the deck");
+    const observer = await state(drawnFixture.code, drawnFixture.token, false, drawnFixture.second.actorId);
+    assert.equal(observer.status, 200, "the other Test seat can read the public result");
+    const drawEvents = observer.data.timeline.filter((event) => event.publicFact?.rootEventId === drawRoot.rootEventId
+      && event.publicFact?.committedOutcome?.changes
+        ?.some((change) => change.kind === "CARD_DRAWN" && change.playerId === drawRoot.sourceId));
+    assert.equal(drawEvents.length, 1, "the actual draw has one public committed outcome");
+    const drawEvent = drawEvents[0];
+    const drawFact = drawEvent.publicFact;
+    assert.equal(drawFact.category === "EFFECT_APPLIED" && drawFact.rootEventId === drawRoot.rootEventId
+      && drawFact.interactionId === drawRoot.causal.interactionId && drawFact.frameId === drawRoot.causal.frameId
+      && drawEvent.resolutionId === drawRoot.rootResolutionId, true, "the draw is linked to the exact original root and causal frame");
+    assert.equal(drawFact.committedOutcome.source.kind === "card" && drawFact.committedOutcome.source.label === drawRoot.cardName
+      && JSON.stringify(drawFact.committedOutcome.changes) === JSON.stringify([
+        { kind: "CARD_DRAWN", playerId: drawRoot.sourceId, amount: 2, fromZone: "DECK", toZone: "HAND" },
+      ]), true, "the public outcome contains the actual count and zones without card identities");
+    assertPublicOutcomeHasH4Owner(observer.data, drawEvent.id);
+    assert.equal(drawDeckBefore.slice(0, 2).some((card) => JSON.stringify(drawFact).includes(card.id)), false,
+      "the public draw fact never contains the drawn physical card identities");
+
   });
 }
