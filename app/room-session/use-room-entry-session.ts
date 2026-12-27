@@ -600,9 +600,17 @@ export function useRoomDeadlineWatchers({
 
   const negationDeadline = room?.pendingNegation?.deadline ?? 0;
   const negationWindowId = actionClock ? room?.currentAction?.negationWindowId : undefined;
+  // The local protected DrawTwo chain has a durable server deadline owner.
+  // A window ID alone also occurs on legacy rooms and is not sufficient proof.
+  const serverOwnsNegation = Boolean(actionClock && sessionView.instance && sessionView.viewerId
+    && room && room.code === roomCode && room.meId === sessionView.viewerId
+    && actionClock.getRoom() === room && actionClock.read()
+    && isLocalDrawTwoNegation(room) && negationWindowId
+    && room.currentAction?.deadline === negationDeadline
+    && room.pendingNegation?.deadline === negationDeadline);
   const negationAdvancedRef = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!roomCode || !sessionView.active || !pageVisible || !negationDeadline) return;
+    if (!roomCode || !sessionView.active || !pageVisible || !negationDeadline || serverOwnsNegation) return;
     if (!actionClock) {
       const timer = setTimeout(() => { void advanceTimers(); }, Math.max(0, negationDeadline - Date.now()));
       return () => clearTimeout(timer);
@@ -641,7 +649,6 @@ export function useRoomDeadlineWatchers({
     arm();
     if (isCurrent() && !actionClock.read()) actionClock.recover();
     return () => { active = false; unsubscribe(); clearTimeout(timer); };
-  // Any connected viewer may advance an expired Negation decision. The
-  // server rechecks the capability and deadline before moving the chain.
-  }, [actionClock, advanceTimers, roomCode, sessionView.active, sessionView.epoch, sessionView.instance, sessionView.viewerId, pageVisible, negationDeadline, negationWindowId, room?.meId]);
+  // Retain the existing advance for unproven and legacy windows only.
+  }, [actionClock, advanceTimers, roomCode, sessionView.active, sessionView.epoch, sessionView.instance, sessionView.viewerId, pageVisible, negationDeadline, negationWindowId, serverOwnsNegation, room?.meId]);
 }
