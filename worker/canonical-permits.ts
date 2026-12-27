@@ -1,5 +1,6 @@
 import type { KirinResumeObligation } from "../app/api/rooms/canonical/operations/attack-reactions";
 import type { JudgementCheckpointObligation } from "../app/api/rooms/canonical/operations/judgement-checkpoint";
+import type { HarvestCompletionObligation } from "../app/api/rooms/canonical/operations/choices";
 import { SHARED_RESPONSE_SETTLEMENT_LEASE_MS } from "../game/shared-response-window";
 import type { PaidPhaseResumeObligation } from "../app/api/rooms/canonical/obligations";
 import {
@@ -25,7 +26,7 @@ const CANONICAL_OPERATION_KINDS: ReadonlySet<CanonicalPermit["operationKind"]> =
   "f1.w02.add_bot", "f1.w02.remove_bot", "f1.test.w02.enable_test_room", "f1.test.w02.configure_test_hands",
   "f1.test.w07.shared_submission", "f1.test.w07.negation_submission", "f1.w03.start_heroes",
   "f1.w11.kirin", "f1.w11.kirin_resume",
-  "f1.w03.choose_hero", "f1.w03.initial_deal", "f1.w04.transition", "f1.w13.turn_end", "f1.w05.play", "f1.w11.damage", "f1.w06.paid_hand_loss_restore", "f1.w10.judgement_record", "f1.w10.judgement_step", "f1.w10.judgement_destination", "f1.w10.judgement_resume", "f1.phase_resume", "f1.w08.window_claim", "f1.w09.window_settle",
+  "f1.w03.choose_hero", "f1.w03.initial_deal", "f1.w04.transition", "f1.w13.turn_end", "f1.w05.play", "f1.w11.damage", "f1.w06.paid_hand_loss_restore", "f1.w10.judgement_record", "f1.w10.judgement_step", "f1.w10.judgement_destination", "f1.w10.judgement_resume", "f1.phase_resume", "f1.w08.window_claim", "f1.w09.window_settle", "f1.w09.harvest_step",
 ]);
 
 export type CanonicalPermitEntry = {
@@ -36,7 +37,7 @@ export type CanonicalPermitEntry = {
 };
 
 export type CanonicalPermitDescriptor = {
-  kind: "w07_response_window" | "w08_window_claim" | "w09_window_settle" | "no_obligation_lobby" | "w03_hero_selection" | "w03_initial_deal" | "w04_turn_progress" | "w05_play" | "w11_damage" | "w05_paid_hand_loss" | "w06_phase_resume" | "phase_resume_play" | "w10_judgement_checkpoint" | "w11_kirin_checkpoint";
+  kind: "w07_response_window" | "w08_window_claim" | "w09_window_settle" | "w09_harvest_step" | "no_obligation_lobby" | "w03_hero_selection" | "w03_initial_deal" | "w04_turn_progress" | "w05_play" | "w11_damage" | "w05_paid_hand_loss" | "w06_phase_resume" | "phase_resume_play" | "w10_judgement_checkpoint" | "w11_kirin_checkpoint";
   schedulingRevision: number;
   projectionRevision: number;
 };
@@ -58,7 +59,7 @@ export type CanonicalWindowTransportDescriptor = {
   deadlineAt: number; leaseUntil: number | null;
   earlyCause: { sequence: number; mutationId: string; intentDigest: string } | null;
 };
-export type CanonicalTransportDescriptor = PaidPhaseResumeObligation | KirinResumeObligation | JudgementCheckpointObligation | BotNormalAutomaticDrawObligation | CanonicalBotTransportDescriptor | CanonicalWindowTransportDescriptor;
+export type CanonicalTransportDescriptor = PaidPhaseResumeObligation | KirinResumeObligation | HarvestCompletionObligation | JudgementCheckpointObligation | BotNormalAutomaticDrawObligation | CanonicalBotTransportDescriptor | CanonicalWindowTransportDescriptor;
 
 export type CanonicalServerTransport = {
   transportGeneration: number;
@@ -124,6 +125,10 @@ export function validServerTransport(value: unknown, roomUuid: string): value is
       } else if (d.operation === "kirin_resume") {
         if (!exactKeys(d, [...common, "observedP", "checkpointId"]) || !uuid(d.checkpointId)
           || !safeCounter(d.observedP) || d.phase !== "resolving") return false;
+      } else if (d.operation === "harvest_complete") {
+        if (!exactKeys(d, [...common, "observedP", "checkpointId", "completeAt"])
+          || !uuid(d.checkpointId) || !safeCounter(d.observedP) || !safeCounter(d.completeAt)
+          || d.completeAt < 1 || d.phase !== "response") return false;
       } else if (d.operation === "judgement_checkpoint") {
         if (!exactKeys(d, [...common, "observedP", "checkpointId", "stage"])
           || !uuid(d.checkpointId) || !safeCounter(d.observedP) || d.phase !== "resolving"
@@ -272,7 +277,7 @@ export function canonicalPermitRecord(value: unknown, identity: BotRoomIdentity)
     || !Array.isArray(record.entries) || record.entries.length > 32
     || !record.descriptor || typeof record.descriptor !== "object" || Array.isArray(record.descriptor)
     || !exactKeys(record.descriptor as Record<string, unknown>, ["kind", "schedulingRevision", "projectionRevision"])
-    || !["w11_kirin_checkpoint", "w07_response_window", "w08_window_claim", "w09_window_settle", "no_obligation_lobby", "w03_hero_selection", "w03_initial_deal", "w04_turn_progress", "w05_play", "w11_damage", "w05_paid_hand_loss", "w06_phase_resume", "phase_resume_play", "w10_judgement_checkpoint"]
+    || !["w11_kirin_checkpoint", "w07_response_window", "w08_window_claim", "w09_window_settle", "w09_harvest_step", "no_obligation_lobby", "w03_hero_selection", "w03_initial_deal", "w04_turn_progress", "w05_play", "w11_damage", "w05_paid_hand_loss", "w06_phase_resume", "phase_resume_play", "w10_judgement_checkpoint"]
       .includes(String((record.descriptor as Record<string, unknown>).kind))
     || !safeCounter((record.descriptor as Record<string, unknown>).schedulingRevision)
     || !safeCounter((record.descriptor as Record<string, unknown>).projectionRevision)
@@ -361,6 +366,7 @@ export function canonicalPermitOperationKind(operation: CanonicalOperationInput)
     w05_influencing_attack: "f1.w05.play",
     w08_window_claim: "f1.w08.window_claim",
     w09_window_settle: "f1.w09.window_settle",
+    w09_harvest_step: "f1.w09.harvest_step",
     w05_stratagem_root: "f1.w05.play",
     w05_stratagem_continue: "f1.w05.play",
     w06_paid_hand_loss_restore: "f1.w06.paid_hand_loss_restore",
@@ -933,6 +939,23 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
     return { kind: "w08_window_claim", windowId: operation.windowId, claimId: operation.claimId,
       now: operation.now as number, leaseUntil: operation.leaseUntil as number,
       claimedPendingJson: operation.claimedPendingJson };
+  }
+  if (operation.kind === "w09_harvest_step") {
+    const uuid = (value: unknown) => typeof value === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
+    const text = (value: unknown) => typeof value === "string" && value.length <= 100_000;
+    if (!exactRecord(operation, ["kind", "step", "actorId", "tokenHash", "cardId", "seed", "observedAtMs",
+      "expectedTurnSeat", "expectedTurnEpoch", "expectedPendingJson", "phase", "pendingJson", "deckJson",
+      "discardJson", "logJson", "skillStateJson", "causalEnvelopeJson", "handJson"])
+      || !["choose", "complete"].includes(String(operation.step)) || !uuid(operation.actorId) || !uuid(operation.seed)
+      || !safeCounter(operation.observedAtMs) || !safeCounter(operation.expectedTurnSeat) || !safeCounter(operation.expectedTurnEpoch)
+      || !text(operation.expectedPendingJson) || !text(operation.phase) || !text(operation.deckJson)
+      || !text(operation.discardJson) || !text(operation.logJson)
+      || ![operation.pendingJson, operation.skillStateJson, operation.causalEnvelopeJson, operation.handJson]
+        .every(value => value === null || text(value))
+      || (operation.step === "choose"
+        ? !validCredentialHash(operation.tokenHash) || !uuid(operation.cardId) || !text(operation.handJson)
+        : operation.tokenHash !== null || operation.cardId !== null || operation.handJson !== null)) return null;
+    return operation as unknown as Extract<CanonicalOperationInput, { kind: "w09_harvest_step" }>;
   }
   if (operation.kind === "w09_window_settle") {
     if (!exactRecord(operation, ["kind", "windowId", "claimId", "now", "transitionKind", "phase", "pendingJson",

@@ -50,6 +50,7 @@ const apiTestFiles = requestedApiTestFiles?.length ? requestedApiTestFiles : dis
 const workerRestartOptIn = process.env.GAME_TEST_ENABLE_WORKER_RESTART_CONTROL;
 const workerRestartTestNames = new Set([
   "FND-PORT-03A W07 ACK survives same-store Worker restart and deadline Alarm",
+  "FND-PORT-03D1 protected Bumper Harvest resolves real Negation and choices",
   "FND-PORT-02D2A PROTECTED: Lu Xun running phase resume recovers after same-store restart",
   "FND-PORT-02D2A PROTECTED: Lu Xun committed W06 recovers after same-store restart",
   "FND-PORT-02D2A PROTECTED: Lu Xun optional W05 wait survives same-store restart",
@@ -62,7 +63,9 @@ if (workerRestartOptIn !== undefined && workerRestartOptIn !== "1") {
   throw new Error("GAME_TEST_ENABLE_WORKER_RESTART_CONTROL must be omitted or exactly 1.");
 }
 if (workerRestartControlEnabled && (profile !== "bot-runtime" || ciEnvironment
-  || apiTestFiles.length !== 1 || apiTestFiles[0] !== "tests/api/concurrency.test.mjs"
+  || apiTestFiles.length !== 1 || !(apiTestFiles[0] === "tests/api/concurrency.test.mjs"
+    || apiTestFiles[0] === "tests/api/stratagems.test.mjs"
+      && localEnv.GAME_TEST_NAME_PATTERN === "FND-PORT-03D1 protected Bumper Harvest resolves real Negation and choices")
   || !workerRestartTestNames.has(localEnv.GAME_TEST_NAME_PATTERN))) {
   localWorker.cleanup();
   throw new Error("The authenticated Worker restart control is restricted to the one named local bot-runtime test.");

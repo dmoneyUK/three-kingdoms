@@ -341,6 +341,23 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
         AND actor_snapshot.sequence = ?2 AND actor_snapshot.step_id = ${actorSnapshotStep}
         AND actor_snapshot.ok = 1)`;
     extra.push(input.targetId);
+  } else if (input.kind === "w09_harvest_step") {
+    const actorIndex = snapshot.players.findIndex(player => player.id === input.actorId);
+    if (actorIndex < 0) throw new TypeError("The Harvest actor is unavailable.");
+    extra.push(input.actorId, input.tokenHash, input.expectedTurnSeat, input.expectedTurnEpoch, input.expectedPendingJson);
+    operation = `r.status = 'playing' AND r.write_protocol = 1 AND r.phase = 'response'
+      AND r.turn_seat IS ?${next + 2} AND r.turn_epoch = ?${next + 3} AND r.pending_json IS ?${next + 4}
+      AND json_valid(r.pending_json) AND json_extract(r.pending_json, '$.kind') = 'harvest'
+      AND EXISTS(SELECT 1 FROM players actor WHERE actor.room_id = r.id AND actor.id = ?${next}
+        AND actor.alive = 1 AND actor.seat >= 0 AND actor.controller_type IN ('human', 'test')
+        AND actor.is_test_player = CASE WHEN actor.controller_type = 'test' THEN 1 ELSE 0 END
+        ${input.step === "choose" ? `AND actor.token_hash = ?${next + 1}` : ""})
+      AND EXISTS(SELECT 1 FROM canonical_tx_step a WHERE a.room_uuid = ?1 AND a.sequence = ?2
+        AND a.step_id = ${10 + actorIndex} AND a.ok = 1)
+      AND NOT EXISTS(SELECT 1 FROM bot_work w WHERE w.room_id = r.id)
+      AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = r.id)
+      AND NOT EXISTS(SELECT 1 FROM negation_window_submissions n WHERE n.room_id = r.id)
+      AND NOT EXISTS(SELECT 1 FROM shared_response_window_submissions s WHERE s.room_id = r.id)`;
   } else if (input.kind === "w05_stratagem_continue") {
     const actorId = next;
     const tokenHash = next + 1;
@@ -1702,6 +1719,48 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
       input.phase, input.pendingJson, input.deckJson, input.discardJson, input.logJson,
       input.skillStateJson, input.causalEnvelopeJson, actor.id, input.tokenHash,
       input.handJson, input.judgementJson, permit.sequence]));
+  } else if (input.kind === "w09_harvest_step") {
+    const actor = snapshot.players.find(player => player.id === input.actorId);
+    if (!actor) throw new TypeError("The Harvest actor is unavailable.");
+    const actorStep = 10 + snapshot.players.findIndex(player => player.id === actor.id);
+    statements.push(spec(`UPDATE rooms SET phase = ?1, pending_json = ?2, deck_json = ?3, discard_json = ?4,
+        log_json = ?5, skill_state_json = ?6, causal_envelope_json = ?7
+      WHERE id = ?8 AND code = ?9 AND write_protocol = 1 AND status = 'playing'
+        AND turn_seat IS ?10 AND turn_epoch = ?11 AND phase = 'response' AND pending_json IS ?12
+        AND deck_json IS ?13 AND discard_json IS ?14 AND log_json IS ?15
+        AND skill_state_json IS ?16 AND causal_envelope_json IS ?17
+        AND EXISTS(SELECT 1 FROM canonical_tx_step scope WHERE scope.room_uuid = ?8
+          AND scope.sequence = ?18 AND scope.step_id = 0 AND scope.value = 1 AND scope.ok = 1)
+        AND EXISTS(SELECT 1 FROM canonical_tx_step actor_snapshot WHERE actor_snapshot.room_uuid = ?8
+          AND actor_snapshot.sequence = ?18 AND actor_snapshot.step_id = ${actorStep} AND actor_snapshot.ok = 1)`,
+    [input.phase, input.pendingJson, input.deckJson, input.discardJson, input.logJson, input.skillStateJson,
+      input.causalEnvelopeJson, snapshot.room.id, snapshot.room.code, input.expectedTurnSeat,
+      input.expectedTurnEpoch, input.expectedPendingJson, snapshot.room.deck_json, snapshot.room.discard_json,
+      snapshot.room.log_json, snapshot.room.skill_state_json, snapshot.room.causal_envelope_json, permit.sequence]));
+    statements.push(guardChanges(snapshot.room.id, permit.sequence, 30, 1));
+    if (input.step === "choose") {
+      if (!input.handJson || !input.tokenHash) throw new TypeError("The Harvest hand is unavailable.");
+      statements.push(spec(`UPDATE players SET hand_json = ?1 WHERE id = ?2 AND room_id = ?3
+        AND token_hash = ?4 AND hand_json IS ?5
+        AND EXISTS(SELECT 1 FROM canonical_tx_step changed WHERE changed.room_uuid = ?3
+          AND changed.sequence = ?6 AND changed.step_id = 30 AND changed.value = 1 AND changed.ok = 1)
+        AND EXISTS(SELECT 1 FROM canonical_tx_step actor_snapshot WHERE actor_snapshot.room_uuid = ?3
+          AND actor_snapshot.sequence = ?6 AND actor_snapshot.step_id = ${actorStep} AND actor_snapshot.ok = 1)`,
+      [input.handJson, actor.id, snapshot.room.id, input.tokenHash, actor.hand_json, permit.sequence]));
+      statements.push(guardChanges(snapshot.room.id, permit.sequence, 40, 1));
+    }
+    statements.push(guardStep(snapshot.room.id, permit.sequence, 41,
+      `EXISTS(SELECT 1 FROM rooms r WHERE r.id = ?4 AND r.code = ?5 AND r.write_protocol = 1
+        AND r.status = 'playing' AND r.turn_seat IS ?6 AND r.turn_epoch = ?7 AND r.phase = ?8
+        AND r.pending_json IS ?9 AND r.deck_json IS ?10 AND r.discard_json IS ?11 AND r.log_json IS ?12
+        AND r.skill_state_json IS ?13 AND r.causal_envelope_json IS ?14)
+        AND EXISTS(SELECT 1 FROM canonical_tx_step changed WHERE changed.room_uuid = ?4
+          AND changed.sequence = ?15 AND changed.step_id = 30 AND changed.value = 1 AND changed.ok = 1)
+        ${input.step === "choose" ? `AND EXISTS(SELECT 1 FROM players p WHERE p.room_id = ?4 AND p.id = ?16
+          AND p.token_hash = ?17 AND p.hand_json IS ?18)` : ""}`,
+    [snapshot.room.id, snapshot.room.code, input.expectedTurnSeat, input.expectedTurnEpoch,
+      input.phase, input.pendingJson, input.deckJson, input.discardJson, input.logJson, input.skillStateJson,
+      input.causalEnvelopeJson, permit.sequence, ...(input.step === "choose" ? [actor.id, input.tokenHash, input.handJson] : [])]));
   } else if (input.kind === "w05_stratagem_continue") {
     const actor = snapshot.players.find((player) => player.id === input.actorId);
     if (!actor) throw new TypeError("The canonical Stratagem continuation actor is unavailable.");
