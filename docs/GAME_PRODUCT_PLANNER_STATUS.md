@@ -1,9 +1,11 @@
 # WTK Game Product Planner — 当前项目状态
 
-**2026-12-27 · Main 04f934b7**
+**2026-12-27 · Main 1c422990**
 
 [产品交付清单](WTK_PRODUCT_DELIVERY_SCORECARD.md) R2 的整项完成为 AI 8/27、UX3 4/11、合计 12/38（31.6%）。场景覆盖为 AI 10.3333/27、UX3 5.4167/11、合计 15.75/38（41.4%）。
 
+- [#140](https://github.com/dmoneyUK/three-kingdoms/pull/140) 已合入限定郭嘉受伤后遗计取牌、私下分配与续回合；[#142](https://github.com/dmoneyUK/three-kingdoms/pull/142) 已合入对应私牌到达与时钟续读。AI-15 和 UX-07 其余范围未完成，固定覆盖分不变。
+- [#139](https://github.com/dmoneyUK/three-kingdoms/pull/139) 已合入限定青龙偃月刀后继授权续读。UX-08 保持 4/6。
 - [#122](https://github.com/dmoneyUK/three-kingdoms/pull/122) 已合入选定五谷丰登的无懈、选牌和收尾，AI-11 达到 1/3。分配和牌序仍待完成。
 - [#123](https://github.com/dmoneyUK/three-kingdoms/pull/123) 已合入选定闪电、八卦及麒麟弓的授权续读。UX-08 其余路径组已有部分覆盖，尚未整组完成，覆盖分保持 4/6。
 - [#135](https://github.com/dmoneyUK/three-kingdoms/pull/135) 已合入青龙偃月刀追击或放弃，[#138](https://github.com/dmoneyUK/three-kingdoms/pull/138) 已合入拆迁、偷取手牌与雌雄双股剑授权续读。AI-14 和 UX-08 仍有未覆盖范围，固定分数不变。
