@@ -5,7 +5,7 @@ import { resolveTestControllerHeroViewer, RoomCommandGateway } from "../app/room
 import { RoomSessionStore } from "../app/room-session/room-session-store.ts";
 import { estimateRoomClock } from "../app/room-session/room-clock.ts";
 import { isLocalTargetHandPostHint, isLocalTargetHandSuccessor, isLocalFrostPending, isLocalFrostPostHint, isLocalFrostSuccessor, isLocalDrawTwoPostHint, isLocalDrawTwoSuccessor, isLocalEightTrigramsPostHint, isLocalEightTrigramsResponsePostHint, isLocalEightTrigramsResponseSuccessor, isLocalEightTrigramsSuccessor, isLocalJijiangDamagePostHint, isLocalJijiangDamageSuccessor, isLocalJijiangDodgeSuccessor, isLocalLightningPostHint, isLocalLightningSuccessor, localRoomReadCapability, isLocalKirinPending, isLocalKirinPostHint, isLocalKirinSuccessor } from "../app/room-session/local-room-read-capability.ts";
-import { isLocalYinYangPostHint, isLocalYinYangSuccessor } from "../app/room-session/local-room-read-capability.ts";
+import { isLocalGreenDragonPostHint, isLocalGreenDragonSuccessor, isLocalYinYangPostHint, isLocalYinYangSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { projectPublicJudgementPresentations } from "../game/public-judgement-presentation.ts";
 import { reducePublicGameHistory } from "../app/room-session/public-game-history.ts";
 import {
@@ -1077,7 +1077,7 @@ function v1Response({ status = 200, value = room(), headers = {}, onJson } = {})
   return response;
 }
 
-function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherentResult, allowLegacyDrawTwoRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalEquipmentFromPost, canRefreshLocalTargetHandFromPost, canRefreshLocalYinYangFromPost, canWaitForLocalEquipmentRead } = {}) {
+function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherentResult, allowLegacyDrawTwoRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalEquipmentFromPost, canRefreshLocalTargetHandFromPost, canRefreshLocalYinYangFromPost, canRefreshLocalGreenDragonFromPost, canWaitForLocalEquipmentRead } = {}) {
   const steps = [];
   const requests = [];
   const roomCalls = [];
@@ -1104,6 +1104,7 @@ function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherent
     canRefreshLocalEquipmentFromPost,
     canRefreshLocalTargetHandFromPost,
     canRefreshLocalYinYangFromPost,
+    canRefreshLocalGreenDragonFromPost,
     canWaitForLocalEquipmentRead,
     storage: () => storage,
     now: () => wall,
@@ -2363,6 +2364,80 @@ test("local Yin-Yang choices publish only the proven original Dodge window", asy
       assert.equal(await command, true);
       assert.equal(h.roomCalls.length, count + 1);
       assert.equal(h.store.getSnapshot().actionRevision, "dodge");
+      assert.ok(h.store.getClockSnapshot());
+    }
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else delete globalThis.document;
+  }
+});
+
+test("local Green Dragon choices publish only the proven follow-up or resumed turn", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { body: { dataset: { wtkLocalRoomRead: "v1" } } } });
+  try {
+    const attack = { id: "attack", kind: "Attack", suit: "♠", rank: "A" };
+    const follow = { id: "follow", kind: "Attack", suit: "♥", rank: "2" };
+    const dodge = { id: "dodge", kind: "Dodge", suit: "♣", rank: "3" };
+    const blade = { id: "blade", kind: "GreenDragonBlade", suit: "♠", rank: "4" };
+    const identity = { interactionId: "interaction", rootFrameId: "frame", checkpointId: "checkpoint", presentationRevision: 2 };
+    const scene = { semantics: "PROVEN", stage: "DAMAGE", effect: "card", ...identity, activeFrameId: "frame",
+      parentFrameId: null, sourceId: "source", activeSourceId: "source", decisionActorId: "source", activeResolverId: "source",
+      targetIds: ["target"], activeTargetIds: ["target"], continuity: { relation: "ROOT_FRAME" } };
+    const proof = { semantics: "PROVEN", counterRelation: "BLOCKS_TARGET_EFFECT", interactionId: "interaction", rootFrameId: "frame",
+      rootEventId: "root", rootResolutionId: "resolution", rootSourceId: "source", targetId: "target", responseActorId: "target",
+      rootCardKind: "Attack", responseCardKind: "Dodge", responseEventId: "dodge-event", responseResolutionId: "resolution" };
+    const rootEvent = { type: "card", id: "root", resolutionId: "resolution", action: "play", card: attack };
+    const dodgeEvent = { type: "card", id: "dodge-event", resolutionId: "resolution", action: "play", card: dodge };
+    const current = room("ABCDE", "source", { isTestRoom: true, isTestController: true, phase: "response",
+      players: [{ id: "source", name: "Source", alive: true, isTestPlayer: true, equipmentCards: [blade] },
+        { id: "target", name: "Target", alive: true, hp: 3, isTestPlayer: true, equipmentCards: [] }],
+      myHand: [follow], actionRevision: "choice", timeline: [rootEvent, dodgeEvent],
+      currentAction: { version: 3, kind: "trigger", actorId: "source", triggerEvent: "attack_dodged",
+        legalActions: ["trigger", "decline_trigger"], presentation: { readyAfterEventId: "barrier", resolutionId: "resolution" },
+        triggerOptions: [{ effectId: "green_dragon_blade_attack_dodged", label: "Green Dragon Blade",
+          selection: { type: "cards", min: 1, max: 1, eligibleCardIds: ["follow"] } }] },
+      presentationSnapshot: { identity, interaction: scene, attackDodgeResponses: [proof], publicCardEffects: [] } });
+    assert.equal(localRoomReadCapability(current), "local-coherent");
+    assert.equal(isLocalGreenDragonPostHint(current, current, "trigger", "green_dragon_blade_attack_dodged", "wrong"), false);
+    for (const apply of [true, false]) {
+      const effect = { semantics: "PROVEN", effectId: "green_dragon_blade_attack_dodged", effectClass: "EFFECT",
+        eventId: "follow-event", rootEventId: "root", rootResolutionId: "resolution", activationOwnerId: "source",
+        targetId: "target", outcome: "FOLLOW_UP_ATTACK_PLAYED", cards: [follow],
+        materials: [{ cardId: "follow", ownerId: "source", fromZone: "HAND", toZone: "DISCARD" }] };
+      const nextIdentity = { interactionId: "next-interaction", rootFrameId: "next-frame", checkpointId: "next-checkpoint", presentationRevision: 3 };
+      const successor = apply ? { ...current, actionRevision: "follow", myHand: [],
+        currentAction: { version: 3, kind: "none", actorId: null },
+        timeline: [...current.timeline, { type: "card", id: "follow-event", resolutionId: "resolution", action: "play", card: follow }],
+        presentationSnapshot: { identity: nextIdentity, rootAction: { semantics: "PROVEN", action: "ATTACK",
+          physicalCardKind: "Attack", rootEventId: "follow-event", sourceId: "source", targetId: "target", ...nextIdentity },
+          interaction: { semantics: "PROVEN", stage: "ATTACK_RESPONSE", ...nextIdentity }, publicCardEffects: [effect] } }
+        : { ...current, actionRevision: "resumed", phase: "play-struck",
+          currentAction: { version: 3, kind: "turn", actorId: "source" } };
+      assert.equal(isLocalGreenDragonSuccessor(current, successor), true);
+      assert.equal(isLocalGreenDragonSuccessor(current, { ...successor, meId: "other" }), false);
+      const h = v1Harness({ readCapability: (candidate) => localRoomReadCapability(candidate ?? h.store.getSnapshot()),
+        canRefreshLocalGreenDragonFromPost: (before, after, _view, action, provider, cardId, cardIds) =>
+          isLocalGreenDragonPostHint(before, after, action, provider, cardId, cardIds),
+        retainLocalCoherentResult: (candidate) => isLocalGreenDragonSuccessor(h.store.getSnapshot(), candidate) });
+      h.queue(json(current));
+      assert.ok(await h.gateway.restoreSavedSession());
+      h.queue(v1Response({ value: current }));
+      assert.ok(await h.gateway.refresh());
+      const before = h.store.getSnapshot(), count = h.roomCalls.length, fresh = deferred();
+      h.queue(json({ room: { ...current, meId: "host", actionRevision: "foreign" } }), () => fresh.promise);
+      const command = h.gateway.command({ action: apply ? "trigger" : "decline_trigger", name: "Player One", code: "ABCDE", room: before,
+        ...(apply ? { extra: { providerId: "green_dragon_blade_attack_dodged", cardId: "follow" } } : {}) });
+      await nextTurn();
+      try {
+        assert.equal(h.roomCalls.length, count);
+        assert.equal(h.store.getSnapshot(), before);
+        assert.equal(h.store.getClockSnapshot(), null);
+        assert.deepEqual([h.requests.at(-1).mode, h.requests.at(-1).tag], ["v1", null]);
+      } finally { fresh.resolve(v1Response({ value: successor })); }
+      assert.equal(await command, true);
+      assert.equal(h.roomCalls.length, count + 1);
+      assert.equal(h.store.getSnapshot().actionRevision, successor.actionRevision);
       assert.ok(h.store.getClockSnapshot());
     }
   } finally {
