@@ -2,6 +2,7 @@ import { isSafeCounter, type CanonicalAckWitness, type CanonicalBootstrapInput, 
   type CanonicalOutcome, type CanonicalPaidHandLossRestoreInput, type CanonicalPermit, type CanonicalSealEntry, type CanonicalSnapshot } from "./contracts";
 import { compileCanonicalPlan, canonicalIntentDigest } from "./registry";
 import { readCanonicalSnapshot } from "./room-snapshot";
+import { canonicalPermitOperationKind } from "../../../../worker/canonical-permits";
 import { createCanonicalPermitTransport } from "../../../../worker/canonical-permits";
 import { BotProgressHttpError, type BotProgressNamespace } from "../../../../worker/bot-progress";
 import { CanonicalPermitStore, type CanonicalLookup, type CanonicalStoreResult } from "./permit-store";
@@ -73,22 +74,7 @@ export async function registerCanonicalOperation(database: D1Database, roomUuid:
     sequence,
     mutationId: safeMutationId(sequence),
     intentDigest: "0".repeat(64),
-    operationKind: input.kind === "w01_join" ? "f1.w01.join"
-      : input.kind === "w19_ready" ? "f1.test.w19.ready"
-      : input.kind === "w02_enable_all_bot" ? "f1.test.w02.enable_all_bot"
-        : input.kind === "w02_add_test_seats" ? "f1.test.w02.add_test_seats"
-          : input.kind === "w02_add_bot" ? "f1.w02.add_bot"
-          : input.kind === "w02_remove_bot" ? "f1.w02.remove_bot"
-          : input.kind === "w02_enable_test_room" ? "f1.test.w02.enable_test_room"
-            : input.kind === "w02_configure_test_hands" ? "f1.test.w02.configure_test_hands"
-                : input.kind === "w07_shared_submission" ? "f1.test.w07.shared_submission"
-                : input.kind === "w07_negation_submission" ? "f1.test.w07.negation_submission"
-                : input.kind === "w03_start_heroes" ? "f1.w03.start_heroes"
-                : input.kind === "w03_choose_hero" ? "f1.w03.choose_hero"
-                  : input.kind === "w03_initial_deal" ? "f1.w03.initial_deal"
-                    : input.kind === "w05_play" || input.kind === "w05_stratagem_root" || input.kind === "w05_stratagem_continue" ? "f1.w05.play"
-                      : input.kind === "w06_paid_hand_loss_restore" ? "f1.w06.paid_hand_loss_restore"
-                        : input.kind === "phase_resume" ? "f1.phase_resume" : "f1.w04.transition",
+    operationKind: canonicalPermitOperationKind(input),
   };
   permit.intentDigest = await canonicalIntentDigest(snapshot, permit, input);
   const preflight = await compileCanonicalPlan(snapshot, permit, input);

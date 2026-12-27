@@ -3,7 +3,7 @@ import { sharedResponseDatabase, withSharedResponseCommit, currentSharedResponse
 import { createSharedResponseWindow, sharedResponseForPlayer } from "../../../game/shared-response-strategies";
 import type { SharedResponseWindowPending } from "../../../game/pending";
 import { responseWindowRows, insertResponseWindowChoice, type ResponseSubmissionTable } from "../private-response-window-store";
-import { createProjectionActionSelector, loadRoomReadSnapshot, loadVersionedReadMetadata, readVersionedViewerProjection, resolveRoomStateViewer, viewerActiveWindowSubmission, type RoomReadSnapshot } from "./read-snapshot";
+import { createProjectionActionSelector, loadRoomReadSnapshot, loadVersionedReadMetadata, readVersionedRoom, readVersionedViewerProjection, resolveRoomStateViewer, viewerActiveWindowSubmission, type RoomReadSnapshot } from "./read-snapshot";
 import { createRoomReadDispatch } from "./room-read-dispatch";
 import { createRoomReadRepresentation, hasRoomReadProofCandidate } from "./read-representation";
 import { ViewerCoreCache } from "./projection-cache";
@@ -69,6 +69,8 @@ import { canonicalCultivationHoldsRoot, canonicalCultivationResume, bindPaidHand
 import { executeCanonicalPaidHandLossRestore } from "./canonical/writer";
 import { hasPaidHandLossResume, isPaidCheckpointRecord, removePrivatePaidContinuations, suspendPaidCheckpoint, type PaidCheckpoint } from "./canonical/paid-checkpoint";
 import { executeCanonicalHeartbeat } from "./canonical/heartbeat";
+import { executeCanonicalInfluencingAttackTransition } from "./canonical/operations/hero-active";
+import { executeCanonicalWindowSubmission } from "./canonical/operations/window-submission";
 import { readCanonicalSnapshot } from "./canonical/room-snapshot";
 import type { CanonicalSnapshot, CanonicalW04TransitionInput, CanonicalW05PlayInput, CanonicalW05StratagemContinueInput, CanonicalW05StratagemRootInput } from "./canonical/contracts";
 import { allowsLocalProtectedLobbyTest } from "./canonical/protocol";
@@ -1453,7 +1455,8 @@ async function recoverClaimedHeroSkill(room: RoomRow, player: PlayerRow, hand: C
     db().prepare("UPDATE rooms SET phase = 'play', pending_json = NULL, discard_json = ?, log_json = ? WHERE id = ? AND phase = 'resolving'").bind(JSON.stringify(discard), JSON.stringify(log), room.id),
   ]);
 }
-async function actionRevisionFor(room: RoomRow, players: PlayerRow[], projectedActionPlayerId: string | null) {
+async function actionRevisionFor(room: Pick<RoomRow, "status" | "phase" | "turn_epoch" | "pending_json" | "skill_state_json">,
+  players: Pick<PlayerRow, "id" | "seat" | "hero" | "hand_json">[], projectedActionPlayerId: string | null) {
   // Keep the revision sensitive to private continuation/state changes without
   // placing their serialized contents in a value returned to every viewer.
   // Arming a response deadline and updating a Harvest card preview change
@@ -1475,7 +1478,7 @@ async function actionRevisionFor(room: RoomRow, players: PlayerRow[], projectedA
     hash(room.skill_state_json ?? ""),
     hash(players.map((player) => `${player.id}:${player.hand_json ?? "[]"}`).join("|")),
     room.status === "heroes"
-      ? hash(seatedPlayers(players).map((player) => `${player.id}:${player.hero ?? ""}`).join("|"))
+      ? hash(players.filter((player) => player.seat >= 0).map((player) => `${player.id}:${player.hero ?? ""}`).join("|"))
       : Promise.resolve(null),
   ]);
   return [room.status, room.phase ?? "", room.turn_epoch ?? 0, projectedActionPlayerId ?? "", pendingRevision,
@@ -10759,7 +10762,7 @@ async function buildRoomProjection(
     serverNow,
     code: room.code, status: room.status, maxPlayers: room.max_players, isTestController, isTestRoom: Boolean(room.test_room), botDemoEnabled: botDemoEnabled(), testHandPreset: hostTestHandPreset, responseCountdownVisibleAt: concealPrivateTriggerDecision ? 0 : responseCountdownVisibleAt, actionRevision, causalEnvelope, pending: pending && !concealPrivateTriggerDecision && !discardTurnHandoff ? { kind: sharedWindow ? sharedWindow.continuation.mode === "DYING_PEACH" ? "dying" : "response" : responsePending || negationWindow ? "response" : triggerPending ? "trigger" : pending.kind } : null, currentAction, presentationSnapshot,
     publicDiscardHandoff: discardTurnHandoff ? { eventId: discardTurnHandoff.eventId, actorId: discardTurnHandoff.actorId, cardCount: discardTurnHandoff.cardCount } : null,
-    isHost: isRoomHost, meId: me?.id ?? null,
+    isHost: isRoomHost, meId: me?.id ?? (authority?.visibilityClass === "controller_public" ? authority.viewerId : null),
     myRole: room.status !== "lobby" ? publicRoleName(me?.role) : null,
     myHeroOptions,
     turnSeat: paidCheckpointInProgress ? null : room.turn_seat, phase: room.phase, deckCount: parse<Card[]>(room.deck_json, []).length, discardTop: parse<Card[]>(room.discard_json, []).at(-1) ?? null,
@@ -13797,6 +13800,10 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       // Old clients may still send a deadline Pass or legacy timer start. They
       // cannot commit a late choice; use the existing server CAS settlement to
       // make forward progress before rejecting a now-stale action context.
+      if (!await isExplicitLegacyRoom(env.DB, room)) {
+        return json({ error: "That shared response window has closed.", stale: true,
+          room: await roomState(code, token, false, isTestController ? me?.id : undefined) }, 409);
+      }
       await advanceSharedResponseWindow(room.id, code, token);
       return json({ room: await roomState(code, token, false, isTestController ? me?.id : undefined) });
     }
@@ -13804,6 +13811,14 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       return json({ error: "That shared response window has changed.", stale: true,
         room: await roomState(code, token, false, isTestController ? me?.id : undefined) }, 409);
     }
+    if (room.write_protocol === 1 && (pendingForController?.kind === "shared_response_window"
+      || pendingForController?.kind === "negation_window")
+      && ["respond", "decline_response", "give_peach", "skip_rescue"].includes(action)
+      && (typeof submitted?.actionRevision !== "string" || submitted.actionRevision !== expectedRevision)) {
+      return json({ error: "That response action is stale.", stale: true }, 409);
+    }
+    const matchesWindowRevision = async (snapshot: CanonicalSnapshot) =>
+      await actionRevisionFor(snapshot.room, snapshot.players, actionPlayerIdForController ?? null) === expectedRevision;
     if (contextMismatch && action !== "advance_timers") {
       return json({ error: "That action is stale. The table has advanced to the next actor.", stale: true, room: await roomState(code, token) }, 409);
     }
@@ -13812,6 +13827,9 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       const response = me ? sharedResponseForPlayer(window, me) : null;
       const viewerRoom = () => roomState(code, token, false, isTestController ? me?.id : undefined);
       if (action === "advance_timers") {
+        if (!await isExplicitLegacyRoom(env.DB, room)) {
+          return json({ error: "This protected response window has no settlement transition in the current task." }, 409);
+        }
         await advanceSharedResponseWindow(room.id, code, token);
         return json({ room: await viewerRoom() });
       }
@@ -13825,14 +13843,33 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
 
       if (["start_response_timer", "start_rescue_timer"].includes(action)) return json({ room: await viewerRoom() });
       if (!["respond", "decline_response", "give_peach", "skip_rescue"].includes(action)) return json({ error: "Only a response or Skip is available in this shared window." }, 409);
+      const authorizedAt = Date.now();
       const suppliedWindowId = submitted?.windowId ?? body.windowId;
-      if (suppliedWindowId !== window.windowId || window.settlement || Date.now() >= window.deadline) return json({ error: "That shared response window is stale.", stale: true, room: await viewerRoom() }, 409);
+      if (suppliedWindowId !== window.windowId || window.settlement || authorizedAt >= window.deadline) return json({ error: "That shared response window is stale.", stale: true, room: await viewerRoom() }, 409);
       let choice: PrivateWindowSubmission = { kind: "pass" };
       if (action === "respond" || action === "give_peach") {
         const execution = resolveResponseDecision(response, responseContext(me, allRoomPlayers, room.turn_seat), body.providerId ?? "card", { cardId: body.cardId, cardIds: body.cardIds });
         if (execution?.status !== "satisfied" || !execution.consumeCardIds?.length
           || window.continuation.mode === "DYING_PEACH" && execution.consumeCardIds.length !== 1) return json({ error: "Choose a legal physical response from your own cards." }, 409);
         choice = { kind: "intent", providerId: execution.providerId, cardIds: execution.consumeCardIds };
+      }
+      if (room.write_protocol === 1) {
+        const result = await executeCanonicalWindowSubmission(env.DB, (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO,
+          room.id, code, { kind: "w07_shared_submission", actorId: me.id, tokenHash, windowId: window.windowId,
+            choice, authorizedAt, now: Date.now() }, matchesWindowRevision);
+        if (result.kind === "blocked") return json({ error: "The shared response could not be safely recorded.", stale: result.status === 409,
+          room: await viewerRoom() }, result.status);
+        if (result.kind === "no_effect" && result.reason !== "identical") {
+          return json({ error: result.reason === "conflict" ? "A different response was already submitted for this window."
+            : "That shared response window has closed.", stale: true, room: await viewerRoom() }, 409);
+        }
+        if (result.kind === "committed") recordCanonicalBotCommit(botContext, room.id, "shared_submission",
+          { kind: "submission", id: `${window.windowId}:${me.id}` });
+        else if (botContext) recordBotOutcome(botContext, { ...botContext.correlation, kind: "stale", reason: "duplicate" });
+        return json({ room: await viewerRoom() });
+      }
+      if (!await isExplicitLegacyRoom(env.DB, room)) {
+        return json({ error: "The shared response room cannot be written safely." }, 503);
       }
       const result = await insertResponseWindowChoice(db, "shared_response_window_submissions", {
         roomId: room.id, windowId: window.windowId, playerId: me.id, expectedPending: room.pending_json!, submission: choice, now: Date.now() });
@@ -13845,6 +13882,9 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     if (pendingForController?.kind === "negation_window") {
       if (action !== "respond" && action !== "decline_response") {
         if (action !== "advance_timers" && action !== "start_response_timer") return json({ error: "Only a Negation intent or Pass is available during this shared response window.", stale: true, room: await roomState(code, token, false, isTestController ? me?.id : undefined) }, 409);
+        if (action === "advance_timers" && !await isExplicitLegacyRoom(env.DB, room)) {
+          return json({ error: "This protected Negation window has no settlement transition in the current task." }, 409);
+        }
       } else {
         if (!sessionPlayers.length || !me || !me.alive || !pendingForController.seatOrderPlayerIds.includes(me.id)
           || !sessionPlayers.some((player) => player.id === me!.id)
@@ -13859,8 +13899,11 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         if (typeof submitted?.windowId !== "string" || submitted.windowId !== livePending.windowId) {
           return json({ error: "That Negation window identity is stale.", stale: true, room: await roomState(code, token, false, isTestController ? me.id : undefined) }, 409);
         }
-        if (Date.now() >= livePending.deadline) {
-          await advanceNegation(room.id);
+        const authorizedAt = Date.now();
+        if (authorizedAt >= livePending.deadline) {
+          if (await isExplicitLegacyRoom(env.DB, room)) await advanceNegation(room.id);
+          else return json({ error: "That Negation response window has closed.", stale: true,
+            room: await roomState(code, token, false, isTestController ? me.id : undefined) }, 409);
           if (action === "decline_response") return json({ room: await roomState(code, token, false, isTestController ? me.id : undefined) });
           return json({ error: "That Negation response window has closed.", stale: true, room: await roomState(code, token, false, isTestController ? me.id : undefined) }, 409);
         }
@@ -13873,6 +13916,25 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
             return { kind: "intent", providerId: execution.providerId, cardIds: execution.consumeCardIds ?? [] };
           })();
         if (!submission) return json({ error: "That Negation provider or physical card is no longer available.", stale: true, room: await roomState(code, token, false, isTestController ? me.id : undefined) }, 409);
+        if (liveRoom.write_protocol === 1) {
+          const result = await executeCanonicalWindowSubmission(env.DB, (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO,
+            room.id, code, { kind: "w07_negation_submission", actorId: me.id, tokenHash, windowId: livePending.windowId,
+              choice: submission, authorizedAt, now: Date.now() }, matchesWindowRevision);
+          if (result.kind === "blocked") return json({ error: "The Negation response could not be safely recorded.", stale: result.status === 409,
+            room: await roomState(code, token, false, isTestController ? me.id : undefined) }, result.status);
+          if (result.kind === "no_effect" && result.reason !== "identical") {
+            return json({ error: result.reason === "conflict" ? "A different response was already submitted for this window."
+              : "That Negation window has closed.", stale: true,
+              room: await roomState(code, token, false, isTestController ? me.id : undefined) }, 409);
+          }
+          if (result.kind === "committed") recordCanonicalBotCommit(botContext, room.id, "shared_submission",
+            { kind: "submission", id: `${livePending.windowId}:${me.id}` });
+          else if (botContext) recordBotOutcome(botContext, { ...botContext.correlation, kind: "stale", reason: "duplicate" });
+          return json({ room: await roomState(code, token, false, isTestController ? me.id : undefined) });
+        }
+        if (!await isExplicitLegacyRoom(env.DB, room)) {
+          return json({ error: "The Negation response room cannot be written safely." }, 503);
+        }
         const result = await insertResponseWindowChoice(db, "negation_window_submissions", {
           roomId: room.id, windowId: livePending.windowId, playerId: me.id,
           expectedPending: liveRoom.pending_json!, submission, now: Date.now(),
@@ -14219,6 +14281,42 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         if (execution.outcome.kind === "influencing_attack" && !canDeclareAttackFor({ ...liveMe, ...attackUseLimitContext(liveMe) }, liveRoom?.phase)) return json({ error: "You may use only one Attack per Play Phase.", stale: true, room: await roomState(code, token) }, 409);
         if (execution.outcome.kind === "betrothment" && (heroGender(target.hero) !== "male" || (target.hp ?? 0) >= (target.max_hp ?? 0) || selected.length !== 2 || selected.some((card) => !liveHand.some((held) => held.id === card.id)))) return json({ error: "Betrothment requires exactly 2 Hand cards and an injured living male target.", stale: true, room: await roomState(code, token) }, 409);
         if (execution.outcome.kind === "prodigal_healer" && ((target.hp ?? 0) >= (target.max_hp ?? 0) || selected.length !== 1 || !liveHand.some((held) => held.id === selected[0]?.id) || selected.some((card) => equipmentCards(liveMe).some((equipped) => equipped.id === card.id)))) return json({ error: "Prodigal Healer requires exactly 1 Hand card and a living injured target.", stale: true, room: await roomState(code, token) }, 409);
+      }
+      if (execution.outcome.kind === "influencing_attack" && liveRoom.write_protocol === 1) {
+        const target = livePlayers.find((player) => player.id === execution.outcome.targetId && player.alive);
+        const delegates = playersInTurnOrder(livePlayers, liveMe.seat).slice(1)
+          .filter((player) => player.alive && STANDARD_HEROES.find((hero) => hero.id === player.hero)?.faction === "Shu");
+        if (!target || !delegates.length) return json({ error: "No living Shu helper is eligible." }, 409);
+        if (!liveMe.token_hash) return json({ error: "The authenticated actor credential is unavailable.", stale: true }, 409);
+        const liveRevision = await actionRevisionFor(liveRoom, livePlayers, liveMe.id);
+        if (liveRevision !== expectedRevision) return json({ error: "The turn changed before that hero skill resolved.", stale: true }, 409);
+        const root = createCausalRoot({ stage: "FORCED_ACTION", origin: { originSourceId: liveMe.id,
+          originEffect: "influencing_attack", originalTargetIds: [target.id] }, current: { currentSourceId: liveMe.id,
+          currentEffect: "influencing_attack", currentTargetIds: [target.id], resolvingPlayerId: null } });
+        const fact = publicFactFor(root.context, "SKILL_USED", { actorId: liveMe.id, affectedPlayerIds: [target.id],
+          label: "Influencing", effect: { kind: "influencing_invocation" } }, root.envelope);
+        const presentation = addLogWithId(parse<string[]>(liveRoom.log_json, []), `${liveMe.name} (Liu Bei) used Influencing.`, undefined,
+          { ...hostileTargetMeta(liveRoom, [target.id]), actorId: liveMe.id, ...(fact ? { publicFact: fact } : {}), importance: "essential" });
+        const original: ResponsePending = { kind: "response", actorId: liveMe.id,
+          requirement: { kind: "attack", sourceId: liveMe.id, actorId: liveMe.id }, reason: "Influencing Attack", causal: root.context,
+          continuation: { kind: "influencing_attack", sourceId: liveMe.id, targetId: target.id, resumePhase: "play",
+            sequenceStartCardId: `influencing-${liveMe.id}-${target.id}`, origin: "triggered", causal: root.context } };
+        const openedAt = Date.now();
+        const window = createSharedResponseWindow(livePlayers, liveMe.id, target.id,
+          { mode: "INFLUENCING_ATTACK", response: original }, openedAt);
+        if (!window) return json({ error: "No living Shu helper is eligible." }, 409);
+        const influencingNamespace = (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
+        const result = await executeCanonicalInfluencingAttackTransition(db as unknown as D1Database,
+            influencingNamespace, liveRoom.id, liveRoom.code, {
+            kind: "w05_influencing_attack", actorId: liveMe.id, tokenHash: liveMe.token_hash,
+            actionRevision: liveRevision, expectedTurnSeat: liveMe.seat, expectedTurnEpoch: liveRoom.turn_epoch,
+            expectedPhase: liveRoom.phase, expectedPendingJson: null, observedAtMs: openedAt,
+            targetId: target.id, phase: "response", pendingJson: JSON.stringify(window),
+            logJson: JSON.stringify(presentation.log), skillStateJson: liveRoom.skill_state_json,
+            causalEnvelopeJson: JSON.stringify(root.envelope),
+          });
+        if (result.kind !== "committed") return json({ error: "The protected shared response could not be opened safely.", stale: result.status === 409 }, result.status);
+        return json({ room: await roomState(code, token) });
       }
       const claim = await db.prepare(`UPDATE rooms SET phase = 'resolving' WHERE id = ? AND status = 'playing' AND turn_seat = ? AND phase = ? AND turn_epoch = ? AND pending_json IS NULL
         AND EXISTS (SELECT 1 FROM players WHERE room_id = ? AND id = ? AND seat = ? AND alive = 1)`)
@@ -17670,8 +17768,12 @@ export async function GET(request: Request) {
     const context: ControlledRoomReadContext = { request, credentialHash, readContext, schemaCapability };
     const kind = url.searchParams.get("audit") === "1" ? "audit" as const
       : uxTraceId ? "trace" as const : "ordinary" as const;
+    // The existing v1 request is exercised against the isolated local Worker only.
+    const localCoherentRead = localTestCapabilities && kind === "ordinary" && !excludedReadEvidenceView
+      && request.headers.get("X-WTK-Read-Mode") === "v1";
     // The original public GET has no member session and cannot advance a handoff.
-    const publicRead = kind === "ordinary" && !token && !url.searchParams.get("testViewerId");
+    const publicRead = kind === "ordinary" && !token
+      && (localCoherentRead ? !url.searchParams.has("testViewerId") : !url.searchParams.get("testViewerId"));
     const response = !code ? roomReadFailure(404) : publicRead ? await getRoomCore(request, readContext) : await dispatchRoomGet({
       createSelector: protectedRoomSelector,
       scope: {
@@ -17690,6 +17792,24 @@ export async function GET(request: Request) {
         }
         if (kind === "audit") return { kind: "unavailable" as const };
         if (metadata.selection !== "resolved" || !metadata.eligible) {
+          if (localCoherentRead) {
+            // Reuse this request's metadata; the full reader owns the pinned
+            // snapshot and bounded retry. Playing and Test reads bypass U2.
+            const current = await readVersionedRoom<RoomRow, PlayerRow>(env.DB, input, metadata);
+            if (current.kind !== "protected") {
+              return current.kind === "legacy" || current.kind === "missing" || current.kind === "denied"
+                ? current : { kind: "unavailable" as const };
+            }
+            const dto = await buildProtectedRoomProjection(current, selector, context, Date.now());
+            if (current.selection === "resolved") {
+              // This uncached local path supplies a fresh clock and instance on
+              // every read, even if the client sent a conditional validator.
+              const response = await createRoomReadRepresentation(request, dto, current,
+                hasRoomReadProofCandidate(current.snapshot.room.log_json), { forceFull: true });
+              return { kind: "projected" as const, response };
+            }
+            return { kind: "projected" as const, response: json(dto, 200, { "Cache-Control": "private, no-store" }) };
+          }
           return { kind: "unselected" as const, roomUuid: metadata.fence.roomUuid };
         }
         const negotiate = localTestCapabilities && kind === "ordinary" && !excludedReadEvidenceView

@@ -145,12 +145,13 @@ export function useRoomActionClock<TRoom extends RoomSessionRoom>(
   store: RoomSessionStore<TRoom>,
   scope: Pick<RoomSessionView, "roomCode" | "viewerId" | "epoch" | "instance">,
   refresh: () => Promise<unknown>,
+  requireClock = false,
 ) {
   const { roomCode, viewerId, epoch, instance } = scope;
   const refreshRef = useRef(refresh);
   useLayoutEffect(() => { refreshRef.current = refresh; }, [refresh]);
   const clock = useMemo<RoomActionClock<TRoom> | undefined>(() => {
-    if (instance === null) return undefined;
+    if (instance === null && !requireClock) return undefined;
     const getPair = () => {
       const pair = store.getPairedSnapshot();
       const view = pair.sessionView;
@@ -172,7 +173,7 @@ export function useRoomActionClock<TRoom extends RoomSessionRoom>(
         if (pair) store.recoverClock(pair.sessionView, refreshRef.current);
       },
     };
-  }, [store, roomCode, viewerId, epoch, instance]);
+  }, [store, roomCode, viewerId, epoch, instance, requireClock]);
   const sample = useSyncExternalStore(store.subscribeClock, store.getClockSnapshot, () => null);
   return { clock, sample: instance === null ? null : sample, generation: instance !== null ? sample?.generation ?? null : undefined };
 }

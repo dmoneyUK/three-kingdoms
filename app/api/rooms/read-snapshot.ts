@@ -429,8 +429,8 @@ type VersionedRawPlayerRow = Omit<VersionedPlayerIdentity, "credential_match" | 
 export async function readVersionedRoom<
   TRoom extends VersionedRoomRow & { phase: string | null; pending_json: string | null },
   TPlayer extends VersionedRawPlayerRow,
->(database: D1Database, input: VersionedReadInput<TRoom, TPlayer>): Promise<VersionedRoomResult<TRoom, TPlayer>> {
-  return readVersionedRoomFromMetadata(database, input);
+>(database: D1Database, input: VersionedReadInput<TRoom, TPlayer>, initialMetadata?: VersionedMetadataResult): Promise<VersionedRoomResult<TRoom, TPlayer>> {
+  return readVersionedRoomFromMetadata(database, input, initialMetadata);
 }
 
 // A supplied first batch must have been read with this request's input by the
