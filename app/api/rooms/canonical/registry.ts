@@ -74,6 +74,7 @@ const OPERATION_KIND: Record<CanonicalOperationInput["kind"], CanonicalOperation
   w11_jijiang_damage: "f1.w11.damage",
   w11_kirin: "f1.w11.kirin",
   w11_frost: "f1.w11.frost",
+  w11_axe: "f1.w11.axe",
   w05_influencing_attack: "f1.w05.play",
   w08_window_claim: "f1.w08.window_claim",
   w09_window_settle: "f1.w09.window_settle",
@@ -90,6 +91,7 @@ const OPERATION_KIND: Record<CanonicalOperationInput["kind"], CanonicalOperation
 
 function operationKindFor(input: CanonicalOperationInput): CanonicalOperationKind {
   if (input.kind === "w11_kirin" && input.stage === "resume") return "f1.w11.kirin_resume";
+  if (input.kind === "w11_axe" && input.stage === "resume") return "f1.w11.axe_resume";
   if (input.kind === "w11_frost" && input.stage === "resume") return "f1.w11.frost_resume";
   return input.kind === "w04_transition" && input.transition === "turn_end"
     ? "f1.w13.turn_end" : OPERATION_KIND[input.kind];
@@ -2849,6 +2851,11 @@ async function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPe
     }
     return w04TransitionAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
   }
+  if (input.kind === "w11_axe") {
+    const { buildCanonicalAxe } = await import("../route");
+    const expected = buildCanonicalAxe(snapshot, input);
+    return expected && canonicalJson(expected) === canonicalJson(input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
+  }
   if (input.kind === "w11_frost") {
     const { buildCanonicalFrostSword } = await import("../route");
     const expected = buildCanonicalFrostSword(snapshot, input);
@@ -3060,7 +3067,7 @@ function digestSnapshot(snapshot: CanonicalSnapshot, permit: CanonicalPermit): u
 }
 
 function normalizedInput(input: CanonicalOperationInput): unknown {
-  if (input.kind === "w05_influencing_attack" || input.kind === "w08_window_claim" || input.kind === "w11_jijiang_damage" || input.kind === "w11_kirin" || input.kind === "w09_harvest_step" || input.kind === "w11_frost") return { ...input };
+  if (input.kind === "w05_influencing_attack" || input.kind === "w08_window_claim" || input.kind === "w11_jijiang_damage" || input.kind === "w11_kirin" || input.kind === "w09_harvest_step" || input.kind === "w11_frost" || input.kind === "w11_axe") return { ...input };
   if (input.kind === "w09_window_settle") return { ...input, playerChanges: input.playerChanges.map(change => ({ ...change })) };
   if (input.kind === "w06_paid_hand_loss_restore" || input.kind === "w10_judgement_record") return omitFields(input, ["tokenHash"]);
   if (input.kind === "w10_judgement_step") return omitFields(input, ["tokenHash"]);

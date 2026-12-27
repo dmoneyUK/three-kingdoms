@@ -1,3 +1,4 @@
+import type { AxeResumeObligation } from "../app/api/rooms/canonical/operations/rock-cleaving-axe";
 import type { KirinResumeObligation } from "../app/api/rooms/canonical/operations/attack-reactions";
 import type { FrostSwordResumeObligation } from "../app/api/rooms/canonical/operations/frost-sword";
 import type { JudgementCheckpointObligation } from "../app/api/rooms/canonical/operations/judgement-checkpoint";
@@ -26,7 +27,7 @@ const CANONICAL_OPERATION_KINDS: ReadonlySet<CanonicalPermit["operationKind"]> =
   "f1.w01.join", "f1.test.w19.ready", "f1.test.w02.enable_all_bot", "f1.test.w02.add_test_seats",
   "f1.w02.add_bot", "f1.w02.remove_bot", "f1.test.w02.enable_test_room", "f1.test.w02.configure_test_hands",
   "f1.test.w07.shared_submission", "f1.test.w07.negation_submission", "f1.w03.start_heroes",
-  "f1.w11.kirin", "f1.w11.kirin_resume", "f1.w11.frost", "f1.w11.frost_resume",
+  "f1.w11.kirin", "f1.w11.kirin_resume", "f1.w11.frost", "f1.w11.frost_resume", "f1.w11.axe", "f1.w11.axe_resume",
   "f1.w03.choose_hero", "f1.w03.initial_deal", "f1.w04.transition", "f1.w13.turn_end", "f1.w05.play", "f1.w11.damage", "f1.w06.paid_hand_loss_restore", "f1.w10.judgement_record", "f1.w10.judgement_step", "f1.w10.judgement_destination", "f1.w10.judgement_resume", "f1.phase_resume", "f1.w08.window_claim", "f1.w09.window_settle", "f1.w09.harvest_step",
 ]);
 
@@ -38,7 +39,7 @@ export type CanonicalPermitEntry = {
 };
 
 export type CanonicalPermitDescriptor = {
-  kind: "w07_response_window" | "w08_window_claim" | "w09_window_settle" | "w09_harvest_step" | "no_obligation_lobby" | "w03_hero_selection" | "w03_initial_deal" | "w04_turn_progress" | "w05_play" | "w11_damage" | "w05_paid_hand_loss" | "w06_phase_resume" | "phase_resume_play" | "w10_judgement_checkpoint" | "w11_kirin_checkpoint" | "w11_frost_checkpoint";
+  kind: "w07_response_window" | "w08_window_claim" | "w09_window_settle" | "w09_harvest_step" | "no_obligation_lobby" | "w03_hero_selection" | "w03_initial_deal" | "w04_turn_progress" | "w05_play" | "w11_damage" | "w05_paid_hand_loss" | "w06_phase_resume" | "phase_resume_play" | "w10_judgement_checkpoint" | "w11_kirin_checkpoint" | "w11_frost_checkpoint" | "w11_axe_checkpoint";
   schedulingRevision: number;
   projectionRevision: number;
 };
@@ -60,7 +61,7 @@ export type CanonicalWindowTransportDescriptor = {
   deadlineAt: number; leaseUntil: number | null;
   earlyCause: { sequence: number; mutationId: string; intentDigest: string } | null;
 };
-export type CanonicalTransportDescriptor = PaidPhaseResumeObligation | KirinResumeObligation | FrostSwordResumeObligation | HarvestCompletionObligation | JudgementCheckpointObligation | BotNormalAutomaticDrawObligation | CanonicalBotTransportDescriptor | CanonicalWindowTransportDescriptor;
+export type CanonicalTransportDescriptor = PaidPhaseResumeObligation | AxeResumeObligation | KirinResumeObligation | FrostSwordResumeObligation | HarvestCompletionObligation | JudgementCheckpointObligation | BotNormalAutomaticDrawObligation | CanonicalBotTransportDescriptor | CanonicalWindowTransportDescriptor;
 
 export type CanonicalServerTransport = {
   transportGeneration: number;
@@ -123,7 +124,7 @@ export function validServerTransport(value: unknown, roomUuid: string): value is
       if (d.operation === "phase_resume") {
         if (!exactKeys(d, [...common,"observedP","checkpointId","paidEventId"]) || !uuid(d.checkpointId)
           || !uuid(d.paidEventId) || !safeCounter(d.observedP) || !["play","play-struck"].includes(String(d.phase))) return false;
-      } else if (d.operation === "kirin_resume" || d.operation === "frost_sword_resume") {
+      } else if (d.operation === "kirin_resume" || d.operation === "frost_sword_resume" || d.operation === "axe_resume") {
         if (!exactKeys(d, [...common, "observedP", "checkpointId"]) || !uuid(d.checkpointId)
           || !safeCounter(d.observedP) || d.phase !== "resolving") return false;
       } else if (d.operation === "harvest_complete") {
@@ -278,7 +279,7 @@ export function canonicalPermitRecord(value: unknown, identity: BotRoomIdentity)
     || !Array.isArray(record.entries) || record.entries.length > 32
     || !record.descriptor || typeof record.descriptor !== "object" || Array.isArray(record.descriptor)
     || !exactKeys(record.descriptor as Record<string, unknown>, ["kind", "schedulingRevision", "projectionRevision"])
-    || !["w11_kirin_checkpoint", "w11_frost_checkpoint", "w07_response_window", "w08_window_claim", "w09_window_settle", "w09_harvest_step", "no_obligation_lobby", "w03_hero_selection", "w03_initial_deal", "w04_turn_progress", "w05_play", "w11_damage", "w05_paid_hand_loss", "w06_phase_resume", "phase_resume_play", "w10_judgement_checkpoint"]
+    || !["w11_kirin_checkpoint", "w11_frost_checkpoint", "w11_axe_checkpoint", "w07_response_window", "w08_window_claim", "w09_window_settle", "w09_harvest_step", "no_obligation_lobby", "w03_hero_selection", "w03_initial_deal", "w04_turn_progress", "w05_play", "w11_damage", "w05_paid_hand_loss", "w06_phase_resume", "phase_resume_play", "w10_judgement_checkpoint"]
       .includes(String((record.descriptor as Record<string, unknown>).kind))
     || !safeCounter((record.descriptor as Record<string, unknown>).schedulingRevision)
     || !safeCounter((record.descriptor as Record<string, unknown>).projectionRevision)
@@ -365,6 +366,7 @@ export function canonicalPermitOperationKind(operation: CanonicalOperationInput)
     w11_jijiang_damage: "f1.w11.damage",
     w11_kirin: "f1.w11.kirin",
     w11_frost: "f1.w11.frost",
+    w11_axe: "f1.w11.axe",
     w05_influencing_attack: "f1.w05.play",
     w08_window_claim: "f1.w08.window_claim",
     w09_window_settle: "f1.w09.window_settle",
@@ -379,6 +381,7 @@ export function canonicalPermitOperationKind(operation: CanonicalOperationInput)
     phase_resume: "f1.phase_resume",
   };
   if (operation.kind === "w11_kirin" && operation.stage === "resume") return "f1.w11.kirin_resume";
+  if (operation.kind === "w11_axe" && operation.stage === "resume") return "f1.w11.axe_resume";
   if (operation.kind === "w11_frost" && operation.stage === "resume") return "f1.w11.frost_resume";
   return operation.kind === "w04_transition" && operation.transition === "turn_end"
     ? "f1.w13.turn_end" : operationKinds[operation.kind];
@@ -944,6 +947,33 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || Object.values(operation.ids as Record<string, unknown>).some(id => typeof id !== "string" || !/^[0-9a-f-]{36}$/i.test(id))
       || new Set(Object.values(operation.ids as Record<string, unknown>)).size !== 4) return null;
     return operation as unknown as Extract<CanonicalOperationInput, { kind: "w11_frost" }>;
+  }
+  if (operation.kind === "w11_axe") {
+    const nullableText = (item: unknown) => item === null || typeof item === "string";
+    if (!exactRecord(operation, ["kind", "stage", "actorId", "tokenHash", "actionRevision", "expectedTurnSeat",
+      "expectedTurnEpoch", "expectedPendingJson", "observedAtMs", "dodgeCardId", "cardIds", "targetId", "ids", "phase",
+      "pendingJson", "discardJson", "handJson", "equipmentJson", "hp", "logJson", "causalEnvelopeJson"])
+      || !["open", "apply", "decline", "resume"].includes(String(operation.stage))
+      || typeof operation.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.actorId)
+      || typeof operation.targetId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.targetId)
+      || !validCredentialHash(operation.tokenHash) || typeof operation.actionRevision !== "string"
+      || !operation.actionRevision.length || operation.actionRevision.length > 1024
+      || !safeCounter(operation.expectedTurnSeat) || (operation.expectedTurnSeat as number) >= 6
+      || !safeCounter(operation.expectedTurnEpoch) || !safeCounter(operation.observedAtMs)
+      || typeof operation.expectedPendingJson !== "string" || !operation.expectedPendingJson.length || operation.expectedPendingJson.length > 100_000
+      || (operation.stage === "open" ? typeof operation.dodgeCardId !== "string" || !operation.dodgeCardId.length || operation.dodgeCardId.length > 128 : operation.dodgeCardId !== null)
+      || (operation.stage === "apply" ? !Array.isArray(operation.cardIds) || operation.cardIds.length !== 2
+        || operation.cardIds.some(id => typeof id !== "string" || !id.length || id.length > 128) || new Set(operation.cardIds).size !== 2 : operation.cardIds !== null)
+      || !["response", "resolving", "play", "play-struck"].includes(String(operation.phase))
+      || !nullableText(operation.pendingJson) || !nullableText(operation.handJson) || !nullableText(operation.equipmentJson) || !nullableText(operation.causalEnvelopeJson)
+      || typeof operation.discardJson !== "string" || typeof operation.logJson !== "string"
+      || operation.discardJson.length > 100_000 || operation.logJson.length > 200_000
+      || operation.hp !== null && (!Number.isSafeInteger(operation.hp) || (operation.hp as number) < 1 || (operation.hp as number) > 20)
+      || !operation.ids || typeof operation.ids !== "object" || Array.isArray(operation.ids)
+      || !exactRecord(operation.ids as Record<string, unknown>, ["event", "notice", "finish", "checkpoint"])
+      || Object.values(operation.ids as Record<string, unknown>).some(id => typeof id !== "string" || !/^[0-9a-f-]{36}$/i.test(id))
+      || new Set(Object.values(operation.ids as Record<string, unknown>)).size !== 4) return null;
+    return operation as unknown as Extract<CanonicalOperationInput, { kind: "w11_axe" }>;
   }
   if (operation.kind === "w11_jijiang_damage") return parseCanonicalJijiangDamage(operation);
   if (operation.kind === "w05_play") return parseCanonicalW05Play(operation);

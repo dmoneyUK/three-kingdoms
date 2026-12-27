@@ -244,6 +244,8 @@ export type CanonicalOperationKind =
   | "f1.w11.kirin_resume"
   | "f1.w11.frost"
   | "f1.w11.frost_resume"
+  | "f1.w11.axe"
+  | "f1.w11.axe_resume"
   | "f1.w08.window_claim"
   | "f1.w09.window_settle"
   | "f1.w09.harvest_step"
@@ -391,6 +393,30 @@ export type CanonicalFrostSwordInput = {
   pendingJson: string | null;
   discardJson: string;
   handJson: string | null;
+  hp: number | null;
+  logJson: string;
+  causalEnvelopeJson: string | null;
+};
+
+export type CanonicalAxeInput = {
+  kind: "w11_axe";
+  stage: "open" | "apply" | "decline" | "resume";
+  actorId: string;
+  tokenHash: string;
+  actionRevision: string;
+  expectedTurnSeat: number;
+  expectedTurnEpoch: number;
+  expectedPendingJson: string;
+  observedAtMs: number;
+  dodgeCardId: string | null;
+  cardIds: string[] | null;
+  targetId: string;
+  ids: { event: string; notice: string; finish: string; checkpoint: string };
+  phase: "response" | "resolving" | "play" | "play-struck";
+  pendingJson: string | null;
+  discardJson: string;
+  handJson: string | null;
+  equipmentJson: string | null;
   hp: number | null;
   logJson: string;
   causalEnvelopeJson: string | null;
@@ -560,6 +586,7 @@ export type CanonicalOperationInput =
   | CanonicalJijiangDamageInput
   | CanonicalKirinInput
   | CanonicalFrostSwordInput
+  | CanonicalAxeInput
   | CanonicalW05InfluencingAttackInput
   | CanonicalW08WindowClaimInput
   | CanonicalW09WindowSettleInput
