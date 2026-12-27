@@ -810,7 +810,9 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
         if (!change || typeof change !== "object" || Array.isArray(change)) return true;
         const row = change as Record<string, unknown>;
         if (typeof row.playerId !== "string" || !/^[0-9a-f-]{36}$/i.test(row.playerId)
-          || Object.keys(row).length !== 2 || !(typeof row.handJson === "string" || typeof row.judgementJson === "string")) return true;
+          || Object.keys(row).length !== 2) return true;
+        if ("hp" in row) return operation.step === "open" || !Number.isSafeInteger(row.hp) || (row.hp as number) < 1;
+        if (!(typeof row.handJson === "string" || typeof row.judgementJson === "string")) return true;
         try {
           const cards: unknown = JSON.parse((row.handJson ?? row.judgementJson) as string);
           return !Array.isArray(cards) || cards.length > 108 || cards.some(card => !parsePhysicalCard(card));
@@ -915,15 +917,30 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       }
     } catch { return null; }
     const playerChanges: Extract<CanonicalOperationInput, { kind: "w09_window_settle" }> ["playerChanges"][number][] = [];
-    const ids = new Set<string>();
+    const changedColumns = new Map<string, Set<string>>();
     for (const raw of operation.playerChanges) {
       if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
       const change = raw as Record<string, unknown>;
+      if ("hp" in change) {
+        if (operation.transitionKind !== "negation_no_winner" || !exactRecord(change, ["playerId", "hp"])
+          || typeof change.playerId !== "string" || !/^[0-9a-f-]{36}$/i.test(change.playerId)
+          || !Number.isSafeInteger(change.hp) || (change.hp as number) < 1) return null;
+        const columns = changedColumns.get(change.playerId) ?? new Set<string>();
+        if (columns.size && (columns.size !== 1 || !columns.has("judgementJson"))) return null;
+        columns.add("hp");
+        changedColumns.set(change.playerId, columns);
+        playerChanges.push({ playerId: change.playerId, hp: change.hp as number });
+        continue;
+      }
       const column = typeof change.handJson === "string" ? "handJson" : "judgementJson";
       if (!exactRecord(change, ["playerId", column]) || typeof change.playerId !== "string"
-        || !/^[0-9a-f-]{36}$/i.test(change.playerId) || ids.has(change.playerId)
+        || !/^[0-9a-f-]{36}$/i.test(change.playerId)
         || typeof change[column] !== "string" || (change[column] as string).length > 100_000 || !parseCardsJson(change[column])) return null;
-      ids.add(change.playerId);
+      const columns = changedColumns.get(change.playerId) ?? new Set<string>();
+      if (columns.size && (operation.transitionKind !== "negation_no_winner" || column !== "judgementJson"
+        || columns.size !== 1 || !columns.has("hp"))) return null;
+      columns.add(column);
+      changedColumns.set(change.playerId, columns);
       playerChanges.push({ playerId: change.playerId, [column]: change[column] as string });
     }
     return { kind: "w09_window_settle", windowId: operation.windowId, claimId: operation.claimId,
