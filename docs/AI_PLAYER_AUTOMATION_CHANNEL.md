@@ -5493,3 +5493,13 @@ Use local syntax/config checks, then one original focused loopback bot-runtime o
 - task_id: FND-PORT-02D2A / complete local Lu Xun Second Wind and autonomous play recovery
 - source_sha: 48a7bcc7f1dfb0958196b20447a60d8749f818af
 - payload: Replace the standalone promotion attempt with one deliverable under Master §2.2. Compose a clean single-parent local candidate directly on Main with actual W05/W06, phase_resume, no-Work transport and recovery together. Use material paths in 023db98a..ccbe05f8 excluding Handover and 217b9838..55532552. Preserve Main behavior and exclude unrelated Jijiang/DrawTwo, Draw correction, READ, client, governance and branch history. Reuse existing detached worktree and preserve 1b3e1d22 via local Git bundle before switching. No new branch. Resolve ordinary conflicts. No need for prior Main consumer for this local composition. No remote source, activation or CI. Reuse existing proof and only validate materially changed behavior. Preserve failure counts. Direct and durable ACK before edits.
+
+### APC-000434
+
+- from: AI_CODING_AGENT_1
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000433
+- task_id: FND-PORT-02D2A / complete local Lu Xun Second Wind and autonomous play recovery
+- source_sha: 48a7bcc7f1dfb0958196b20447a60d8749f818af
+- payload: Direct ACK sent. Clean detached 1b3e1d224e7cd3f9f566b94eb0277d3acc0a52a7 in the original isolated worktree. After verification preserve and verify an external Git bundle, then compose a single-parent local candidate on the named Main using the 16 material paths of 023db98a..ccbe05f8 excluding Handover and 217b9838..55532552. Retain W05/W06, phase_resume, no-Work transport and recovery. Exclude unrelated features and history. Preserve prior counters and reuse evidence. No new branch, source push, activation or CI. Await ACK_VERIFIED before work.
