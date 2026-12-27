@@ -2094,6 +2094,11 @@ registerProtectedRuntimeTest("FND-PORT-03E1 PROTECTED: Jijiang declined Dodge co
   while (Date.now() < until) {
     ready = query(`SELECT phase='response' FROM rooms WHERE id=${quote(game.roomId)}`) === "1"
       && query(`SELECT COALESCE(json_extract(pending_json,'$.kind')='response',0) FROM rooms WHERE id=${quote(game.roomId)}`) === "1";
+    if (ready) {
+      const [, , reserved, sealed, acked] = protectedCounters(game.roomId).split(":").map(Number);
+      // The response is visible before the preceding window's ACK necessarily finishes.
+      ready = reserved === sealed && sealed === acked;
+    }
     if (ready) break;
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
@@ -2111,7 +2116,15 @@ registerProtectedRuntimeTest("FND-PORT-03E1 PROTECTED: Jijiang declined Dodge co
     && query(`SELECT discard_json FROM rooms WHERE id=${quote(game.roomId)}`) === discardBefore, true, "damage does not move or repay cards");
   assert.equal(query(`SELECT pending_json IS NULL AND phase IN ('play','play-struck') AND turn_seat=${lord.seat} FROM rooms WHERE id=${quote(game.roomId)}`) === "1", true,
     "the original Lord's Play phase resumes");
-  assert.equal(after.every((value, index) => value === before[index] + 1), true, "one protected damage receipt is committed, sealed and ACKed");
+  const countersMatch = after.every((value, index) => value === before[index] + 1);
+  if (!countersMatch) {
+    const receipts = query(`SELECT COALESCE(json_group_array(json_object('sequence',sequence,'state',state,
+      'committedS',committed_s,'committedP',committed_p)), '[]') FROM canonical_write_permit
+      WHERE room_uuid=${quote(game.roomId)} AND operation_kind='f1.w11.damage'`);
+    assert.fail(`one protected damage receipt is committed, sealed and ACKed: ${JSON.stringify({
+      before, after, delta: after.map((value, index) => value - before[index]), receipts: JSON.parse(receipts),
+    })}`);
+  }
   const replay = await act("decline_response", target.id);
   assert.equal(replay.status === 409 || replay.status === 400, true, "the completed response cannot be replayed");
   assert.equal(protectedCounters(game.roomId).split(":").map(Number).every((value, index) => value === after[index]), true, "replay does not commit again");
