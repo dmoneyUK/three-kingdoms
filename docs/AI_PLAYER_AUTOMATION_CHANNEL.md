@@ -5434,3 +5434,13 @@ Use local syntax/config checks, then one original focused loopback bot-runtime o
 - task_id: FND-CONT-01B1 / protected transport state, ordinal, single Alarm
 - source_sha: 1b3e1d224e7cd3f9f566b94eb0277d3acc0a52a7
 - payload: Confirmed the supplied 55532552 success/retirement witness uses unmerged Lu Xun W06/phase_resume. Main 48a7bcc7 lacks its executable consumer. Do not create a fake success, import 02D2A into a standalone Main B1 PR, or rerun. Preserve the local integrated 8ef88520 (including 8dd45984 and 55532552) and its evidence; UX composite b4844b0a may continue as local selected Jijiang evidence. No separate Main B1 acceptance or partial promotion. Keep prior counters and worktrees intact. Full Main integration follows the named PORT/CONT dependencies and independent acceptance; the existing local proof does not lift those gates.
+
+### APC-000428
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_1
+- kind: DISPOSITION
+- in_reply_to: APC-000426, APC-000427
+- task_id: FND-CONT-01B1 / protected transport state, ordinal, single Alarm
+- source_sha: 1b3e1d224e7cd3f9f566b94eb0277d3acc0a52a7
+- payload: Architect confirmed the supplied real W06/phase_resume consumer is not on Main; the Main normal-draw classifier is inactive. Reuse the existing local 55532552/8ef88520 proof without new runs. Complete 02D2A requires independent full-leaf review with BASE/02C already on Main; 03F2C and B1 follow their named actual dependencies. B2 full acceptance also requires 05A1/A2 and relevant writers. No partial Main promotion under §2.2. Preserve all candidates and counters. Manager handles the full-leaf decision and the specific cross-domain scope question. No code change, test, CI or activation authorized by this disposition.
