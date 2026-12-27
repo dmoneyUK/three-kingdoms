@@ -64,6 +64,8 @@ import { bootstrapCanonicalLocalLobby, executeCanonicalLobbyOperation } from "./
 import { executeCanonicalHeroStart, executeCanonicalHeroChoice, executeCanonicalInitialDeal } from "./canonical/hero";
 import { executeCanonicalDrawTransition } from "./canonical/draw";
 import { executeCanonicalPlayTransition } from "./canonical/play";
+import { readCanonicalKirin } from "./canonical/operations/attack-reactions";
+import type { CanonicalKirinInput } from "./canonical/contracts";
 import { executeCanonicalStratagemContinueTransition, executeCanonicalStratagemRootTransition } from "./canonical/operations/play-root";
 import { canonicalCultivationHoldsRoot, canonicalCultivationResume, bindPaidHandLossRestore, sameOrderedCards } from "./canonical/registry";
 import { executeCanonicalPaidHandLossRestore } from "./canonical/writer";
@@ -5864,6 +5866,134 @@ export function buildCanonicalDelayedJudgementSettlement(snapshot: CanonicalSnap
     phase: "response", pendingJson: JSON.stringify(decision.pending), deckJson: JSON.stringify(deck), discardJson: JSON.stringify(discard),
     logJson: JSON.stringify(decision.log), skillStateJson: room.skill_state_json,
     causalEnvelopeJson: JSON.stringify(decision.envelope), playerChanges: changes };
+}
+
+/** Rebuild the selected physical Kirin transition from its exact protected snapshot.
+ * The IDs are allocated once by the caller and are part of the registered intent. */
+export function buildCanonicalKirin(snapshot: CanonicalSnapshot,
+  command: Pick<CanonicalKirinInput, "stage" | "actorId" | "tokenHash" | "actionRevision" | "observedAtMs" | "mountId" | "ids">): CanonicalKirinInput | null {
+  const stage = command.stage === "apply" || command.stage === "decline" ? "choice" : command.stage;
+  const bound = readCanonicalKirin(snapshot, stage);
+  const { room } = snapshot;
+  if (!bound || room.turn_seat === null || !room.pending_json || snapshot.protocol.kind !== "protected") return null;
+  const { source, target, continuation, envelope, rootCard, targetEquipment, mounts, discard, checkpoint } = bound;
+  const actor = command.stage === "open" ? target : source;
+  if (actor.id !== command.actorId || actor.token_hash !== command.tokenHash
+    || !/^[0-9a-f]{64}$/.test(command.tokenHash) || !command.actionRevision || command.actionRevision.length > 1024
+    || !Number.isSafeInteger(command.observedAtMs) || command.observedAtMs < 0
+    || Object.values(command.ids).some(id => !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id))
+    || new Set(Object.values(command.ids)).size !== 4) return null;
+  const gameRoom: RoomRow = { ...room, last_activity_at: null };
+  const sourceRow = source as PlayerRow, targetRow = target as PlayerRow;
+  if (command.stage !== "resume") {
+    const options = damageTriggerOptions(sourceRow, targetRow);
+    if (options.length !== 1 || options[0].effectId !== "kirin_bow_damage_about_to_apply") return null;
+  }
+  const skill = parse<KingSkillState>(room.skill_state_json, {});
+  const amount = resolveDamageModifiers({ sourceId: source.id, sourceHero: source.hero, cause: "attack", baseAmount: 1, turnState: skill });
+  const hp = applyDamage(target.hp ?? 1, amount);
+  if (amount !== 1 || isDying(hp) || damageSufferedTriggerOptions(sourceRow, { ...targetRow, hp }, amount, undefined, [],
+    [rootCard], [], "attack", continuation.physicalSuit, skill, true, [rootCard.id]).length) return null;
+  const originalLog = parse<string[]>(room.log_json, []);
+  let log = originalLog, pendingJson: string | null = null, causalEnvelopeJson = room.causal_envelope_json;
+  let phase: CanonicalKirinInput["phase"] = "response";
+  let equipmentJson: string | null = null, nextHp: number | null = null;
+  const nextDiscard = [...discard];
+  if (command.stage === "open") {
+    if (command.mountId !== null) return null;
+    if (!attackHitSettlementProofFor(gameRoom, sourceRow, targetRow, continuation.sequenceStartCardId,
+      undefined, continuation.causal, originalLog)) return null;
+    const notice = addLogWithId(log, `${source.name}'s Attack would damage ${target.name}. Optional reactions may prevent that damage.`,
+      undefined, undefined, command.ids.event);
+    log = notice.log;
+    const pending = damageTriggerPending(sourceRow, targetRow, continuation.resumePhase, continuation.sequenceStartCardId,
+      latestDecisionPresentationEventId(log, latestResolutionId(log)) ?? undefined, "card", source.id,
+      continuation.physicalSuit, continuation.causal, continuation.rootEventId).value;
+    const nextEnvelope = causalEnvelopeAtStage(gameRoom, continuation.causal, "DAMAGE", {
+      currentSourceId: source.id, currentEffect: "Attack", currentTargetIds: [target.id], resolvingPlayerId: source.id });
+    if (!nextEnvelope) return null;
+    nextEnvelope.checkpoint = { ...nextEnvelope.checkpoint, checkpointId: command.ids.checkpoint };
+    causalEnvelopeJson = JSON.stringify(nextEnvelope);
+    pendingJson = JSON.stringify(pending);
+  } else if (command.stage === "apply" || command.stage === "decline") {
+    const mount = mounts[0]?.[1];
+    if (!mount || (command.stage === "apply" ? command.mountId !== mount.id : command.mountId !== null)) return null;
+    let paidEventId = command.ids.finish;
+    if (command.stage === "apply") {
+      if (getTriggeredEffects({ event: "equipment_lost", playerId: target.id, hero: target.hero, sourceEquipment: [],
+        lostCards: [mount] }).length) return null;
+      const root = publicRootLink(log, continuation.rootEventId);
+      const materials = publicCardMaterials([mount], [{ playerId: target.id, hand: parse<Card[]>(target.hand_json, []),
+        equipment: Object.values(targetEquipment).filter((card): card is Card => Boolean(card)) }], "DISCARD");
+      if (!root || !materials) return null;
+      const label = cardDefinition("KirinBow").name;
+      const fact = publicFactFor(continuation.causal, "EFFECT_APPLIED", { rootEventId: root.rootEventId, actorId: source.id,
+        affectedPlayerIds: [target.id], label, outcomeLabel: "discarded one Mount", effect: { kind: "equipment_discard", label },
+        committedOutcome: { source: { kind: "equipment", label },
+          changes: [{ kind: "CARD_DISCARDED", playerId: target.id, amount: 1, fromZone: "EQUIPMENT", toZone: "DISCARD" }] },
+      }, envelope, publicIdentityFromCommittedRoot(log, continuation.rootEventId, continuation.causal));
+      if (!fact?.committedIdentity || !fact.committedOutcome) return null;
+      log = addTriggeredEffectNotice(log, source.name, "Use Kirin Bow", undefined, command.ids.notice).log;
+      log = addCardGroupEventWithPublicEffect(log, target.name, [mount], "discard", target.name, {
+        effectId: "kirin_bow_damage_about_to_apply", effectClass: "EFFECT", activationOwnerId: source.id,
+        materials, source: { kind: "equipment", label, providerId: "kirin_bow_damage_about_to_apply" },
+        targetId: target.id, outcome: "MOUNT_DISCARDED_DAMAGE_CONTINUES", ...root,
+      }, undefined, { resolutionId: root.rootResolutionId, actorId: source.id, publicFact: fact,
+        publicZoneTransitions: publicDiscardTransitions(command.ids.event, targetRow, [mount], root.rootEventId) }, command.ids.event).log;
+      log = addLogWithId(log, `${source.name} uses Kirin Bow to discard ${mount.rank}${mount.suit} ${cardDefinition(mount.kind).name} from ${target.name}. The Attack damage continues.`,
+        undefined, undefined, command.ids.finish).log;
+      const nextEquipment = { ...targetEquipment };
+      delete nextEquipment[mounts[0][0] as keyof EquipmentZone];
+      equipmentJson = JSON.stringify(nextEquipment);
+      nextDiscard.push(mount);
+      paidEventId = command.ids.event;
+    } else {
+      log = addLogWithId(log, `${source.name}'s optional reactions finish. Original damage resumes.`, undefined, undefined, command.ids.finish).log;
+    }
+    const saved: PaidCheckpoint = { kind: "canonical_paid_checkpoint", version: 1, id: command.ids.checkpoint,
+      roomUuid: room.id, turnEpoch: room.turn_epoch, turnSeat: room.turn_seat,
+      rootEventId: continuation.rootEventId!, paidEventId, stage: "damage_about_to_apply", task: { continuation } };
+    phase = "resolving";
+    pendingJson = JSON.stringify(saved);
+  } else {
+    if (!checkpoint || command.mountId !== null) return null;
+    const paid = bound.log.filter(entry => entry.value.id === checkpoint.paidEventId)[0];
+    if (!paid || (paid.prefix === "@cards:" ? (paid.value.publicFact as { category?: string } | undefined)?.category !== "EFFECT_APPLIED"
+      : paid.prefix !== "@event:" || paid.value.message !== `${source.name}'s optional reactions finish. Original damage resumes.`)) return null;
+    const fact = publicFactFor(continuation.causal, "DAMAGE_APPLIED", { rootEventId: continuation.rootEventId,
+      actorId: source.id, affectedPlayerIds: [target.id], label: "Attack", amount: 1, outcomeLabel: "lost 1 HP to damage",
+      effect: { kind: "damage_applied" }, committedOutcome: { source: { kind: "damage", label: "Attack", cardKind: "Attack" },
+        changes: [{ kind: "DAMAGE_APPLIED", playerId: target.id, amount: 1 }] },
+    }, envelope, publicIdentityFromCommittedRoot(log, continuation.rootEventId, continuation.causal));
+    if (!fact?.committedIdentity || !fact.committedOutcome) return null;
+    const root = publicRootLink(log, continuation.rootEventId);
+    if (!root) return null;
+    log = addLogWithId(log, `${target.name} takes 1 damage.`, undefined,
+      { resolutionId: root.rootResolutionId, actorId: source.id, publicFact: fact }, command.ids.event).log;
+    const proof: PresentationAttackHitSettlementProof = { semantics: "PROVEN", rootEventId: root.rootEventId,
+      rootResolutionId: root.rootResolutionId, sourceId: source.id, targetId: target.id, outcome: "ATTACK_DAMAGE_APPLIED" };
+    log = attachAttackHitSettlement(log, proof);
+    phase = continuation.resumePhase as "play" | "play-struck";
+    causalEnvelopeJson = null;
+    nextHp = hp;
+  }
+  return { kind: "w11_kirin", stage: command.stage, actorId: command.actorId, tokenHash: command.tokenHash,
+    actionRevision: command.actionRevision, expectedTurnSeat: room.turn_seat, expectedTurnEpoch: room.turn_epoch,
+    expectedPendingJson: room.pending_json, observedAtMs: command.observedAtMs, mountId: command.mountId,
+    targetId: target.id, ids: command.ids, phase, pendingJson, discardJson: JSON.stringify(nextDiscard),
+    equipmentJson, hp: nextHp, logJson: JSON.stringify(log), causalEnvelopeJson };
+}
+
+async function commitCanonicalKirin(room: RoomRow, actor: PlayerRow, stage: CanonicalKirinInput["stage"], mountId: string | null) {
+  const read = await readCanonicalSnapshot(env.DB, room.id, room.code);
+  if (read.kind !== "snapshot" || read.snapshot.protocol.kind !== "protected") return { kind: "blocked" as const, status: 503 as const };
+  const actionRevision = await actionRevisionFor(room, read.snapshot.players as PlayerRow[], actor.id);
+  const input = buildCanonicalKirin(read.snapshot, { stage, actorId: actor.id, tokenHash: actor.token_hash,
+    actionRevision, observedAtMs: Date.now(), mountId, ids: { event: crypto.randomUUID(), notice: crypto.randomUUID(),
+      finish: crypto.randomUUID(), checkpoint: crypto.randomUUID() } });
+  if (!input) return { kind: "blocked" as const, status: 409 as const };
+  return executeCanonicalPlayTransition(env.DB, (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO,
+    room.id, room.code, input);
 }
 
 /** Record the authenticated choice through the protected permit and its receipt. */
@@ -11969,6 +12099,16 @@ async function commitCanonicalResponse(input: {
     const semanticTarget = (await db.prepare("SELECT * FROM players WHERE id = ? AND alive = 1").bind(semanticTargetId).first<PlayerRow>()) ?? null;
     const costActorId = responseCostActor(response!);
     let hand = parse<Card[]>(me.hand_json, []); const handBeforeResponse = [...hand]; const discard = parse<Card[]>(liveRoom.discard_json, []); let log = parse<string[]>(liveRoom.log_json, []); const source = await db.prepare("SELECT * FROM players WHERE id = ?").bind(continuation.sourceId).first<PlayerRow>();
+    if (liveRoom.write_protocol === 1 && canonicalResponseDeclined && continuation.origin === "card"
+      && source?.alive && semanticTarget && damageTriggerOptions(source, semanticTarget)
+        .some(option => option.effectId === "kirin_bow_damage_about_to_apply")) {
+      if (botContext || response.delegation || me.id !== semanticTarget.id || !liveRoom.pending_json) {
+        return json({ error: "That protected Kirin response is unavailable." }, 409);
+      }
+      const result = await commitCanonicalKirin(liveRoom, me, "open", null);
+      if (result.kind !== "committed") return json({ error: "That protected Kirin response could not be committed." }, result.status);
+      return json({ room: await roomState(code, token) });
+    }
     if (liveRoom.write_protocol === 1 && canonicalResponseDeclined && continuation.origin === "triggered") {
       if (botContext || response.delegation || !source?.alive || !semanticTarget || semanticTarget.id !== me.id
         || continuation.requiredDodgeCount !== 1 || continuation.damageCards?.length !== 1
@@ -16274,6 +16414,18 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       const discard = parse<Card[]>(liveRoom.discard_json, []);
       let log = parse<string[]>(liveRoom.log_json, []);
       if (!source || !target) return json({ error: "That damage reaction is no longer available.", stale: true, room: await roomState(code, token) }, 409);
+      if (liveRoom.write_protocol === 1 && damageTriggerOptions(source, target)
+        .some(option => option.effectId === "kirin_bow_damage_about_to_apply")) {
+        if (botContext || !liveRoom.pending_json || action === "apply_trigger" && (triggerExecution?.effectId !== "kirin_bow_damage_about_to_apply"
+          || triggerExecution.outcome.kind !== "target_discard")) {
+          return json({ error: "That protected Kirin choice is unavailable." }, 409);
+        }
+        const mountId = action === "apply_trigger" && triggerExecution?.outcome.kind === "target_discard"
+          ? triggerExecution.outcome.targetCardId : null;
+        const result = await commitCanonicalKirin(liveRoom, me, mountId ? "apply" : "decline", mountId);
+        if (result.kind !== "committed") return json({ error: "That protected Kirin choice could not be committed." }, result.status);
+        return json({ room: await roomState(code, token) });
+      }
       const frostSwordSettlement = action === "apply_trigger" && triggerExecution?.effectId === "frost_sword_damage_about_to_apply"
         && triggerExecution.outcome.kind === "prevent_damage";
       if (action === "apply_trigger" && triggerExecution && !frostSwordSettlement) log = addTriggeredEffectNotice(log, me.name, triggerExecution.presentation?.label ?? "an optional effect", triggerPublicFact).log;
