@@ -6,6 +6,8 @@
 
 - [#122](https://github.com/dmoneyUK/three-kingdoms/pull/122) 已合入选定五谷丰登的无懈、选牌和收尾，AI-11 达到 1/3。分配和牌序仍待完成。
 - [#123](https://github.com/dmoneyUK/three-kingdoms/pull/123) 已合入选定闪电、八卦及麒麟弓的授权续读。UX-08 其余路径组已有部分覆盖，尚未整组完成，覆盖分保持 4/6。
+- [#135](https://github.com/dmoneyUK/three-kingdoms/pull/135) 已合入青龙偃月刀追击或放弃，[#138](https://github.com/dmoneyUK/three-kingdoms/pull/138) 已合入拆迁、偷取手牌与雌雄双股剑授权续读。AI-14 和 UX-08 仍有未覆盖范围，固定分数不变。
+- [#136](https://github.com/dmoneyUK/three-kingdoms/pull/136) 修正保护写入初始化竞争，保留原测试预算。此项为质量修复，不增加覆盖分；各 Main 发布结果需按对应运行核实。
 - [#132](https://github.com/dmoneyUK/three-kingdoms/pull/132) 已合入雌雄双股剑选择及伤害续接；[#130](https://github.com/dmoneyUK/three-kingdoms/pull/130) 已合入寒冰剑授权续读。[#134](https://github.com/dmoneyUK/three-kingdoms/pull/134) 已合入贯石斧授权续读。AI-14 和 UX-08 的其余固定场景仍待完成，覆盖分分别保持 2/4 与 4/6。
 - [#129](https://github.com/dmoneyUK/three-kingdoms/pull/129) 已合入顺手牵羊与过河拆桥的隐藏手牌选择及恢复。装备、判定区域和借刀仍待完成，AI-10 整组覆盖保持 0/3。
 - [#127](https://github.com/dmoneyUK/three-kingdoms/pull/127) 已合入五谷丰登最终结果保留与续读。其余到期路径尚待完成，UX-09 保持 1/4。
