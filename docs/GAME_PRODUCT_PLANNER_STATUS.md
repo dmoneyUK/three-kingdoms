@@ -1,6 +1,6 @@
 # WTK Game Product Planner — 当前项目状态
 
-**2026-12-27 · Main 6956e434**
+**2026-12-27 · Main 9e091fee**
 
 当前测量使用[产品交付清单](WTK_PRODUCT_DELIVERY_SCORECARD.md)，AI Player 8/27，UX3 4/11，合计 12/38。按范围和证据计分，旧 14/72 技术叶数不再代表产品进度。
 
@@ -9,6 +9,8 @@
 - [#106](https://github.com/dmoneyUK/three-kingdoms/pull/106) 已合入无中生有到期处理，其他窗口仍待交付。
 - [#108](https://github.com/dmoneyUK/three-kingdoms/pull/108) 已合入选定激将的授权刷新，计入 UX-08 的覆盖证据。
 - [#110](https://github.com/dmoneyUK/three-kingdoms/pull/110) 是激将普通未濒死命中的候选，尚未合入。
-- [Main 自动流程](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52109098871) 在本次核对时运行中。代码合入不等于生产启用。
+- [#113](https://github.com/dmoneyUK/three-kingdoms/pull/113) 已合入闪电命中且不濒死的限定范围，计入 AI-13 覆盖证据，尚不增加整项分数。
+- [#111](https://github.com/dmoneyUK/three-kingdoms/pull/111) 是无中生有续读候选，尚未合入。
+- [Main 自动流程](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52112481112) 在本次核对时运行中。代码合入不等于生产启用。
 
 原始状态与历史证据保留在[此前版本](https://github.com/dmoneyUK/three-kingdoms/blob/b2364be8608ea63d0c347fb8c64b930ece5696ec/docs/GAME_PRODUCT_PLANNER_STATUS.md)。具体派工和验收继续由领域 Manager 按原合同负责。
