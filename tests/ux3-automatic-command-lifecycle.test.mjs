@@ -719,3 +719,63 @@ test("E04 protected Draw retries once after a fresh sample authorizes the same d
     assert.equal(reads, 2);
   } finally { close(); timers.restore(); }
 });
+
+test("WP4-E resumes a protected response after a fresh sample in the same generation", async () => {
+  const timers = installClock();
+  const deadline = 120_100;
+  const room = drawRoom({
+    phase: "response",
+    currentAction: { actorId: "player-a", kind: "response", deadline, legalActions: ["decline_response"] },
+  });
+  const { store, sample } = protectedStore(room);
+  const actions = [];
+  let recoveries = 0;
+  sample(90_000, 0);
+  await timers.advance(30_001);
+  const close = mountProtectedTimeouts(store, async () => { recoveries += 1; }, timeoutInput({
+    responseTimerActive: true, responseDamageAction: "decline_response", responseDeadline: deadline,
+  }), async (action) => { actions.push(action); return true; });
+  try {
+    assert.equal(recoveries, 1);
+    assert.deepEqual(actions, []);
+    act(() => sample(120_000, 0));
+    await timers.advance(99);
+    assert.deepEqual(actions, []);
+    await timers.advance(1);
+    assert.deepEqual(actions, ["decline_response"]);
+    await timers.advance(1000);
+    assert.deepEqual(actions, ["decline_response"]);
+  } finally { close(); timers.restore(); }
+});
+
+test("WP4-E resumes protected Draw after a fresh sample in the same generation", async () => {
+  const timers = installClock();
+  const room = drawRoom();
+  const { store, sample, publish } = protectedStore(room);
+  const requests = [];
+  let recoveries = 0;
+  sample(90_000, 0);
+  await timers.advance(30_001);
+  const close = mountProtected(store, async () => { recoveries += 1; }, (pair, { clock, generation }) => (
+    React.createElement(AutomaticNormalDrawController, drawProps({
+      room: pair.room, actionClock: clock, clockGeneration: generation,
+      onAction: async (action) => { requests.push(action); return true; },
+      onRefreshRoom: async () => {
+        const after = { ...room, phase: "play" };
+        publish(after);
+        sample(120_200, 0);
+        return after;
+      },
+    }))
+  ));
+  try {
+    assert.equal(recoveries, 1);
+    act(() => sample(120_000, 0));
+    await timers.advance(99);
+    assert.deepEqual(requests, []);
+    await timers.advance(1);
+    assert.deepEqual(requests, ["draw"]);
+    await timers.advance(1000);
+    assert.deepEqual(requests, ["draw"]);
+  } finally { close(); timers.restore(); }
+});

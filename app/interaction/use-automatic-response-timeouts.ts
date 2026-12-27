@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { canUseAction, type GameplayAction } from "../../game/protocol.js";
 import type { Room } from "../room-session/room-contracts";
 import type { RoomActionClock } from "../room-session/room-session-store";
@@ -95,6 +95,13 @@ export function useAutomaticResponseTimeouts({
   pendingDyingTargetId?: string | null;
   pendingDyingDeadline?: number | null;
 }) {
+  // A fresh clock sample can retain the same write generation after recovery.
+  // Re-evaluate the existing deadline effects on each accepted sample.
+  const [clockSampleVersion, setClockSampleVersion] = useState(0);
+  useEffect(() => actionClock?.subscribe(() => {
+    setClockSampleVersion((version) => version + 1);
+  }), [actionClock]);
+
   const readiness = useRef({ response: false, rescue: false });
   useLayoutEffect(() => {
     readiness.current = {
@@ -159,7 +166,7 @@ export function useAutomaticResponseTimeouts({
         });
       }
     });
-  }, [actionClock, clockGeneration, automaticResponseTimeoutRef, onActionRef, activeSharedResponseWindow, responseTimerActive, triggerResponse, triggerDeclineAction, mandatoryChoiceTriggerOption?.effectId, mandatoryChoiceTriggerOption?.timeoutChoiceId, busy, responseDecisionReady, responseDeadline, responseDamageAction, roomActionPlayerId, roomActionRevision, roomCurrentActionKind]);
+  }, [actionClock, clockGeneration, clockSampleVersion, automaticResponseTimeoutRef, onActionRef, activeSharedResponseWindow, responseTimerActive, triggerResponse, triggerDeclineAction, mandatoryChoiceTriggerOption?.effectId, mandatoryChoiceTriggerOption?.timeoutChoiceId, busy, responseDecisionReady, responseDeadline, responseDamageAction, roomActionPlayerId, roomActionRevision, roomCurrentActionKind]);
 
   useEffect(() => {
     if (activeSharedResponseWindow || !canRescue) { automaticRescueSkipRef.current = ""; return; }
@@ -199,5 +206,5 @@ export function useAutomaticResponseTimeouts({
       automaticRescueSkipRef.current = skipKey;
       onActionRef.current("skip_rescue");
     });
-  }, [actionClock, clockGeneration, automaticRescueSkipRef, onActionRef, roomActionRevision, activeSharedResponseWindow, canRescue, busy, presentationBusy, pendingDyingTargetId, pendingDyingDeadline, roomActionPlayerId]);
+  }, [actionClock, clockGeneration, clockSampleVersion, automaticRescueSkipRef, onActionRef, roomActionRevision, activeSharedResponseWindow, canRescue, busy, presentationBusy, pendingDyingTargetId, pendingDyingDeadline, roomActionPlayerId]);
 }
