@@ -6185,7 +6185,8 @@ export function buildCanonicalYinYang(snapshot: CanonicalSnapshot,
   const root = publicRootLink(parse<string[]>(room.log_json, []), attack.rootEventId);
   if (!root) return null;
   let log = parse<string[]>(room.log_json, []);
-  let nextSource = [...sourceHand], nextTarget = [...targetHand], nextDeck = [...deck], nextDiscard = [...discard];
+  const nextSource = [...sourceHand], nextDeck = [...deck], nextDiscard = [...discard];
+  let nextTarget = [...targetHand];
   if (command.choice === "discard") {
     const card = targetHand[index];
     if (handLossTriggerTransition({ ...targetRow, hand_json: JSON.stringify(targetHand.filter(c => c.id !== card.id)) },
