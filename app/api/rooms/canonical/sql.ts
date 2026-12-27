@@ -375,6 +375,27 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
         AND actor_snapshot.sequence = ?2 AND actor_snapshot.step_id = ${actorSnapshotStep}
         AND actor_snapshot.ok = 1)`;
     extra.push(input.targetId);
+  } else if (input.kind === "w09_target_hand") {
+    const actorIndex = snapshot.players.findIndex(player => player.id === input.actorId);
+    const targetIndex = snapshot.players.findIndex(player => player.id === input.targetId);
+    if (actorIndex < 0 || targetIndex < 0 || actorIndex === targetIndex) throw new TypeError("The target choice is unavailable.");
+    extra.push(input.actorId, input.tokenHash, input.targetId, input.expectedTurnSeat, input.expectedTurnEpoch, input.expectedPendingJson);
+    operation = `r.status = 'playing' AND r.write_protocol = 1 AND r.phase = 'response'
+      AND r.turn_seat IS ?${next + 3} AND r.turn_epoch = ?${next + 4} AND r.pending_json IS ?${next + 5}
+      AND json_valid(r.pending_json) AND json_extract(r.pending_json, '$.kind') = 'target_card'
+      AND json_extract(r.pending_json, '$.actorId') = ?${next} AND json_extract(r.pending_json, '$.targetId') = ?${next + 2}
+      AND EXISTS(SELECT 1 FROM players p WHERE p.room_id = r.id AND p.id = ?${next}
+        AND p.token_hash = ?${next + 1} AND p.alive = 1 AND p.seat = r.turn_seat
+        AND p.controller_type IN ('human', 'test') AND p.is_test_player = CASE WHEN p.controller_type = 'test' THEN 1 ELSE 0 END)
+      AND EXISTS(SELECT 1 FROM players p WHERE p.room_id = r.id AND p.id = ?${next + 2}
+        AND p.alive = 1 AND p.seat >= 0 AND p.controller_type IN ('human', 'test')
+        AND p.is_test_player = CASE WHEN p.controller_type = 'test' THEN 1 ELSE 0 END)
+      AND EXISTS(SELECT 1 FROM canonical_tx_step a WHERE a.room_uuid = ?1 AND a.sequence = ?2 AND a.step_id = ${10 + actorIndex} AND a.ok = 1)
+      AND EXISTS(SELECT 1 FROM canonical_tx_step t WHERE t.room_uuid = ?1 AND t.sequence = ?2 AND t.step_id = ${10 + targetIndex} AND t.ok = 1)
+      AND NOT EXISTS(SELECT 1 FROM bot_work w WHERE w.room_id = r.id)
+      AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = r.id)
+      AND NOT EXISTS(SELECT 1 FROM negation_window_submissions n WHERE n.room_id = r.id)
+      AND NOT EXISTS(SELECT 1 FROM shared_response_window_submissions s WHERE s.room_id = r.id)`;
   } else if (input.kind === "w09_harvest_step") {
     const actorIndex = snapshot.players.findIndex(player => player.id === input.actorId);
     if (actorIndex < 0) throw new TypeError("The Harvest actor is unavailable.");
@@ -1799,6 +1820,50 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
       input.phase, input.pendingJson, input.deckJson, input.discardJson, input.logJson,
       input.skillStateJson, input.causalEnvelopeJson, actor.id, input.tokenHash,
       input.handJson, input.judgementJson, permit.sequence]));
+  } else if (input.kind === "w09_target_hand") {
+    const actorIndex = snapshot.players.findIndex(player => player.id === input.actorId);
+    const targetIndex = snapshot.players.findIndex(player => player.id === input.targetId);
+    if (actorIndex < 0 || targetIndex < 0 || actorIndex === targetIndex) throw new TypeError("The target choice is unavailable.");
+    const actor = snapshot.players[actorIndex]!;
+    const target = snapshot.players[targetIndex]!;
+    statements.push(spec(`UPDATE rooms SET phase = ?1, pending_json = NULL, deck_json = ?2, discard_json = ?3,
+        log_json = ?4, skill_state_json = ?5, causal_envelope_json = NULL
+      WHERE id = ?6 AND code = ?7 AND write_protocol = 1 AND status = 'playing'
+        AND turn_seat IS ?8 AND turn_epoch = ?9 AND phase = 'response' AND pending_json IS ?10
+        AND deck_json IS ?11 AND discard_json IS ?12 AND log_json IS ?13
+        AND skill_state_json IS ?14 AND causal_envelope_json IS ?15
+        AND EXISTS(SELECT 1 FROM canonical_tx_step scope WHERE scope.room_uuid = ?6
+          AND scope.sequence = ?16 AND scope.step_id = 0 AND scope.value = 1 AND scope.ok = 1)
+        AND EXISTS(SELECT 1 FROM canonical_tx_step room_snapshot WHERE room_snapshot.room_uuid = ?6
+          AND room_snapshot.sequence = ?16 AND room_snapshot.step_id = 2 AND room_snapshot.ok = 1)`,
+    [input.phase, input.deckJson, input.discardJson, input.logJson, input.skillStateJson, snapshot.room.id,
+      snapshot.room.code, input.expectedTurnSeat, input.expectedTurnEpoch, input.expectedPendingJson,
+      snapshot.room.deck_json, snapshot.room.discard_json, snapshot.room.log_json,
+      snapshot.room.skill_state_json, snapshot.room.causal_envelope_json, permit.sequence]));
+    statements.push(guardChanges(snapshot.room.id, permit.sequence, 30, 1));
+    for (const [player, index, hand, step] of [
+      [target, targetIndex, input.targetHandJson, 40], [actor, actorIndex, input.sourceHandJson, 50],
+    ] as const) {
+      statements.push(spec(`UPDATE players SET hand_json = ?1 WHERE id = ?2 AND room_id = ?3 AND hand_json IS ?4
+        AND EXISTS(SELECT 1 FROM canonical_tx_step changed WHERE changed.room_uuid = ?3
+          AND changed.sequence = ?5 AND changed.step_id = 30 AND changed.value = 1 AND changed.ok = 1)
+        AND EXISTS(SELECT 1 FROM canonical_tx_step player_snapshot WHERE player_snapshot.room_uuid = ?3
+          AND player_snapshot.sequence = ?5 AND player_snapshot.step_id = ${10 + index} AND player_snapshot.ok = 1)`,
+      [hand, player.id, snapshot.room.id, player.hand_json, permit.sequence]));
+      statements.push(guardChanges(snapshot.room.id, permit.sequence, step, 1));
+    }
+    statements.push(guardStep(snapshot.room.id, permit.sequence, 51,
+      `EXISTS(SELECT 1 FROM rooms r WHERE r.id = ?4 AND r.code = ?5 AND r.write_protocol = 1
+        AND r.status = 'playing' AND r.turn_seat IS ?6 AND r.turn_epoch = ?7 AND r.phase = ?8
+        AND r.pending_json IS NULL AND r.deck_json IS ?9 AND r.discard_json IS ?10 AND r.log_json IS ?11
+        AND r.skill_state_json IS ?12 AND r.causal_envelope_json IS NULL)
+        AND EXISTS(SELECT 1 FROM players p WHERE p.room_id = ?4 AND p.id = ?13 AND p.token_hash = ?14 AND p.hand_json IS ?15)
+        AND EXISTS(SELECT 1 FROM players p WHERE p.room_id = ?4 AND p.id = ?16 AND p.hand_json IS ?17)
+        AND EXISTS(SELECT 1 FROM canonical_tx_step s WHERE s.room_uuid = ?4 AND s.sequence = ?18
+          AND s.step_id = 50 AND s.value = 1 AND s.ok = 1)`,
+    [snapshot.room.id, snapshot.room.code, input.expectedTurnSeat, input.expectedTurnEpoch, input.phase,
+      input.deckJson, input.discardJson, input.logJson, input.skillStateJson, actor.id, input.tokenHash,
+      input.sourceHandJson, target.id, input.targetHandJson, permit.sequence]));
   } else if (input.kind === "w09_harvest_step") {
     const actor = snapshot.players.find(player => player.id === input.actorId);
     if (!actor) throw new TypeError("The Harvest actor is unavailable.");
