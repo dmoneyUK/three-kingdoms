@@ -5784,3 +5784,12 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03C1 selected Jijiang human Dodge payment and return to play
 - source_sha: 36d9a6be32c5a82b1e2368778deeffc5fe2ef841
 - payload: Reviewed the bounded player behavior, exact source, physical-card and authorization fences and 1/1 focused log. Accepted scope composed onto latest Main as 8ff78e0d in PR 99, preserving Main's W07 guard and UX files. Required PR CI pending. Shared paths released to Agent 2 for its existing W10 task. No wider acceptance or activation.
+
+### APC-000464
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_1
+- kind: ASSIGNMENT
+- task_id: FND-PORT-03A selected DrawTwo public draw outcome
+- source_sha: ff25fa32761aa8e3928960dfd99731ae63856a6e
+- payload: Correct the already delivered #97 selected Human/Test DrawTwo result: when W09 actually draws cards, emit the truthful linked public committed outcome so authorized observers see the draw journey, preserving the exact original root, causal identity, actual count and private card identities. Do not invent facts for unproven roots or cancelled/zero draws. UX identified the missing producer, matching the existing legacy contract. Work in existing Agent 1 isolated tree retaining 36d9a6be. Only canonical/registry.ts and the one existing DrawTwo case in tests/api/concurrency.test.mjs. Agent 2 is continuing W10 in other files; these two paths are temporarily reserved to you and will be handed back after your checkpoint. Reuse existing focused behavior case, one build and one targeted verification as needed, no new matrix. No push, deployment or activation. Send one direct and durable ACK; after verification the Manager will explicitly release execution. Preserve failure counts.
