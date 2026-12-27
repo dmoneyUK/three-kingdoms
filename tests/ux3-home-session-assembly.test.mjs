@@ -6,6 +6,7 @@ import TestRenderer, { act } from "react-test-renderer";
 import Home from "../app/page.tsx";
 import { RoomCommandGateway } from "../app/room-session/room-command-gateway.ts";
 import { RoomSessionStore } from "../app/room-session/room-session-store.ts";
+import { useRoomDeadlineWatchers } from "../app/room-session/use-room-entry-session.ts";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const pageSource = read("../app/page.tsx");
@@ -334,5 +335,82 @@ test("mounted LandingView uppercases, filters, truncates and submits a valid joi
     }
     globalThis.fetch = previousFetch;
     browser.restore();
+  }
+});
+
+test("WP5-B3 leaves only the proven protected DrawTwo Negation deadline to the server", () => {
+  const environment = installBrowserEnvironment(memoryStorage());
+  environment.document.body = { dataset: { wtkLocalRoomRead: "v1" } };
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  const timers = new Map();
+  let nextTimer = 0;
+  globalThis.setTimeout = (callback) => {
+    const id = ++nextTimer;
+    timers.set(id, callback);
+    return id;
+  };
+  globalThis.clearTimeout = (id) => { timers.delete(id); };
+  const deadline = Date.now() - 1;
+  const room = {
+    code: "ROOM", meId: "viewer", status: "playing", phase: "response",
+    currentAction: { kind: "response", actorId: "viewer", negationWindowId: "window", deadline },
+    pendingNegation: { deadline },
+    presentationSnapshot: {
+      identity: { interactionId: "interaction", checkpointId: "checkpoint", presentationRevision: "revision" },
+      interaction: { semantics: "PROVEN", stage: "NEGATION", interactionId: "interaction",
+        checkpointId: "checkpoint", presentationRevision: "revision", rootFrameId: "frame", activeFrameId: "frame",
+        sourceId: "source", activeSourceId: "source", targetIds: ["source"], activeTargetIds: ["source"] },
+      reactionChain: { semantics: "PROVEN", interactionId: "interaction", frameId: "frame",
+        rootCard: { cardKind: "DrawTwo", sourceId: "source", targetId: "source", interactionId: "interaction", frameId: "frame" } },
+    },
+  };
+  let advances = 0;
+  let renderer;
+  const advanceTimers = async () => { advances += 1; return true; };
+  const mount = (current, instance, protectedClock = true) => {
+    const actionClock = protectedClock ? {
+      getRoom: () => current,
+      read: () => ({ lower: deadline + 1, generation: 0 }),
+      subscribe: () => () => {},
+      recover: () => {},
+    } : undefined;
+    function Probe() {
+      useRoomDeadlineWatchers({ room: current, sessionView: {
+        active: true, roomCode: "ROOM", viewerId: "viewer", epoch: 1, instance,
+      }, pageVisible: true, actionClock, fetchRoom: async () => current, advanceTimers });
+      return null;
+    }
+    act(() => { renderer = TestRenderer.create(React.createElement(Probe)); });
+  };
+  const unmount = () => { act(() => renderer.unmount()); renderer = null; };
+  try {
+    mount(room, "instance");
+    assert.equal(timers.size, 0, "the proven protected window has no client expiry timer");
+    assert.equal(advances, 0);
+    unmount();
+
+    const unproven = { ...room, presentationSnapshot: { ...room.presentationSnapshot,
+      interaction: { ...room.presentationSnapshot.interaction, semantics: "UNKNOWN" } } };
+    mount(unproven, "instance");
+    assert.equal(timers.size, 1, "an unproven window retains its existing expiry timer");
+    const [id, callback] = [...timers][0];
+    timers.delete(id);
+    act(callback);
+    assert.equal(advances, 1);
+    unmount();
+
+    mount(room, null, false);
+    assert.equal(timers.size, 1, "legacy sessions retain their existing expiry timer");
+    const [legacyId, legacyCallback] = [...timers][0];
+    timers.delete(legacyId);
+    act(legacyCallback);
+    assert.equal(advances, 2);
+    unmount();
+  } finally {
+    if (renderer) unmount();
+    globalThis.setTimeout = originalSetTimeout;
+    globalThis.clearTimeout = originalClearTimeout;
+    environment.restore();
   }
 });

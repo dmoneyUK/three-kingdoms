@@ -55,6 +55,10 @@ Owner approved both local development and proof requests following the [GPP disp
 
 No promotion of fragments without independent product value. Apply §2.2 to bounded player behavior. No extra IDs, allowance, resources, hosted execution, CI changes, formal migration, activation, Work/Bot execution, raw seed, fake coverage or Guard bypass are granted by the historical local-proof paths. Stop only an affected path if it requires wider behavior. Independent authorized work continues.
 
+### 2.3 Product delivery measurement — Owner request 2026-12-27
+
+The [Product Delivery Scorecard](WTK_PRODUCT_DELIVERY_SCORECARD.md) is the current measure of independently useful scoped outcomes. The technical DAG in §§3–4 remains the implementation and dependency reference. Its leaf count is historical and is no longer the product progress percentage. Count each outcome once under its primary owner, reuse merged evidence, and preserve uncovered scope. The scorecard grants no new execution or activation authority. Change the denominator only with a versioned scope reconciliation.
+
 ## 3. AI global DAG index — 53 existing leaves
 
 Predecessor column is the exact F1.12 dependency row (D unless a different stage is named). All common acceptance/actual Main/producer and applicable authority constraints in linked contracts apply; B/P/R/X/Y are the immutable contract links in the pinned F1.12 section above. No new task, no live completion state.
