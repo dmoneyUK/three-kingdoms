@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { resolveTestControllerHeroViewer, RoomCommandGateway } from "../app/room-session/room-command-gateway.ts";
 import { RoomSessionStore } from "../app/room-session/room-session-store.ts";
 import { estimateRoomClock } from "../app/room-session/room-clock.ts";
-import { isLocalJijiangDodgeSuccessor, localRoomReadCapability } from "../app/room-session/local-room-read-capability.ts";
+import { isLocalJijiangDamagePostHint, isLocalJijiangDamageSuccessor, isLocalJijiangDodgeSuccessor, localRoomReadCapability } from "../app/room-session/local-room-read-capability.ts";
 import { reducePublicGameHistory } from "../app/room-session/public-game-history.ts";
 import {
   decideRoomReadResponse,
@@ -1075,7 +1075,7 @@ function v1Response({ status = 200, value = room(), headers = {}, onJson } = {})
   return response;
 }
 
-function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherentResult, allowLegacyDrawTwoRead } = {}) {
+function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherentResult, allowLegacyDrawTwoRead, canRefreshLocalJijiangDamageFromPost } = {}) {
   const steps = [];
   const requests = [];
   const roomCalls = [];
@@ -1095,6 +1095,7 @@ function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherent
     readCapability,
     retainLocalCoherentResult,
     allowLegacyDrawTwoRead,
+    canRefreshLocalJijiangDamageFromPost,
     storage: () => storage,
     now: () => wall,
     monotonicNow: () => monotonic,
@@ -1827,4 +1828,58 @@ test("local Jijiang physical Dodge waits for the same scoped successor read", as
     else delete globalThis.document;
   }
 
+});
+
+test("local Jijiang declined Dodge reads the proven damage successor in the target scope", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { body: { dataset: { wtkLocalRoomRead: "v1" } } } });
+  try {
+    const identity = { interactionId: "interaction", rootFrameId: "frame", checkpointId: "checkpoint", presentationRevision: 1 };
+    const root = { semantics: "PROVEN", action: "ATTACK", interactionId: "interaction", checkpointId: "checkpoint",
+      rootFrameId: "frame", rootEventId: "attack", sourceId: "lord", physicalActorId: "helper", targetId: "target" };
+    const current = room("ABCDE", "target", { isTestController: true, actionRevision: "attack-revision",
+      currentAction: { version: 3, kind: "response", actorId: "target", requirement: "dodge", legalActions: ["decline_response"] },
+      presentationSnapshot: { identity, rootAction: root,
+        sharedResponseContributions: [{ semantics: "PROVEN", mode: "INFLUENCING_ATTACK", eventId: "attack", windowId: "window",
+          actorId: "helper", requesterId: "lord", targetId: "target", effectiveKind: "Attack", cardIds: ["attack-card"] }] } });
+    const fact = { semantics: "PROVEN", visibility: "PUBLIC", eventId: "damage", rootEventId: "attack", frameId: "frame",
+      identity, category: "DAMAGE_APPLIED", actorId: "lord", affectedPlayerIds: ["target"],
+      committedOutcome: { semantics: "PROVEN", visibility: "PUBLIC", eventId: "damage", rootEventId: "attack", identity,
+        source: { kind: "damage", label: "Attack", cardKind: "Attack" },
+        changes: [{ kind: "DAMAGE_APPLIED", playerId: "target", amount: 1 }] } };
+    const successor = room("ABCDE", "target", { isTestController: true, actionRevision: "after-damage",
+      currentAction: { version: 3, kind: "turn", actorId: "lord", legalActions: [] },
+      presentationSnapshot: { retainedPublicEvent: fact } });
+    const foreign = { ...successor, meId: "lord", myHand: [{ id: "foreign-private" }] };
+    assert.equal(localRoomReadCapability(current), "local-coherent");
+    assert.equal(isLocalJijiangDamagePostHint(current, foreign), true);
+    assert.equal(isLocalJijiangDamageSuccessor(current, foreign), false);
+    assert.equal(isLocalJijiangDamageSuccessor(current, successor), true);
+    assert.equal(isLocalJijiangDamageSuccessor(current, { ...successor, presentationSnapshot: {
+      retainedPublicEvent: { ...fact, rootEventId: "other" },
+    } }), false);
+    assert.equal(isLocalJijiangDamageSuccessor(current, { ...successor, presentationSnapshot: {
+      retainedPublicEvent: { ...fact, committedOutcome: undefined },
+    } }), false);
+    const h = v1Harness({ readCapability: (candidate) => localRoomReadCapability(candidate ?? h.store.getSnapshot()),
+      canRefreshLocalJijiangDamageFromPost: (previousRoom, candidate) => isLocalJijiangDamagePostHint(previousRoom, candidate),
+      retainLocalCoherentResult: (candidate) => isLocalJijiangDamageSuccessor(h.store.getSnapshot(), candidate) });
+    h.queue(json(current));
+    await h.gateway.restoreSavedSession();
+    h.queue(v1Response({ value: current }));
+    await h.gateway.refresh();
+    const before = h.roomCalls.length;
+    h.queue(json({ room: foreign }), v1Response({ value: successor }));
+    assert.equal(await h.gateway.command({ action: "decline_response", name: "Player One", code: "ABCDE", room: current }), true);
+    assert.equal(h.roomCalls.length, before + 1);
+    assert.equal(h.roomCalls.at(-1).source, "poll");
+    assert.equal(h.store.getSnapshot().meId, "target");
+    assert.equal(h.store.getSnapshot().actionRevision, "after-damage");
+    assert.equal(h.requests.at(-1).mode, "v1");
+    assert.equal(h.requests.at(-1).url.searchParams.get("testViewerId"), "target");
+    assert.ok(h.store.getClockSnapshot());
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else delete globalThis.document;
+  }
 });
