@@ -535,13 +535,28 @@ export function useRoomDeadlineWatchers({
       try {
         const selectedViewerId = sessionView.viewerId ?? undefined;
         let lower: number | undefined;
+        const read = { room: null as Room | null };
         await runSharedResponseExpiryAttempt({
           expected: { windowId, deadline },
           readCurrentWindow: async () => {
             const current = await fetchRoom({ viewerId: selectedViewerId, forceFresh: true, reason: "shared-response-expiry" });
             lower = actionClock?.read()?.lower;
             if (current === false || actionClock && lower === undefined) return false;
+            read.room = current;
             return current.presentationV2?.sharedResponseWindow ?? current.presentationSnapshot?.sharedResponseWindow ?? null;
+          },
+          serverOwnsExpiry: (currentWindow) => {
+            // A bound instance and valid scoped clock come only from the
+            // protected read. Legacy/unconfirmed sessions retain timer POSTs.
+            const currentRoom = actionClock?.getRoom();
+            return Boolean(sessionView.instance && sessionView.viewerId && actionClock?.read()
+              && currentRoom && currentRoom === read.room && currentRoom.code === roomCode
+              && currentRoom.meId === sessionView.viewerId
+              && localRoomReadCapability(currentRoom) === "local-coherent"
+              && currentWindow.semantics === "PROVEN" && currentWindow.mode === "INFLUENCING_ATTACK"
+              && currentWindow.windowId === windowId && currentWindow.deadline === deadline
+              && currentWindow.requesterId === validWindow.requesterId
+              && currentWindow.targetId === validWindow.targetId && currentWindow.openedAt === validWindow.openedAt);
           },
           advanceTimers: () => {
             if (actionClock && !checkRoomDeadline(actionClock, undefined, deadline, schedule)) return Promise.resolve(false);

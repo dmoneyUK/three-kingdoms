@@ -11,6 +11,7 @@ export async function runSharedResponseExpiryAttempt(options: {
   expected: Pick<PublicSharedResponseWindow, "windowId" | "deadline">;
   readCurrentWindow: () => Promise<SharedResponseExpiryRead>;
   advanceTimers: () => Promise<unknown>;
+  serverOwnsExpiry?: (window: PublicSharedResponseWindow) => boolean;
   isCurrent: () => boolean;
   now: () => number;
   scheduleDeadline: (delayMs: number) => void;
@@ -35,6 +36,13 @@ export async function runSharedResponseExpiryAttempt(options: {
   if (remaining > 0) {
     scheduleDeadline(remaining);
     return "scheduled";
+  }
+
+  // A protected server-owned window progresses independently of the client.
+  // Keep observing the same window without sending a legacy timer mutation.
+  if (current && options.serverOwnsExpiry?.(current)) {
+    retry();
+    return "retry";
   }
 
   await advanceTimers();

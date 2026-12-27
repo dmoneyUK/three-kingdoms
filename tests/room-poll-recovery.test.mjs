@@ -104,3 +104,26 @@ test("shared expiry retries a coalesced GET and advances only the same expired p
   assert.deepEqual(advanceActions, ["advance_timers"], "the old window is never advanced after its identity changes");
   assert.equal(retries, 2);
 });
+
+test("a confirmed server-owned shared window is observed without a timer POST", async () => {
+  const window = { semantics: "PROVEN", windowId: "jijiang", mode: "INFLUENCING_ATTACK", requesterId: "requester", targetId: "target", openedAt: 0, deadline: 8_000, stage: "COLLECTING" };
+  let advances = 0;
+  let retries = 0;
+  let liveWindow = window;
+  const attempt = () => runSharedResponseExpiryAttempt({
+    expected: window,
+    readCurrentWindow: async () => liveWindow,
+    serverOwnsExpiry: (current) => current.mode === "INFLUENCING_ATTACK",
+    advanceTimers: async () => { advances++; },
+    isCurrent: () => true,
+    now: () => 8_001,
+    scheduleDeadline: () => assert.fail("the deadline has passed"),
+    retry: () => { retries++; },
+  });
+  assert.equal(await attempt(), "retry");
+  assert.equal(advances, 0);
+  assert.equal(retries, 1);
+  liveWindow = null;
+  assert.equal(await attempt(), "closed");
+  assert.equal(advances, 0);
+});
