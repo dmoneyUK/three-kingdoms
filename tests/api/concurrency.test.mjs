@@ -4764,7 +4764,7 @@ if (process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL) {
   });
 }
 
-test("FND-PORT-03D3 protected delayed Judgement resumes after real responses and card destinations", {
+registerProtectedRuntimeTest("FND-PORT-03D3 protected delayed Judgement resumes after real responses and card destinations", {
   timeout: 120_000,
 }, async () => {
   // RationsDepleted is a compatibility-only card and is absent from the Standard deck.
