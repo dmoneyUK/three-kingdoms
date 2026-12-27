@@ -8,6 +8,94 @@ function localReadEnabled() {
   return typeof document !== "undefined" && document.body?.dataset.wtkLocalRoomRead === "v1";
 }
 
+/** The server's target-card action and public root own this choice; hand keys stay opaque. */
+function localTargetHandChoice(room: Room | null) {
+  if (!localReadEnabled() || room?.status !== "playing" || room.phase !== "response"
+    || room.players.some((player) => player.isBot || player.isTestPlayer && !room.isTestRoom)) return null;
+  const action = room.currentAction, pending = room.pendingTargetCard;
+  const snapshot = room.presentationSnapshot, scene = snapshot?.interaction, root = snapshot?.rootAction;
+  const identity = snapshot?.identity, selection = action?.targetCardSelection;
+  if (action?.kind !== "target_card" || action.actorId !== room.meId || !action.legalActions.includes("choose_target_card")
+    || !pending || pending.actorId !== room.meId || pending.sourceId !== room.meId || pending.targetId === room.meId
+    || pending.cardKind !== "Dismantle" && pending.cardKind !== "Steal"
+    || !selection || selection.targetId !== pending.targetId || !selection.eligibleKeys.some((key) => /^hand:(0|[1-9]\d*)$/.test(key))
+    || root?.semantics !== "PROVEN" || root.action !== "STRATAGEM" || root.cardKind !== pending.cardKind
+    || root.sourceId !== room.meId || root.targetId !== pending.targetId || !root.rootEventId
+    || !identity || root.interactionId !== identity.interactionId || root.checkpointId !== identity.checkpointId
+    || root.presentationRevision !== identity.presentationRevision || root.activeFrameId !== root.rootFrameId
+    || scene?.semantics !== "PROVEN" || scene.stage !== "SETTLEMENT" || scene.interactionId !== root.interactionId
+    || scene.rootFrameId !== root.rootFrameId || scene.activeFrameId !== root.rootFrameId
+    || scene.checkpointId !== identity.checkpointId || scene.presentationRevision !== identity.presentationRevision
+    || scene.continuity.relation !== "ROOT_FRAME" || scene.sourceId !== room.meId || scene.activeSourceId !== room.meId
+    || scene.decisionActorId !== room.meId || scene.activeResolverId !== room.meId
+    || scene.targetIds.length !== 1 || scene.targetIds[0] !== pending.targetId
+    || scene.activeTargetIds.length !== 1 || scene.activeTargetIds[0] !== pending.targetId
+    || !room.players.some((player) => player.id === room.meId && player.alive)
+    || !room.players.some((player) => player.id === pending.targetId && player.alive)) return null;
+  const roots = room.timeline.filter((event) => event.id === root.rootEventId);
+  const event = roots[0];
+  if (roots.length !== 1 || event.type !== "card" || event.action !== "play" || event.presentation === false
+    || event.privateToPlayerId || event.playedAs !== undefined || !event.resolutionId
+    || root.cardKind === "Steal" && event.card.kind !== "Steal") return null;
+  return { root, resolutionId: event.resolutionId, targetId: pending.targetId, kind: pending.cardKind, selection };
+}
+
+export function isLocalTargetHandPostHint(current: Room | null, candidate: Room, index: number): boolean {
+  const choice = localTargetHandChoice(current);
+  return Boolean(current && choice && Number.isSafeInteger(index) && index >= 0 && choice.selection.eligibleKeys.includes(`hand:${index}`)
+    && candidate.code === current.code && candidate.status === "playing"
+    && (candidate.meId === current.meId || current.isTestController && candidate.isTestController));
+}
+
+export function isLocalTargetHandSuccessor(current: Room | null, candidate: Room): boolean {
+  const choice = localTargetHandChoice(current);
+  if (!current || !choice || candidate.code !== current.code || candidate.meId !== current.meId || candidate.status !== "playing"
+    || !candidate.actionRevision || candidate.actionRevision === current.actionRevision
+    || !["play", "play-struck"].includes(candidate.phase ?? "") || candidate.currentAction?.kind !== "turn"
+    || candidate.currentAction.actorId !== current.meId) return false;
+  const snapshot = candidate.presentationSnapshot;
+  if (!snapshot) return false;
+  const matchesRoot = (proof: { rootEventId: string; rootResolutionId: string; sourceId: string; targetId: string; sourceZone: string }) =>
+    proof.rootEventId === choice.root.rootEventId && proof.rootResolutionId === choice.resolutionId
+    && proof.sourceId === current.meId && proof.targetId === choice.targetId && proof.sourceZone === "hand";
+  if (choice.kind === "Dismantle") {
+    const proofs = snapshot.dismantleSettlements.filter((proof) => proof.semantics === "PROVEN"
+      && proof.outcome === "DISMANTLE_RESOLVED" && matchesRoot(proof) && proof.destinationZone === "discard"
+      && proof.destinationOwnerId === null && proof.affectedCardOwnerId === choice.targetId
+      && proof.rootInteractionId === choice.root.interactionId && proof.rootFrameId === choice.root.rootFrameId
+      && proof.resultingCardKind === "Dismantle" && Boolean(proof.affectedCardFace));
+    if (proofs.length !== 1) return false;
+    const proof = proofs[0], cards = candidate.timeline.filter((event) => event.id === proof.eventId);
+    const event = cards[0], face = proof.affectedCardFace;
+    return cards.length === 1 && event.type === "card" && event.action === "discard" && event.presentation !== false
+      && !event.privateToPlayerId && event.resolutionId === choice.resolutionId && Boolean(face)
+      && event.card.id === face!.id && event.card.kind === face!.kind && event.card.suit === face!.suit && event.card.rank === face!.rank;
+  }
+  const proofs = snapshot.stealSettlements.filter((proof) => proof.semantics === "PROVEN" && proof.outcome === "STEAL_RESOLVED"
+    && matchesRoot(proof) && proof.destinationZone === "hand" && proof.destinationOwnerId === current.meId
+    && proof.affectedCardOwnerId === choice.targetId && proof.affectedCardFace === undefined);
+  const receipt = candidate.privateStealParticipantResult, legacy = candidate.privateStealResult;
+  if (proofs.length !== 1 || !receipt || !legacy || receipt.semantics !== "PRIVATE_PROVEN" || receipt.role !== "TAKER"
+    || receipt.roomCode !== current.code || receipt.viewerId !== current.meId || receipt.sourceId !== current.meId
+    || receipt.targetId !== choice.targetId || receipt.sourceZone !== "hand" || (receipt.acquisitionKind ?? "STEAL") !== "STEAL"
+    || receipt.settlementEventId !== proofs[0].eventId || receipt.rootEventId !== choice.root.rootEventId
+    || receipt.rootResolutionId !== choice.resolutionId || !receipt.transferId || receipt.physicalCardId !== receipt.card.id
+    || legacy.semantics !== "PRIVATE_PROVEN" || legacy.roomCode !== current.code || legacy.eventId !== proofs[0].eventId
+    || legacy.rootEventId !== choice.root.rootEventId || legacy.rootResolutionId !== choice.resolutionId
+    || legacy.sourceId !== current.meId || legacy.targetId !== choice.targetId || legacy.sourceZone !== "hand") return false;
+  const sameCard = (card: typeof receipt.card) => card.id === receipt.card.id && card.kind === receipt.card.kind
+    && card.suit === receipt.card.suit && card.rank === receipt.card.rank;
+  const transfers = (candidate.timelineHistory ?? candidate.timeline).filter((event) => event.id === receipt.transferId);
+  const transfer = transfers[0];
+  return sameCard(legacy.card) && candidate.myHand.filter(sameCard).length === 1 && transfers.length === 1
+    && transfer.type === "card" && transfer.action === "gain" && transfer.presentation === false
+    && transfer.privateToPlayerId === current.meId && sameCard(transfer.card)
+    && transfer.privateHandTransfer?.semantics === "PRIVATE_PROVEN" && transfer.privateHandTransfer.transferId === receipt.transferId
+    && transfer.privateHandTransfer.cardId === receipt.card.id && transfer.privateHandTransfer.recipientId === current.meId
+    && transfer.privateHandTransfer.sourceZone === "hand" && transfer.privateHandTransfer.sourcePlayerId === choice.targetId
+    && transfer.privateHandTransfer.rootEventId === choice.root.rootEventId && transfer.privateHandTransfer.rootResolutionId === choice.resolutionId;
+}
+
 /** Bind the live Frost choice to the public physical Attack at its presentation barrier. */
 function localFrostChoice(room: Room | null) {
   if (!localReadEnabled() || room?.status !== "playing" || room.phase !== "response"
@@ -726,7 +814,7 @@ export function localRoomReadCapability(room: Room | null): "v1" | "local-cohere
   if (room?.status !== "playing") return undefined;
   if (isLocalBumperHarvestFinalHold(room)) return "local-coherent";
   if (localGuoJiaJudgement(room) || localGuoJiaArrival(room) || localLightningJudgement(room) || isLocalEightTrigramsWindow(room)
-    || localKirinChoice(room) || localFrostChoice(room) || localAxeChoice(room)) return "local-coherent";
+    || localKirinChoice(room) || localFrostChoice(room) || localAxeChoice(room) || localTargetHandChoice(room)) return "local-coherent";
   const window = room.presentationV2?.sharedResponseWindow ?? room.presentationSnapshot?.sharedResponseWindow;
   return window?.mode === "INFLUENCING_ATTACK" || isLocalJijiangDodge(room) || isLocalJijiangDodgeDecline(room)
     || isLocalDrawTwoNegation(room) ? "local-coherent" : undefined;
