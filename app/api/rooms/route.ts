@@ -5080,13 +5080,13 @@ async function advanceEquipmentLostEvents(roomId: string, records: EquipmentLost
   if (handLoss) await maybeOpenHandLossTrigger(roomId, handLoss.playerId, handLoss.beforeHand);
 }
 
-function turnStartTransition(player: PlayerRow, log: string[]) {
+function turnStartTransition(player: PlayerRow, log: string[], eventId?: string) {
   const startPublicSequence = publicSequenceWatermarkFromLog(log);
   const skillState = JSON.stringify(turnHistoryFor(player.id));
   const options = getTriggeredEffects(turnStartContext(player));
   if (!options.length) return { phase: "draw", pending: null, log, skillState, startPublicSequence };
   const labels = options.map((option) => option.label).join(" or ");
-  const presentation = addLogWithId(log, `${player.name} may use ${labels}.`);
+  const presentation = addLogWithId(log, `${player.name} may use ${labels}.`, undefined, undefined, eventId);
   const pending: TriggerPending = withPresentationBarrier({
     kind: "trigger",
     event: "turn_start",
@@ -5252,6 +5252,7 @@ async function commitTurnBoundary(room: RoomRow, actor: PlayerRow, state: {
 export function buildCanonicalPrivateChoice(snapshot: CanonicalSnapshot, step: CanonicalPrivateChoiceInput["step"],
   actorId: string, tokenHash: string, seed: string, now: number,
   assignments: readonly { cardId: string; recipientId: string }[] = [],
+  topIds: readonly string[] = [], bottomIds: readonly string[] = [],
 ): CanonicalPrivateChoiceInput | null {
   const { room, protocol } = snapshot;
   const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -5297,7 +5298,7 @@ export function buildCanonicalPrivateChoice(snapshot: CanonicalSnapshot, step: C
     }
     return drawn;
   };
-  if (step !== "legacy_assign" && assignments.length) return null;
+  if (step !== "legacy_assign" && assignments.length || step !== "stargazing_order" && (topIds.length || bottomIds.length)) return null;
   if (step === "attack_damage") {
     const attack = attackResponse(pending.kind === "response" ? pending : null);
     if (!attack || attack.response.actorId !== actor.id || attack.response.delegation
@@ -5389,9 +5390,39 @@ export function buildCanonicalPrivateChoice(snapshot: CanonicalSnapshot, step: C
       note(`${actor.name} completes a card distribution; play resumes.`);
       phase = continuation.resumePhase; envelope = null;
     }
+  } else if (step === "stargazing_open" || step === "stargazing_decline" || step === "stargazing_order") {
+    if (actor.hero !== "zhuge-liang" || actor.seat !== room.turn_seat) return null;
+    if (step === "stargazing_order") {
+      if (pending.kind !== "deck_reorder" || pending.resumePhase !== "draw"
+        || pending.maxTop !== deckReorderCount(players.length) || pending.minTop !== 0 || pending.cards.length !== pending.maxTop) return null;
+      const rebuilt = rebuildDeckForReorder(deck, pending.cards, [...topIds], [...bottomIds]);
+      if (!rebuilt) return null;
+      nextDeck = rebuilt; phase = "draw"; envelope = null; note(`${actor.name} completes Stargazing; normal turn processing resumes.`);
+    } else {
+      if (pending.kind !== "trigger" || pending.event !== "turn_start" || pending.continuation.kind !== "turn_start_event"
+        || pending.continuation.playerId !== actor.id || pending.continuation.resolvedEffectIds?.length) return null;
+      const context = turnStartContext(actor);
+      const options = getTriggeredEffects(context);
+      if (options.length !== 1 || options[0]?.effectId !== "zhuge_liang_stargazing"
+        || resolveTriggeredEffect("zhuge_liang_stargazing", context, {})?.outcome.kind !== "deck_reorder") return null;
+      if (step === "stargazing_decline") { phase = "draw"; envelope = null; note(`${actor.name} declines Stargazing; normal turn processing begins.`); }
+      else {
+        const count = deckReorderCount(players.length), originalLog = log, cards = take(count);
+        if (cards.length !== count) {
+          nextDeck = [...deck]; nextDiscard = [...discard]; log = originalLog; phase = "draw"; envelope = null;
+          note(`${actor.name} cannot complete Stargazing because fewer than ${count} cards are available; normal turn processing begins.`);
+        } else {
+          nextPending = { kind: "deck_reorder", actorId: actor.id, cards, minTop: 0, maxTop: count, resumePhase: "draw",
+            reason: `Stargazing: order ${count} private cards between the top and bottom of the deck` };
+          note(`${actor.name} is privately resolving Stargazing.`);
+        }
+      }
+    }
   } else return null;
 
+  const stargazing = step === "stargazing_open" || step === "stargazing_decline" || step === "stargazing_order";
   return { kind: "w09_private_choice", step, actorId, tokenHash, seed, now, assignments,
+    ...(stargazing ? { topIds, bottomIds } : {}),
     expectedTurnSeat: room.turn_seat, expectedTurnEpoch: room.turn_epoch, expectedPhase: room.phase,
     expectedPendingJson: room.pending_json, phase, pendingJson: nextPending ? serializePending(nextPending) : null,
     deckJson: JSON.stringify(nextDeck), discardJson: JSON.stringify(nextDiscard), logJson: JSON.stringify(log),
@@ -5399,10 +5430,10 @@ export function buildCanonicalPrivateChoice(snapshot: CanonicalSnapshot, step: C
 }
 
 async function commitPrivateChoice(room: RoomRow, actor: PlayerRow, token: string, isTestController: boolean, step: CanonicalPrivateChoiceInput["step"],
-  assignments: readonly { cardId: string; recipientId: string }[] = []) {
+  assignments: readonly { cardId: string; recipientId: string }[] = [], topIds: readonly string[] = [], bottomIds: readonly string[] = []) {
   const read = await readCanonicalSnapshot(env.DB, room.id, room.code);
   const input = read.kind === "snapshot" ? buildCanonicalPrivateChoice(read.snapshot, step, actor.id, actor.token_hash,
-    crypto.randomUUID(), Date.now(), assignments) : null;
+    crypto.randomUUID(), Date.now(), assignments, topIds, bottomIds) : null;
   if (!input) return json({ error: "That protected choice is no longer available.", stale: true }, 409);
   const result = await executeCanonicalPlayTransition(env.DB,
     (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO, room.id, room.code, input);
@@ -5431,7 +5462,9 @@ function simpleTurnInputs(snapshot: CanonicalSnapshot) {
     if (getTriggeredEffects(context, []).length || privateOpportunityWindowEffectIds(context, []).length) return null;
   }
   const startContext = turnStartContext(next);
-  if (getTriggeredEffects(startContext).length || privateOpportunityWindowEffectIds(startContext, []).length) return null;
+  const startOptions = getTriggeredEffects(startContext);
+  if (privateOpportunityWindowEffectIds(startContext, []).length || startOptions.length
+    && (startOptions.length !== 1 || startOptions[0]?.effectId !== "zhuge_liang_stargazing")) return null;
   return { players, ending, next };
 }
 
@@ -5448,6 +5481,7 @@ function simpleTurnTransition(snapshot: CanonicalSnapshot, step: "turn_end" | "t
   let skillStateJson = room.skill_state_json;
   let actor: PlayerRow;
   let turnStartPublicSequence = room.turn_start_public_sequence;
+  let resultPhase: string | null = null;
   if (step === "turn_end") {
     if (room.phase !== "play" || room.pending_json !== null || parse<Card[]>(ending.hand_json, []).length > (ending.hp ?? 0)) return null;
     actor = ending;
@@ -5463,8 +5497,11 @@ function simpleTurnTransition(snapshot: CanonicalSnapshot, step: "turn_end" | "t
     actor = next;
     pendingJson = null;
     nextLog = addLogWithId(log, `${ending.name}'s turn-end effects finish; the next living character begins.`, undefined, undefined, eventId).log;
-    const start = turnStartTransition(next, nextLog);
-    if (start.pending || start.phase !== "draw") return null;
+    const start = turnStartTransition(next, nextLog, harvestStepId(eventId, 1));
+    if (start.pending && (next.hero !== "zhuge-liang" || start.phase !== "response") || !start.pending && start.phase !== "draw") return null;
+    pendingJson = start.pending ? serializePending(start.pending) : null;
+    nextLog = start.log;
+    resultPhase = start.phase;
     skillStateJson = start.skillState;
     turnStartPublicSequence = start.startPublicSequence;
   }
@@ -5474,7 +5511,7 @@ function simpleTurnTransition(snapshot: CanonicalSnapshot, step: "turn_end" | "t
     expectedLogJson: room.log_json, expectedSkillStateJson: room.skill_state_json, expectedCausalEnvelopeJson: room.causal_envelope_json,
     resumePhase: "draw", additionalCards: 0, drawModifier: null, turnSeat: step === "turn_end" ? ending.seat : next.seat,
     turnEpochIncrement: step === "turn_end" ? 0 : 1, turnStartPublicSequence,
-    phase: step === "turn_end" ? "resolving" : "draw", pendingJson, deck, discard, log: nextLog,
+    phase: step === "turn_end" ? "resolving" : resultPhase ?? "draw", pendingJson, deck, discard, log: nextLog,
     skillStateJson, playerChanges: [], drawnCards: [], transfers: [], runtimeFence: null };
 }
 
@@ -5482,7 +5519,8 @@ function simpleTurnTransition(snapshot: CanonicalSnapshot, step: "turn_end" | "t
 export function canonicalSimpleTurnTransitionAllowed(snapshot: CanonicalSnapshot, input: CanonicalW04TransitionInput) {
   if (input.transition !== "turn_end" && input.transition !== "turn_start") return false;
   const last = decodePublicLog(input.log).entries.at(-1);
-  const eventId = last?.value?.id;
+  const eventId = input.transition === "turn_start" && input.pendingJson
+    ? decodePublicLog(input.log).entries.at(-2)?.value?.id : last?.value?.id;
   const checkpoint = parseTurnEndCheckpoint(input.transition === "turn_end" ? input.pendingJson : snapshot.room.pending_json);
   if (typeof eventId !== "string" || !checkpoint) return false;
   const expected = simpleTurnTransition(snapshot, input.transition, eventId, checkpoint.id);
@@ -15762,6 +15800,14 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       action = "give_peach";
       body.cardId = responseExecution?.consumeCardIds?.[0] ?? body.cardId;
     }
+    if (action === "trigger" && pendingForController?.kind === "deck_reorder" && room.write_protocol === 1) {
+      if (!me || internalBot || body.providerId !== "private_deck_reorder"
+        || !Array.isArray(body.topCardIds) || !body.topCardIds.every(id => typeof id === "string")
+        || !Array.isArray(body.bottomCardIds) || !body.bottomCardIds.every(id => typeof id === "string"))
+        return json({ error: "That private deck-reorder decision is unavailable." }, 409);
+      return commitPrivateChoice(room, me, token, isTestController, "stargazing_order", [],
+        body.topCardIds as string[], body.bottomCardIds as string[]);
+    }
     if (action === "trigger" && pendingForController?.kind === "deck_reorder") {
       if (!me || pendingForController.actorId !== me.id) return json({ error: "That private deck-reorder decision belongs to another character.", stale: true, room: await roomState(code, token) }, 409);
       const liveRoom = await db.prepare("SELECT * FROM rooms WHERE id = ?").bind(room.id).first<RoomRow>();
@@ -17169,6 +17215,14 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       }
       if (liveRoom.write_protocol === 1 && botContext) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       return json({ room: await roomState(code, token), ...(drawn.length ? { drawnCards: drawn } : {}) });
+    }
+    if (liveRoom?.write_protocol === 1 && trigger && trigger.actorId === me.id
+      && continuation?.kind === "turn_start_event" && me.hero === "zhuge-liang"
+      && (action === "apply_trigger" || action === "decline_trigger_effect")) {
+      if (internalBot || action === "apply_trigger" && triggerExecution?.effectId !== "zhuge_liang_stargazing")
+        return json({ error: "That turn-start choice is unavailable." }, 409);
+      return commitPrivateChoice(liveRoom, me, token, isTestController,
+        action === "apply_trigger" ? "stargazing_open" : "stargazing_decline");
     }
     if (liveRoom?.write_protocol === 1 && trigger && trigger.actorId === me.id
       && continuation?.kind === "damage_suffered_event" && me.hero === "guo-jia"

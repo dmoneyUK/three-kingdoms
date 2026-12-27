@@ -2790,7 +2790,7 @@ async function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPe
   if (input.kind === "w09_private_choice") {
     const { buildCanonicalPrivateChoice } = await import("../route");
     const expected = buildCanonicalPrivateChoice(snapshot, input.step, input.actorId, input.tokenHash,
-      input.seed, input.now, input.assignments);
+      input.seed, input.now, input.assignments, input.topIds ?? [], input.bottomIds ?? []);
     return expected && canonicalJson(expected) === canonicalJson(input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
   }
   if (input.kind === "w09_harvest_step") {
