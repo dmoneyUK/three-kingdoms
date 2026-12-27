@@ -5882,7 +5882,7 @@ export function buildCanonicalGreenDragon(snapshot: CanonicalSnapshot,
   const bound = readCanonicalGreenDragon(snapshot, command.stage === "apply" || command.stage === "decline" ? "choice" : command.stage);
   const { room } = snapshot;
   if (!bound || room.turn_seat === null || !room.pending_json || snapshot.protocol.kind !== "protected") return null;
-  const { source, target, continuation, envelope, rootCard, sourceHand, targetHand, sourceEquipment, discard } = bound;
+  const { source, target, continuation, envelope, rootCard, sourceHand, targetHand, discard } = bound;
   const actor = command.stage === "open" || command.stage === "hit" ? target : source;
   if (actor.id !== command.actorId || actor.token_hash !== command.tokenHash || !/^[0-9a-f]{64}$/.test(command.tokenHash)
     || !command.actionRevision || command.actionRevision.length > 1024 || !Number.isSafeInteger(command.observedAtMs)
