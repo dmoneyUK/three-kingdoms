@@ -1863,7 +1863,7 @@ test("local Jijiang declined Dodge reads the proven damage successor in the targ
     const root = { semantics: "PROVEN", action: "ATTACK", interactionId: "interaction", checkpointId: "checkpoint",
       rootFrameId: "frame", rootEventId: "attack", sourceId: "lord", physicalActorId: "helper", targetId: "target" };
     const current = room("ABCDE", "target", { isTestController: true, actionRevision: "attack-revision",
-      currentAction: { kind: "response", actorId: "target", requirement: "dodge", legalActions: ["decline_response"] },
+      currentAction: { version: 3, kind: "response", actorId: "target", requirement: "dodge", legalActions: ["decline_response"] },
       presentationSnapshot: { identity, rootAction: root,
         sharedResponseContributions: [{ semantics: "PROVEN", mode: "INFLUENCING_ATTACK", eventId: "attack", windowId: "window",
           actorId: "helper", requesterId: "lord", targetId: "target", effectiveKind: "Attack", cardIds: ["attack-card"] }] } });
@@ -1873,7 +1873,7 @@ test("local Jijiang declined Dodge reads the proven damage successor in the targ
         source: { kind: "damage", label: "Attack", cardKind: "Attack" },
         changes: [{ kind: "DAMAGE_APPLIED", playerId: "target", amount: 1 }] } };
     const successor = room("ABCDE", "target", { isTestController: true, actionRevision: "after-damage",
-      currentAction: { kind: "turn", actorId: "lord", legalActions: [] },
+      currentAction: { version: 3, kind: "turn", actorId: "lord", legalActions: [] },
       presentationSnapshot: { retainedPublicEvent: fact } });
     const foreign = { ...successor, meId: "lord", myHand: [{ id: "foreign-private" }] };
     assert.equal(localRoomReadCapability(current), "local-coherent");
