@@ -1572,14 +1572,23 @@ test("Bot runtime Bumper Harvest resolves genuine choices for every eligible sea
     otherB: { hero: "zhao-yun", hp: 0, alive: false },
   }), deck: revealed, runtimeTest: { testDeliveryBudget: 12 } });
   const startedAt = Date.now();
-  await waitFor(room, startedAt, () => {
+  const selected = await waitFor(room, startedAt, (view) => {
     const actorCommitted = workRows(room.roomId).some((row) => row.botId === room.botIds[0] && row.status === "consumed");
     const cardStillHeld = playerCards(room.roomId, room.botIds[0], "hand_json").some(({ id }) => id === harvest.id);
     if (actorCommitted && cardStillHeld) assert.fail("Bumper Harvest was not chosen from the actor's legal hand after its first canonical decision");
-    return revealed.every(({ id }) => query("SELECT COUNT(*) FROM players WHERE room_id=" + quote(room.roomId)
-      + " AND instr(hand_json, " + quote(id) + ") > 0") === "1")
-      && query("SELECT pending_json FROM rooms WHERE id=" + quote(room.roomId)) === "";
-  }, "Bot Bumper Harvest", async () => runtimeControl("hold-room", room), 4_000);
+    const choicesCommitted = revealed.every(({ id }) => query("SELECT COUNT(*) FROM players WHERE room_id=" + quote(room.roomId)
+      + " AND instr(hand_json, " + quote(id) + ") > 0") === "1");
+    const pendingCleared = query("SELECT pending_json FROM rooms WHERE id=" + quote(room.roomId)) === "";
+    return choicesCommitted && (pendingCleared || view.canonicalObligationKind === "harvest_settlement"
+      && Number.isSafeInteger(view.canonicalDueAt) && view.runtime?.state === "scheduled"
+      && view.runtime.dueAt === view.canonicalDueAt);
+  }, "Bot Bumper Harvest choices", undefined, 4_000);
+  if (selected.canonicalObligationKind === "harvest_settlement") {
+    await waitFor(room, selected.canonicalDueAt, () => Date.now() >= selected.canonicalDueAt
+      && query("SELECT pending_json FROM rooms WHERE id=" + quote(room.roomId)) === "",
+    "Bot Bumper Harvest settlement", undefined, 4_000);
+  }
+  await runtimeControl("hold-room", room);
   for (const item of revealed) assert.equal(countPhysicalCard(room.roomId, item.id), 1);
   assert.equal(countPhysicalCard(room.roomId, harvest.id), 1);
   await assertDurableSuccessor(room, "Bumper Harvest");
