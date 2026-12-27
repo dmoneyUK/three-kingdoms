@@ -24,7 +24,7 @@ const testEnv = {
   GAME_TEST_PROFILE: "bot-runtime",
 };
 const requestedNamePattern = process.env.GAME_TEST_NAME_PATTERN;
-const protectedPortNames = "(?:FND-PORT-01A PROTECTED:|FND-PORT-03D3 protected delayed Judgement resumes after real responses and card destinations$)";
+const protectedPortNames = "(?:FND-PORT-01A PROTECTED:|FND-PORT-03D3 protected delayed Judgement resumes after real responses and card destinations$|FND-PORT-03D4B protected Lightning hit damages and resumes the turn$)";
 const protectedPortNamePattern = requestedNamePattern
   ? `^(?=[\\s\\S]*(?:${requestedNamePattern}))${protectedPortNames}`
   : `^${protectedPortNames}`;
@@ -64,7 +64,7 @@ const runGroups = mode === "all"
     { label: "port-02b-protected", files: ["tests/api/normal-draw-public-outcome.test.mjs"],
       namePattern: protectedPort02bNamePattern },
     { label: "port-02c-protected", files: ["tests/api/equipment.test.mjs"],
-      namePattern: "^FND-PORT-02C PROTECTED:" },
+      namePattern: "^(?:FND-PORT-02C PROTECTED:|FND-PORT-03E1 PROTECTED: Jijiang declined Dodge commits one ordinary damage and resumes$)" },
   ]
   : [{ label: mode, files, namePattern: requestedNamePattern }];
 

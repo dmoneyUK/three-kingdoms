@@ -31,7 +31,7 @@ import { bindPaidHandLossRestore, canonicalIntentDigest, compileCanonicalPlan } 
 import { bindCanonicalPhaseResume, readCanonicalResponseWindow, readCanonicalClaimedWindow,
   buildCanonicalW08WindowClaim, buildCanonicalW09SharedWindowSettleInput, buildCanonicalW09NegationSettleInput } from "../app/api/rooms/canonical/registry";
 import { classifyPaidPhaseResume, type PaidPhaseResumeObligation } from "../app/api/rooms/canonical/obligations";
-import { classifyCanonicalJudgementCheckpoint, readCanonicalJudgementEffectiveWait, readCanonicalJudgementRevealedWait, type JudgementCheckpointObligation } from "../app/api/rooms/canonical/operations/judgement-checkpoint";
+import { classifyCanonicalJudgementCheckpoint, readCanonicalJudgementEffectiveWait, readCanonicalJudgementRevealedWait, readCanonicalLightningResolution, type JudgementCheckpointObligation } from "../app/api/rooms/canonical/operations/judgement-checkpoint";
 import { readPaidHandLossResume } from "../app/api/rooms/canonical/paid-checkpoint";
 import { executeRegisteredCanonicalOperation } from "../app/api/rooms/canonical/writer";
 import type { CanonicalAckWitness, CanonicalOperationInput, CanonicalPermit, CanonicalPermitRow, CanonicalSnapshot } from "../app/api/rooms/canonical/contracts";
@@ -1866,7 +1866,8 @@ export class BotProgressAlarm {
       && claimedWindow.kind === windowOwner.windowKind && exactCommit) coverageKind = "w08_window_claim";
     else if (windowOwner?.operation === "settle" && lastPermit?.operationKind === "f1.w09.window_settle" && exactCommit
       && (hasCanonicalW05Snapshot(snapshot) || windowRead
-        || windowOwner.windowKind === "negation" && readCanonicalJudgementRevealedWait(snapshot))) coverageKind = "w09_window_settle";
+        || windowOwner.windowKind === "negation" && (readCanonicalJudgementRevealedWait(snapshot)
+          || readCanonicalLightningResolution(snapshot)))) coverageKind = "w09_window_settle";
     else if (sameSettledCoverage) coverageKind = "w09_window_settle";
     if (coverageKind === "w07_response_window" && windowRead) {
       const expected = windowRead.kind === "shared" ? "f1.test.w07.shared_submission" : "f1.test.w07.negation_submission";
@@ -1936,6 +1937,11 @@ export class BotProgressAlarm {
     if (!windowRead && hasCanonicalW05Snapshot(snapshot) && permits.at(-1)?.operationKind === "f1.w05.play") {
       coverageKind = "w05_play";
     }
+    if (!windowRead && hasCanonicalW05Snapshot(snapshot) && lastPermit?.operationKind === "f1.w11.damage"
+      && lastTerminalRow?.state === "committed" && exactCommit) coverageKind = "w11_damage";
+    if (!lastPermit && hasCanonicalW05Snapshot(snapshot) && captured.record.descriptor.kind === "w11_damage"
+      && captured.record.descriptor.schedulingRevision === control.scheduling_revision
+      && captured.record.descriptor.projectionRevision === control.projection_revision) coverageKind = "w11_damage";
     if (coverageKind === "w03_hero_selection"
       && !["f1.w03.start_heroes", "f1.w03.choose_hero"].includes(permits.at(-1)?.operationKind ?? "")) {
       return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
@@ -1945,7 +1951,8 @@ export class BotProgressAlarm {
       return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
     }
     const judgementWaitCommit = lastPermit?.operationKind === "f1.w10.judgement_step"
-      && lastTerminalRow?.state === "committed" && exactCommit && Boolean(readCanonicalJudgementEffectiveWait(snapshot));
+      && lastTerminalRow?.state === "committed" && exactCommit
+      && Boolean(readCanonicalJudgementEffectiveWait(snapshot) || readCanonicalLightningResolution(snapshot));
     if (coverageKind === "w04_turn_progress"
       && permits.at(-1)?.operationKind !== "f1.w04.transition"
       && permits.at(-1)?.operationKind !== "f1.w13.turn_end" && !judgementWaitCommit) {
