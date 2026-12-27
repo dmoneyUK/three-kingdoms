@@ -240,6 +240,8 @@ export type CanonicalOperationKind =
   | "f1.w13.turn_end"
   | "f1.w05.play"
   | "f1.w11.damage"
+  | "f1.w11.kirin"
+  | "f1.w11.kirin_resume"
   | "f1.w08.window_claim"
   | "f1.w09.window_settle"
   | "f1.w06.paid_hand_loss_restore"
@@ -343,6 +345,29 @@ export type CanonicalJijiangDamageInput = {
   phase: "play" | "play-struck";
   hp: number;
   logJson: string;
+};
+
+/** The selected ordinary Attack's Kirin choice, or its already-paid damage resume. */
+export type CanonicalKirinInput = {
+  kind: "w11_kirin";
+  stage: "open" | "apply" | "decline" | "resume";
+  actorId: string;
+  tokenHash: string;
+  actionRevision: string;
+  expectedTurnSeat: number;
+  expectedTurnEpoch: number;
+  expectedPendingJson: string;
+  observedAtMs: number;
+  mountId: string | null;
+  targetId: string;
+  ids: { event: string; notice: string; finish: string; checkpoint: string };
+  phase: "response" | "resolving" | "play" | "play-struck";
+  pendingJson: string | null;
+  discardJson: string;
+  equipmentJson: string | null;
+  hp: number | null;
+  logJson: string;
+  causalEnvelopeJson: string | null;
 };
 
 export type CanonicalW05InfluencingAttackInput = {
@@ -485,6 +510,7 @@ export type CanonicalOperationInput =
   | CanonicalW04TransitionInput
   | CanonicalW05PlayInput
   | CanonicalJijiangDamageInput
+  | CanonicalKirinInput
   | CanonicalW05InfluencingAttackInput
   | CanonicalW08WindowClaimInput
   | CanonicalW09WindowSettleInput

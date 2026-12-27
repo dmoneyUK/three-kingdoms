@@ -2129,3 +2129,90 @@ registerProtectedRuntimeTest("FND-PORT-03E1 PROTECTED: Jijiang declined Dodge co
   assert.equal(replay.status === 409 || replay.status === 400, true, "the completed response cannot be replayed");
   assert.equal(protectedCounters(game.roomId).split(":").map(Number).every((value, index) => value === after[index]), true, "replay does not commit again");
 });
+
+registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Kirin Bow discards the actual Mount or declines before ordinary damage", { timeout: 120_000 }, async () => {
+  for (const choice of ["apply", "decline"]) {
+    const heroes = { 0: "sun-quan", 1: "guan-yu", 2: "zhang-fei", 3: "liu-bei" };
+    const hands = { 0: ["KirinBow", "Attack", "Dodge", "Peach"], 1: ["Attack", "Dodge", "Peach", "Duel"],
+      2: ["Attack", "Dodge", "Peach", "Duel"], 3: ["Shadowrunner", "Attack", "Dodge", "Peach"] };
+    let game, rows;
+    // The sole physical Bow and Mount occupy fixed preset seats. Select a
+    // fresh lawful game where the Mount owner is Lord, so no unsupported
+    // intermediate turn boundary is needed to reach the attack.
+    for (let attempt = 0; attempt < 24; attempt += 1) {
+      game = await createProtectedPlayGame("Protected Kirin " + choice, hands, heroes);
+      rows = protectedRows(game.roomId);
+      if (rows.some(player => player.seat === 3 && player.role === "Lord")) break;
+    }
+    assert.equal(rows.some(player => player.seat === 3 && player.role === "Lord"), true,
+      "a fresh lawful fixture starts with the Mount owner");
+    const target = rows.find((player) => player.seat === 3);
+    const source = rows.find((player) => player.seat === 0);
+    const send = async (action, actor, values = {}) => {
+      const view = await state(game.code, game.tokensByPlayer.get(actor.id), false, actor.id);
+      assert.equal(view.status, 200, "the controlled actor has a lawful view");
+      return requestOnce(action, { code: game.code, token: game.tokensByPlayer.get(actor.id), ...values,
+        context: { actionRevision: view.data.actionRevision, meId: actor.id, phase: view.data.phase,
+          pendingKind: view.data.pending?.kind ?? null, actorId: view.data.actionPlayerId } });
+    };
+    const hand = (id) => JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(id)}`));
+    const cardOf = (id, kind) => hand(id).find((card) => card.kind === kind);
+    const requireOk = (response, message) => assert.equal(response.status, 200, protectedDiagnostic(message, response));
+    await enterProtectedPlayPhase(game, target.id);
+    const mount = cardOf(target.id, "Shadowrunner");
+    assert.equal(Boolean(mount), true, "the target owns the actual Mount");
+    requireOk(await send("play_card", target, { cardId: mount.id }), "equip the target Mount");
+    requireOk(await send("end_turn", target), "end the Lord's turn");
+    const untilSource = Date.now() + 15_000;
+    while (Date.now() < untilSource && query(`SELECT phase='draw' AND turn_seat=0 FROM rooms WHERE id=${quote(game.roomId)}`) !== "1") {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(query(`SELECT phase='draw' AND turn_seat=0 FROM rooms WHERE id=${quote(game.roomId)}`) === "1", true,
+      "the attacker begins the next turn");
+    await enterProtectedPlayPhase(game, source.id);
+    const bow = cardOf(source.id, "KirinBow");
+    const attack = cardOf(source.id, "Attack");
+    assert.equal(Boolean(bow && attack), true, "the source owns the actual Bow and Attack");
+    requireOk(await send("play_card", source, { cardId: bow.id }), "equip the source Bow");
+    requireOk(await send("play_card", source, { cardId: attack.id, targetId: target.id }), "play the original Attack");
+    const before = protectedCounters(game.roomId).split(":").map(Number);
+    const targetHp = JSON.parse(query(`SELECT hp FROM players WHERE id=${quote(target.id)}`));
+    requireOk(await send("decline_response", target), "decline the genuine Dodge");
+    const pending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(game.roomId)}`));
+    assert.equal(pending?.kind === "trigger" && pending.event === "damage_about_to_apply"
+      && pending.actorId === source.id && pending.continuation?.targetId === target.id, true,
+    "the real pre-damage Kirin choice belongs to the original attacker");
+    const result = await send(choice === "apply" ? "trigger" : "decline_trigger", source,
+      choice === "apply" ? { providerId: "kirin_bow_damage_about_to_apply", cardKeys: [mount.id] } : {});
+    requireOk(result, "settle the Kirin choice and original damage");
+    const until = Date.now() + 15_000;
+    let finished = false;
+    let after = [];
+    while (Date.now() < until) {
+      finished = query(`SELECT phase IN ('play','play-struck') AND pending_json IS NULL
+        AND turn_seat=${source.seat} FROM rooms WHERE id=${quote(game.roomId)}`) === "1";
+      if (finished) {
+        after = protectedCounters(game.roomId).split(":").map(Number);
+        if (after.length === 5 && after.every((value, index) => value - before[index] === 3)) break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    after = protectedCounters(game.roomId).split(":").map(Number);
+    const delta = after.map((value, index) => value - before[index]);
+    const watermarkOk = delta.every(value => value === 3) && after.length === 5;
+    assert.equal(finished, true, "the original source resumes without a client nudge");
+    assert.equal(Number(query(`SELECT hp FROM players WHERE id=${quote(target.id)}`)) === targetHp - 1, true,
+      "the original unpaid damage is applied once without dying");
+    assert.equal(protectedCardCount(game.roomId, attack.id, "discard") === 1
+      && protectedCardCount(game.roomId, bow.id, "equipment") === 1
+      && protectedCardCount(game.roomId, mount.id, "equipment") === (choice === "apply" ? 0 : 1)
+      && protectedCardCount(game.roomId, mount.id, "discard") === (choice === "apply" ? 1 : 0), true,
+    "the original Attack and chosen Mount retain their exact physical destinations");
+    assert.equal(watermarkOk, true,
+      "all committed steps have matching final scheduling, projection, seal and ACK watermarks");
+    const replay = await send("decline_trigger", source);
+    assert.equal([400, 409].includes(replay.status), true, "the completed choice cannot be replayed");
+    assert.equal(protectedCounters(game.roomId).split(":").map(Number).every((value, index) => value === after[index]), true,
+      "replay does not commit again");
+  }
+});
