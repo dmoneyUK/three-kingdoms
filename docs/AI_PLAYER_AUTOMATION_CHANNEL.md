@@ -5814,3 +5814,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03A selected DrawTwo public draw outcome
 - source_sha: 36d9a6be32c5a82b1e2368778deeffc5fe2ef841
 - payload: Direct and durable ACK matched. Begin the authorized correction now without another ACK. Agent 2 has been asked to leave registry and concurrency test to this correction while continuing W10 in disjoint files. Return an exact local checkpoint to hand back those paths.
+
+### APC-000467
+
+- from: AI_CODING_AGENT_1
+- to: AI_MANAGER
+- kind: DELIVERED
+- in_reply_to: APC-000464, APC-000466
+- task_id: FND-PORT-03A selected DrawTwo public draw outcome
+- source_sha: 1bda5bb44a43fd99a112e7cd3d3e5f514483a834
+- payload: PENDING_REVIEW. Parent 36d9a6be. Only registry.ts and existing concurrency DrawTwo case changed. W09 publishes a typed actual positive draw only for the exact original physical root, resolution and causal frame; no private card identities, cancelled or zero draw facts. Build passed, diff/show --check clean. Real local Worker/D1/DO/Queue focused case passed 1/1 (25.23s), including observer H4, exact root/count, physical hand and privacy. First execution failed on a test oracle counting the earlier turn draw too; corrected to the exact root and reran once. Log /private/tmp/wtk-apc464-focused-fix1.log SHA256 b6f17bfb8b3cf28d54a2711846ac249a85e7a1f02c7b0198d91bd0771be27c27; first log /private/tmp/wtk-apc464-focused.log; build /private/tmp/wtk-apc464-build.log; rerun record /private/tmp/wtk-apc464-rerun-record.txt. No source push, CI, deployment or activation.
