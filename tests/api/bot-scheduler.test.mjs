@@ -1,10 +1,109 @@
 import test from "node:test";
+import { isCanonicalTransportTicket } from "../../worker/bot-progress.ts";
+import { BotProgressAlarm } from "../../worker/bot-progress-do.ts";
+import { CANONICAL_PERMIT_STORAGE_KEY, canonicalPermitRecord, initialCanonicalServerTransport, validServerTransport } from "../../worker/canonical-permits.ts";
 import {
   assert, card, query, quote, request, requestAndSettle, runBotScheduler, runBotStep,
   setDeck, setEquipment, setHand, setJudgement, setTurn, roomCardCount, sql, state,
 } from "./test-support.mjs";
 
 const hourlyAddLimitDisabledForTest = process.env.GAME_TEST_BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT === "true";
+
+test("FND-CONT-01B1 wire accepts only exact protected transport tickets", () => {
+  const ticket = { version: 3, roomId: "10000000-0000-4000-8000-000000000001", roomCode: "ABCDE",
+    generation: 4, ticketId: "20000000-0000-4000-8000-000000000002", ordinal: 2, coveredS: 9, kind: "server" };
+  assert.equal(isCanonicalTransportTicket(ticket), true);
+  assert.equal(isCanonicalTransportTicket({ ...ticket, kind: "bot" }), true);
+  for (const change of [{ version: 2 }, { ordinal: 0 }, { ordinal: 4 }, { generation: 0 }, { coveredS: 0 },
+    { ticketId: "invalid" }, { roomId: "invalid" }, { roomCode: "bad" }, { kind: "other" }, { plan: {} }]) {
+    assert.equal(isCanonicalTransportTicket({ ...ticket, ...change }), false);
+  }
+});
+
+test("FND-CONT-01B1 durable transport preserves ordinal receipts and one Alarm across restart", async () => {
+  const roomId = "10000000-0000-4000-8000-000000000001";
+  const roomCode = "ABCDE";
+  const actorId = "20000000-0000-4000-8000-000000000002";
+  const descriptor = { kind: "server_immediate", operation: "normal_automatic_draw", roomUuid: roomId,
+    turnEpoch: 2, turnSeat: 0, actorId, actionRevision: "revision", phase: "draw", observedS: 5,
+    checkpointRef: "a".repeat(64) };
+  const transport = { ...initialCanonicalServerTransport(), state: "scheduled", nextWake: { descriptor, dueAt: 1000 } };
+  const data = new Map([[CANONICAL_PERMIT_STORAGE_KEY, { version: 1, roomUuid: roomId, roomCode, initState: "ready",
+    generation: 1, allocatedHigh: 0, coveredThrough: 0, confirmedAckThrough: 0, coveredS: 5, entries: [],
+    descriptor: { kind: "w06_phase_resume", schedulingRevision: 5, projectionRevision: 5 },
+    ackPending: null, recoveryDue: null, failures: 0, blocked: false, serverTransport: transport }]]);
+  let alarm = null;
+  const storage = {
+    get: async (key) => structuredClone(data.get(key)),
+    put: async (key, value) => { data.set(key, structuredClone(value)); },
+    delete: async (key) => data.delete(key),
+    setAlarm: async (time) => { alarm = time; },
+    deleteAlarm: async () => { alarm = null; },
+    getAlarm: async () => alarm,
+  };
+  let now = 1000;
+  let counter = 0;
+  const uuid = () => `30000000-0000-4000-8000-${String(++counter).padStart(12, "0")}`;
+  const pending = [];
+  const sent = [];
+  const env = { DB: {}, BOT_CONTINUATIONS: { send: (ticket) => {
+    sent.push(ticket);
+    return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+  } } };
+  const owner = () => new BotProgressAlarm({ storage }, env, { now: () => now, uuid });
+  const read = () => data.get(CANONICAL_PERMIT_STORAGE_KEY).serverTransport;
+  const withoutTransport = { ...data.get(CANONICAL_PERMIT_STORAGE_KEY) };
+  delete withoutTransport.serverTransport;
+  assert.equal(canonicalPermitRecord(withoutTransport, { roomId, roomCode }), null, "missing transport cannot reset its generation");
+  const protectedBefore = JSON.stringify(data.get(CANONICAL_PERMIT_STORAGE_KEY));
+  const legacyStop = await owner().fetch(new Request("https://bot-progress.invalid/request-stop", {
+    method: "POST", body: JSON.stringify({ roomId, roomCode }),
+  }));
+  assert.equal(legacyStop.status, 503, "legacy lifecycle cannot write a protected owner");
+  assert.ok(JSON.stringify(data.get(CANONICAL_PERMIT_STORAGE_KEY)) === protectedBefore
+    && data.size === 1 && alarm === null, "the protected state and alarm remain unchanged");
+  const waitSend = async (count) => {
+    for (let i = 0; i < 100 && sent.length < count; i++) await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(sent.length, count, "the durable owner issued exactly one send");
+  };
+  const first = owner().alarm();
+  await waitSend(1);
+  assert.equal(read().state, "issued");
+  assert.equal(alarm, 11000, "the issued watchdog precedes the external send");
+  assert.ok(validServerTransport(read(), roomId));
+  now = 11000;
+  const second = owner().alarm();
+  await waitSend(2);
+  assert.equal(sent[1].generation, sent[0].generation);
+  assert.equal(sent[1].ticketId, sent[0].ticketId);
+  assert.deepEqual(sent.map((ticket) => ticket.ordinal), [1, 2]);
+  pending[0].resolve();
+  await first;
+  assert.equal(read().sendAttempts[0].outcome, "accepted");
+  assert.equal(read().retryDue, 21000, "late first receipt cannot replace the second watchdog");
+  now = 21000;
+  const third = owner().alarm();
+  await waitSend(3);
+  pending[1].reject(Object.assign(new Error("definitive"), { code: "QUEUE_SEND_REJECTED" }));
+  await second;
+  assert.equal(read().sendAttempts[1].outcome, "rejected");
+  assert.equal(read().retryDue, 31000);
+  now = 31000;
+  await owner().alarm();
+  assert.equal(read().finalGraceUntil, 81000, "pending send is possible only from its start");
+  now = 35000;
+  pending[2].resolve();
+  await third;
+  assert.equal(read().finalGraceUntil, 95000, "new accepted evidence extends final grace once");
+  assert.equal(alarm, 95000);
+  now = 95000;
+  await owner().alarm();
+  assert.equal(read().state, "blocked");
+  assert.equal(data.get(CANONICAL_PERMIT_STORAGE_KEY).initState, "blocked", "exhaustion cannot appear healthy");
+  assert.equal(alarm, null);
+  assert.equal(sent.length, 3, "no fourth send");
+  assert.ok(validServerTransport(read(), roomId));
+});
 
 function seedActiveBotRoom({ code, phase = "play", lastActivityAt = Date.now() }) {
   const roomId = crypto.randomUUID();

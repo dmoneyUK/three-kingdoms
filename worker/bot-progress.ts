@@ -14,6 +14,33 @@ export type BotProgressTicket = BotRoomIdentity & {
   ticketId: string;
 };
 
+/** Private transport identity. Queue messages never carry an execution plan. */
+export type CanonicalTransportTicket = BotRoomIdentity & {
+  version: 3;
+  generation: number;
+  ticketId: string;
+  ordinal: number;
+  coveredS: number;
+  kind: "bot" | "server";
+};
+export type CanonicalServerTicket = CanonicalTransportTicket & { kind: "server" };
+
+export function isCanonicalTransportTicket(value: unknown): value is CanonicalTransportTicket {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const ticket = value as Record<string, unknown>;
+  const uuid = (id: unknown) => typeof id === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);
+  return Object.keys(ticket).sort().join(",") === "coveredS,generation,kind,ordinal,roomCode,roomId,ticketId,version"
+    && ticket.version === 3 && (ticket.kind === "server" || ticket.kind === "bot") && uuid(ticket.roomId) && uuid(ticket.ticketId)
+    && typeof ticket.roomCode === "string" && /^[A-Z0-9]{1,5}$/.test(ticket.roomCode)
+    && Number.isSafeInteger(ticket.generation) && Number(ticket.generation) > 0
+    && Number.isSafeInteger(ticket.coveredS) && Number(ticket.coveredS) > 0
+    && Number.isSafeInteger(ticket.ordinal) && Number(ticket.ordinal) >= 1 && Number(ticket.ordinal) <= 3;
+}
+
+export function isCanonicalServerTicket(value: unknown): value is CanonicalServerTicket {
+  return isCanonicalTransportTicket(value) && value.kind === "server";
+}
+
 export type BotActionKey = {
   roomId: string;
   actorId: string;
@@ -166,7 +193,7 @@ export function isBotProgressTicket(value: unknown): value is BotProgressTicket 
 }
 
 export interface BotQueueBinding {
-  send(message: BotProgressTicket): Promise<void>;
+  send(message: BotProgressTicket | CanonicalTransportTicket): Promise<void>;
 }
 
 export interface BotProgressStub {

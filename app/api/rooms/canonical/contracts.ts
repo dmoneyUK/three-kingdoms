@@ -127,6 +127,39 @@ export type CanonicalSnapshot = {
   scratchCount: number;
 };
 
+/** Snapshot fence for an inactive private restore; never a client command. */
+export type CanonicalPaidHandLossAuthority = {
+  readonly actorId: string;
+  readonly tokenHash: string;
+  readonly expectedPendingJson: string;
+  readonly expectedSchedulingRevision: number;
+};
+
+export type CanonicalPaidHandLossRestoreInput = CanonicalPaidHandLossAuthority & {
+  readonly kind: "w06_paid_hand_loss_restore";
+  readonly choice: "apply" | "decline";
+  readonly actionRevision: string;
+  readonly expectedLogJson: string | null;
+  readonly handJson: string | null;
+  readonly deckJson: string | null;
+  readonly discardJson: string | null;
+  readonly logJson: string;
+};
+
+/** Private, server-owned continuation of the selected paid Second Wind path. */
+export type CanonicalPhaseResumeInput = {
+  readonly kind: "phase_resume";
+  readonly actorId: string;
+  readonly checkpointId: string;
+  readonly paidEventId: string;
+  readonly expectedPendingJson: string;
+  readonly expectedSchedulingRevision: number;
+  readonly expectedProjectionRevision: number;
+  readonly turnEpoch: number;
+  readonly turnSeat: number;
+  readonly phase: "play" | "play-struck";
+};
+
 export type CanonicalOperationKind =
   | "f1.w01.join"
   | "f1.test.w19.ready"
@@ -142,7 +175,9 @@ export type CanonicalOperationKind =
   | "f1.w03.choose_hero"
   | "f1.w03.initial_deal"
   | "f1.w04.transition"
-  | "f1.w05.play";
+  | "f1.w05.play"
+  | "f1.w06.paid_hand_loss_restore"
+  | "f1.phase_resume";
 
 export type CanonicalHeroAssignment = {
   playerId: string;
@@ -323,7 +358,9 @@ export type CanonicalOperationInput =
   | CanonicalW04TransitionInput
   | CanonicalW05PlayInput
   | CanonicalW05StratagemRootInput
-  | CanonicalW05StratagemContinueInput;
+  | CanonicalW05StratagemContinueInput
+  | CanonicalPaidHandLossRestoreInput
+  | CanonicalPhaseResumeInput;
 
 export type CanonicalPermit = {
   roomUuid: string;
