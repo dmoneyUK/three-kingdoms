@@ -91,6 +91,7 @@ export type RoomCommandGatewayOptions<TRoom extends RoomSessionRoom> = {
   canWaitForLocalKirinRead?: (room: TRoom, view: RoomSessionView) => boolean;
   allowLegacyDrawTwoRead?: (room: TRoom | null | undefined) => boolean;
   allowLegacyEightTrigramsRead?: (room: TRoom | null | undefined) => boolean;
+  allowLegacyHarvestRead?: (room: TRoom | null | undefined) => boolean;
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
   timeoutMs?: number;
@@ -166,6 +167,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
   private readonly canWaitForLocalKirinRead: RoomCommandGatewayOptions<TRoom>["canWaitForLocalKirinRead"];
   private readonly allowLegacyDrawTwoRead: RoomCommandGatewayOptions<TRoom>["allowLegacyDrawTwoRead"];
   private readonly allowLegacyEightTrigramsRead: RoomCommandGatewayOptions<TRoom>["allowLegacyEightTrigramsRead"];
+  private readonly allowLegacyHarvestRead: RoomCommandGatewayOptions<TRoom>["allowLegacyHarvestRead"];
   private readonly setTimer: typeof setTimeout;
   private readonly clearTimer: typeof clearTimeout;
   private readonly timeoutMs: number;
@@ -208,6 +210,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.canWaitForLocalKirinRead = options.canWaitForLocalKirinRead;
     this.allowLegacyDrawTwoRead = options.allowLegacyDrawTwoRead;
     this.allowLegacyEightTrigramsRead = options.allowLegacyEightTrigramsRead;
+    this.allowLegacyHarvestRead = options.allowLegacyHarvestRead;
     this.setTimer = options.setTimer ?? ((handler, timeout, ...args) => globalThis.setTimeout(handler, timeout, ...args));
     this.clearTimer = options.clearTimer ?? ((timer) => globalThis.clearTimeout(timer));
     this.timeoutMs = options.timeoutMs ?? 15_000;
@@ -671,7 +674,8 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
             // authenticated body remains usable without a negotiated clock.
             if (scope && mode === "local-coherent" && !capture.instance && response.status === 200
               && room?.code === capture.code && room.meId === capture.viewerId
-              && (this.allowLegacyDrawTwoRead?.(room) || this.allowLegacyEightTrigramsRead?.(room))) {
+              && (this.allowLegacyDrawTwoRead?.(room) || this.allowLegacyEightTrigramsRead?.(room)
+                || this.allowLegacyHarvestRead?.(room))) {
               this.legacyLocalReadEpoch = capture.epoch;
               return await this.publishLegacyRead(capture, room, response.status, diagnostic);
             }

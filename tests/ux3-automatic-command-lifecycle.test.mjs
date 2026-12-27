@@ -9,6 +9,7 @@ import {
 } from "../app/interaction/use-automatic-response-timeouts.ts";
 
 import { sampleRoomClock } from "../app/room-session/room-clock.ts";
+import { isLocalBumperHarvestSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { RoomSessionStore, useRoomActionClock } from "../app/room-session/room-session-store.ts";
 import { useRoomDeadlineWatchers } from "../app/room-session/use-room-entry-session.ts";
 
@@ -619,6 +620,71 @@ for (const kind of ["harvest", "shared", "negation"]) {
     } finally { close(); timers.restore(); }
   });
 }
+
+test("WP5-B2 observes the proven protected Harvest final hold without a timer POST", async () => {
+  const timers = installClock();
+  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", {
+    configurable: true, value: { visibilityState: "visible", body: { dataset: { wtkLocalRoomRead: "v1" } } },
+  });
+  const deadline = 60_000;
+  const card = { id: "public-pool-card", kind: "Dodge", suit: "♥", rank: "7" };
+  const participant = { playerId: "player-a", order: 1, status: "RESOLVED", outcome: "CHOSE_CARD" };
+  const settlement = {
+    semantics: "PROVEN", eventId: "final", rootEventId: "root", rootResolutionId: "resolution",
+    interactionId: "interaction", rootFrameId: "frame", sourceId: "player-a", participants: [participant],
+  };
+  const progress = {
+    ...settlement, activeFrameId: "frame", currentParticipantId: null,
+    targetIds: ["player-a"], rootCardId: "root-card", checkpointId: "checkpoint", presentationRevision: 1,
+  };
+  const room = drawRoom({
+    phase: "response",
+    isTestRoom: false, isTestController: false,
+    players: [{ id: "player-a", seat: 0, alive: true, isBot: false, isTestPlayer: false }],
+    pendingHarvest: { sourceId: "player-a", actorId: "player-a", revealEventId: "reveal",
+      revealed: [card], availableIds: [], choices: [], complete: true, countdownUntil: deadline },
+    timeline: [{ type: "cards", id: "reveal", action: "reveal", presentation: false, resolutionId: "resolution", cards: [card] }],
+    presentationSnapshot: { bumperHarvestProgress: progress, bumperHarvestSettlements: [settlement] },
+  });
+  const { store, sample, publish } = protectedStore(room);
+  const successor = { ...room, phase: "play", pendingHarvest: null, actionRevision: "revision-2",
+    presentationSnapshot: { bumperHarvestProgress: null, bumperHarvestSettlements: [settlement] } };
+  const reads = [];
+  const sends = [];
+  const fetchRoom = async (options) => {
+    reads.push(options);
+    sample(deadline + (reads.length - 1) * 1_000, reads.length);
+    if (reads.length === 2) publish(successor);
+    return store.getSnapshot();
+  };
+  const advanceTimers = async () => { sends.push("advance_timers"); return true; };
+  function Watchers(props) { useRoomDeadlineWatchers(props); return null; }
+  const close = mountProtected(store, async () => {}, ({ room: current, sessionView }, { clock }) => (
+    React.createElement(Watchers, { room: current, sessionView, actionClock: clock, pageVisible: true, fetchRoom, advanceTimers })
+  ));
+  try {
+    assert.equal(isLocalBumperHarvestSuccessor(room, successor), true);
+    assert.equal(isLocalBumperHarvestSuccessor(room, { ...successor, presentationSnapshot: {
+      ...successor.presentationSnapshot, bumperHarvestSettlements: [{ ...settlement, eventId: "other-final" }],
+    } }), false);
+    act(() => sample(deadline - 100));
+    await timers.advance(100);
+    assert.equal(reads.length, 1);
+    assert.deepEqual(sends, []);
+    await timers.advance(1_000);
+    assert.equal(reads.length, 2);
+    assert.ok(reads.every(({ forceFresh, viewerId }) => forceFresh && viewerId === "player-a"));
+    assert.deepEqual(sends, []);
+    assert.equal(store.getSnapshot().phase, "play");
+    assert.equal(store.getPairedSnapshot().sessionView.instance, "a".repeat(64));
+  } finally {
+    close();
+    if (previousDocument) Object.defineProperty(globalThis, "document", previousDocument);
+    else delete globalThis.document;
+    timers.restore();
+  }
+});
 
 test("WP4-E Negation expiry dedupe is scoped to the instance and keeps an old callback inert", async () => {
   const timers = installClock();

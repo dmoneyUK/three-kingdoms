@@ -104,6 +104,74 @@ export function isLocalKirinSuccessor(current: Room | null, candidate: Room): bo
   return discards.length === 1 && discards[0].order < damages[0].order;
 }
 
+/** A terminal public result must belong to the current Harvest root and pool. */
+export function localBumperHarvestFinalHoldIdentity(room: Room | null): string | null {
+  if (!localReadEnabled() || room?.status !== "playing" || room.phase !== "response") return null;
+  // The canonical owner also requires an all-Human roster or a wholly
+  // controlled Test roster. The public projection cannot prove every Test
+  // seat shares the host credential, so retain the legacy path for that case.
+  if (room.isTestRoom !== false || room.isTestController !== false || !Array.isArray(room.players) || !Array.isArray(room.timeline)
+    || !room.players.some((player) => player.id === room.meId)
+    || room.players.some((player) => player.isBot !== false || player.isTestPlayer !== false)) return null;
+  const pending = room.pendingHarvest;
+  const snapshot = room.presentationSnapshot;
+  const progress = snapshot?.bumperHarvestProgress;
+  if (!pending?.complete || !pending.revealEventId || !pending.revealed.length
+    || !room.players.some((player) => player.id === pending.sourceId && player.alive && player.seat === room.turnSeat)
+    || !Number.isSafeInteger(pending.countdownUntil)
+    || pending.countdownUntil <= 0 || !progress || progress.semantics !== "PROVEN"
+    || progress.sourceId !== pending.sourceId || progress.currentParticipantId !== null
+    || progress.activeFrameId !== progress.rootFrameId || !progress.rootEventId
+    || !progress.rootResolutionId || !progress.interactionId || !progress.rootFrameId
+    || progress.participants.some((participant) => participant.status !== "RESOLVED" && participant.status !== "NO_LONGER_APPLICABLE")) return null;
+  const settlements = snapshot?.bumperHarvestSettlements?.filter((settlement) =>
+    settlement.semantics === "PROVEN" && settlement.rootEventId === progress.rootEventId
+    && settlement.rootResolutionId === progress.rootResolutionId && settlement.interactionId === progress.interactionId
+    && settlement.rootFrameId === progress.rootFrameId && settlement.sourceId === pending.sourceId
+    && Boolean(settlement.eventId) && settlement.participants.length === progress.participants.length
+    && settlement.participants.every((participant, index) => {
+      const current = progress.participants[index];
+      return participant.playerId === current?.playerId && participant.order === current.order
+        && participant.status === current.status && participant.outcome === current.outcome;
+    })) ?? [];
+  if (settlements.length !== 1) return null;
+  const reveals = room.timeline.filter((event) => event.id === pending.revealEventId);
+  const reveal = reveals[0];
+  const matchesReveal = reveals.length === 1 && reveal.type === "cards" && reveal.action === "reveal"
+    && reveal.presentation === false && !reveal.privateToPlayerId
+    && reveal.resolutionId === progress.rootResolutionId && reveal.cards.length === pending.revealed.length
+    && reveal.cards.every((card, index) => {
+      const publicCard = pending.revealed[index];
+      return card.id === publicCard?.id && card.kind === publicCard.kind
+        && card.suit === publicCard.suit && card.rank === publicCard.rank;
+    });
+  return matchesReveal ? JSON.stringify([room.code, room.meId, pending.revealEventId, pending.countdownUntil,
+    progress.rootEventId, progress.rootResolutionId, progress.interactionId, progress.rootFrameId,
+    progress.sourceId, settlements[0].eventId]) : null;
+}
+
+export function isLocalBumperHarvestFinalHold(room: Room | null): boolean {
+  return localBumperHarvestFinalHoldIdentity(room) !== null;
+}
+
+/** Keep the clocked read through the exact publicly proven completion. */
+export function isLocalBumperHarvestSuccessor(current: Room | null, candidate: Room): boolean {
+  if (!current || !isLocalBumperHarvestFinalHold(current) || candidate.code !== current.code
+    || candidate.meId !== current.meId || candidate.status !== "playing" || !candidate.actionRevision
+    || candidate.actionRevision === current.actionRevision || candidate.pendingHarvest
+    || !candidate.phase?.startsWith("play") || candidate.currentAction?.kind !== "turn") return false;
+  const progress = current.presentationSnapshot?.bumperHarvestProgress;
+  const original = current.presentationSnapshot?.bumperHarvestSettlements.find((settlement) =>
+    settlement.rootEventId === progress?.rootEventId && settlement.rootResolutionId === progress?.rootResolutionId
+    && settlement.interactionId === progress?.interactionId && settlement.rootFrameId === progress?.rootFrameId
+    && settlement.sourceId === progress?.sourceId);
+  const matches = candidate.presentationSnapshot?.bumperHarvestSettlements?.filter((settlement) =>
+    settlement.semantics === "PROVEN" && settlement.eventId === original?.eventId && settlement.rootEventId === progress?.rootEventId
+    && settlement.rootResolutionId === progress?.rootResolutionId && settlement.interactionId === progress?.interactionId
+    && settlement.rootFrameId === progress?.rootFrameId && settlement.sourceId === progress?.sourceId) ?? [];
+  return matches.length === 1;
+}
+
 function isLocalHumanOrTestGuoJia(room: Room) {
   return room.players.some((player) => player.id === room.meId && player.hero === "guo-jia" && !player.isBot);
 }
@@ -462,6 +530,7 @@ export function localRoomReadCapability(room: Room | null): "v1" | "local-cohere
   if (!localReadEnabled()) return undefined;
   if (room?.status === "lobby" && !room.isTestRoom && !room.isTestController) return "v1";
   if (room?.status !== "playing") return undefined;
+  if (isLocalBumperHarvestFinalHold(room)) return "local-coherent";
   if (localGuoJiaJudgement(room) || localGuoJiaArrival(room) || localLightningJudgement(room) || isLocalEightTrigramsWindow(room) || localKirinChoice(room)) return "local-coherent";
   const window = room.presentationV2?.sharedResponseWindow ?? room.presentationSnapshot?.sharedResponseWindow;
   return window?.mode === "INFLUENCING_ATTACK" || isLocalJijiangDodge(room) || isLocalJijiangDodgeDecline(room)
