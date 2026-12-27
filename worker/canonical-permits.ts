@@ -549,14 +549,14 @@ function parseCanonicalW05Play(value: Record<string, unknown>): Extract<Canonica
   const nullableText = (field: string, max = 100_000) => value[field] === null
     || typeof value[field] === "string" && (value[field] as string).length <= max;
   if (!exactRecord(value, fields) || value.kind !== "w05_play"
-    || !["equipment", "peach", "attack"].includes(String(value.mode))
+    || !["equipment", "peach", "attack", "jijiang_dodge"].includes(String(value.mode))
     || typeof value.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(value.actorId)
     || !validCredentialHash(value.tokenHash)
     || typeof value.actionRevision !== "string" || value.actionRevision.length < 1 || value.actionRevision.length > 1024
     || !Number.isSafeInteger(value.expectedTurnSeat) || (value.expectedTurnSeat as number) < 0 || (value.expectedTurnSeat as number) >= 6
     || !Number.isSafeInteger(value.expectedTurnEpoch) || (value.expectedTurnEpoch as number) < 0
-    || typeof value.expectedPhase !== "string" || value.expectedPhase.length > 80 || !value.expectedPhase.startsWith("play")
-    || value.expectedPendingJson !== null
+    || typeof value.expectedPhase !== "string" || value.expectedPhase.length > 80 || !(value.mode === "jijiang_dodge" ? value.expectedPhase === "response" : value.expectedPhase.startsWith("play"))
+    || (value.mode === "jijiang_dodge" ? typeof value.expectedPendingJson !== "string" || value.expectedPendingJson.length < 1 || value.expectedPendingJson.length > 100_000 : value.expectedPendingJson !== null)
     || typeof value.cardId !== "string" || !/^[0-9a-f-]{36}$/i.test(value.cardId)
     || value.targetId !== null && (typeof value.targetId !== "string" || !/^[0-9a-f-]{36}$/i.test(value.targetId))
     || value.attackProviderId !== null && (typeof value.attackProviderId !== "string" || value.attackProviderId.length < 1 || value.attackProviderId.length > 128)
@@ -583,10 +583,10 @@ function parseCanonicalW05Play(value: Record<string, unknown>): Extract<Canonica
       workLeaseToken: fence.workLeaseToken, roomLeaseToken: fence.roomLeaseToken,
       now: fence.now as number };
   }
-  return { kind: "w05_play", mode: value.mode as "equipment" | "peach" | "attack", actorId: value.actorId,
+  return { kind: "w05_play", mode: value.mode as "equipment" | "peach" | "attack" | "jijiang_dodge", actorId: value.actorId,
     tokenHash: value.tokenHash as string, actionRevision: value.actionRevision, expectedTurnSeat: value.expectedTurnSeat as number,
     expectedTurnEpoch: value.expectedTurnEpoch as number, expectedPhase: value.expectedPhase,
-    expectedPendingJson: null, cardId: value.cardId, targetId: value.targetId as string | null,
+    expectedPendingJson: value.expectedPendingJson as string | null, cardId: value.cardId, targetId: value.targetId as string | null,
     attackProviderId: value.attackProviderId as string | null, observedAtMs: value.observedAtMs as number,
     phase: value.phase, pendingJson: value.pendingJson as string | null, discardJson: value.discardJson,
     logJson: value.logJson, skillStateJson: value.skillStateJson as string | null,
