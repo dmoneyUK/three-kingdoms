@@ -918,7 +918,8 @@ test("C05 canonical discard hold remains scheduled at its persisted deadline", {
     discard: [card("Dodge", "c05-prior-discard")],
   });
   const deadline = Number(query(`SELECT json_extract(pending_json,'$.deadline') FROM rooms WHERE id=${quote(room.roomId)}`));
-  const scheduled = await waitForRuntime(room, (state) => state.state === "scheduled", "C05 canonical timer hold", 2_000);
+  const scheduled = await waitForRuntime(room,
+    (state) => state.state === "scheduled" && state.dueAt === deadline, "C05 canonical timer hold", 2_000);
   assert.equal(scheduled.dueAt, deadline, "a future public handoff is scheduled at its stored canonical due time");
   const before = seededRoomProgress(room);
   const view = await observer(room.code, room.token);
