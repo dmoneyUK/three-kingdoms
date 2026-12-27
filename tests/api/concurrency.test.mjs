@@ -4782,8 +4782,8 @@ registerProtectedRuntimeTest("FND-PORT-03D3 protected delayed Judgement resumes 
       roomUuid: query(`SELECT id FROM rooms WHERE code=${quote(created.data.room.code)}`) };
     assert.equal((await protectedRoomPost("add_test_players", { code: room.code, token: room.token, count: 3, name: "FND-PORT-03D3" })).status, 200);
     assert.equal((await protectedRoomPost("enable_test_room", { code: room.code, token: room.token })).status, 200);
-    const holders = kind === "Overindulgence" ? 3 : 2;
-    const handsBySeat = Object.fromEntries(equipment.map((cards, seat) => [seat, [...cards, seat < holders ? kind : "Peach"]]));
+    const holderSeats = new Set(kind === "Lightning" ? [0, 2] : [0, 1, 2]);
+    const handsBySeat = Object.fromEntries(equipment.map((cards, seat) => [seat, [...cards, holderSeats.has(seat) ? kind : "Peach"]]));
     assert.equal((await protectedRoomPost("configure_test_hands", { code: room.code, token: room.token,
       presetId: "custom", handsBySeat, expectedRevision: 0 })).status, 200);
     assert.equal((await protectedRoomPost("start", { code: room.code, token: room.token })).status, 200);
@@ -4792,12 +4792,14 @@ registerProtectedRuntimeTest("FND-PORT-03D3 protected delayed Judgement resumes 
     const lord = roster.find(player => player.role === "Lord");
     assert.ok(lord);
     const order = [...roster.filter(player => player.seat >= lord.seat), ...roster.filter(player => player.seat < lord.seat)];
-    const source = order.find(player => player.seat < holders);
+    const source = order.find(player => holderSeats.has(player.seat));
     assert.ok(source);
     const sourceIndex = order.indexOf(source);
     const guo = kind === "Lightning" ? source : order[(sourceIndex + 1) % order.length];
-    const sima = [...order].reverse().find(player => player.id !== source.id && player.id !== guo.id && player.seat >= holders)
-      ?? [...order].reverse().find(player => player.id !== source.id && player.id !== guo.id);
+    const sima = kind === "Lightning"
+      ? [...order].reverse().find(player => !holderSeats.has(player.seat) && player.role !== "Lord" && player.id !== guo.id)
+      : [...order].reverse().find(player => player.id !== source.id && player.id !== guo.id && !holderSeats.has(player.seat))
+        ?? [...order].reverse().find(player => player.id !== source.id && player.id !== guo.id);
     assert.ok(sima);
     const heroes = new Map([[guo.id, "guo-jia"], [sima.id, "simayi"]]);
     const otherHeroes = ["cao-cao", "zhao-yun"];
@@ -4833,6 +4835,7 @@ registerProtectedRuntimeTest("FND-PORT-03D3 protected delayed Judgement resumes 
       assert.fail("The protected judgement did not reach the expected action.");
     };
     const before = control();
+    const equippedActors = new Set();
     let placedId;
     // Advance through actual turns. Equipment is played through the same protected
     // route so no turn in this bounded example requires a discard.
@@ -4878,10 +4881,13 @@ registerProtectedRuntimeTest("FND-PORT-03D3 protected delayed Judgement resumes 
       }
       if (current.phase === "draw") assert.equal((await protectedRoomActAs("draw", room, actor.id)).status, 200);
       assert.equal(readRoom().phase, "play");
-      for (const gear of equipment[actor.seat]) {
-        const card = readHand(actor.id).find(item => item.kind === gear);
-        assert.ok(card);
-        assert.equal((await protectedRoomActAs("play_card", room, actor.id, { cardId: card.id })).status, 200);
+      if (!equippedActors.has(actor.id)) {
+        for (const gear of equipment[actor.seat]) {
+          const card = readHand(actor.id).find(item => item.kind === gear);
+          assert.ok(card);
+          assert.equal((await protectedRoomActAs("play_card", room, actor.id, { cardId: card.id })).status, 200);
+        }
+        equippedActors.add(actor.id);
       }
       if (actor.id === source.id && !placedId) {
         const card = readHand(actor.id).find(item => item.kind === kind);
