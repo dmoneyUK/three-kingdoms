@@ -96,6 +96,112 @@ export function isLocalTargetHandSuccessor(current: Room | null, candidate: Room
     && transfer.privateHandTransfer.rootEventId === choice.root.rootEventId && transfer.privateHandTransfer.rootResolutionId === choice.resolutionId;
 }
 
+/** Bind the optional blade decision to the physical Attack and its proven Dodge. */
+function localGreenDragonChoice(room: Room | null) {
+  if (!localReadEnabled() || room?.status !== "playing" || room.phase !== "response"
+    || room.players.some((player) => player.isBot || player.isTestPlayer && !room.isTestRoom)) return null;
+  const action = room.currentAction, snapshot = room.presentationSnapshot;
+  const scene = snapshot?.interaction, identity = snapshot?.identity;
+  if (action?.kind !== "trigger" || action.actorId !== room.meId || action.triggerEvent !== "attack_dodged"
+    || !action.legalActions.includes("trigger") || !action.legalActions.includes("decline_trigger")
+    || !action.presentation?.readyAfterEventId || !action.presentation.resolutionId
+    || !identity || scene?.semantics !== "PROVEN" || scene.stage !== "DAMAGE" || scene.effect !== "card"
+    || scene.interactionId !== identity.interactionId || scene.checkpointId !== identity.checkpointId
+    || scene.presentationRevision !== identity.presentationRevision || !scene.rootFrameId
+    || scene.activeFrameId !== scene.rootFrameId || scene.parentFrameId !== null || scene.continuity.relation !== "ROOT_FRAME"
+    || scene.sourceId !== room.meId || scene.activeSourceId !== room.meId || scene.decisionActorId !== room.meId
+    || scene.activeResolverId !== room.meId || scene.targetIds.length !== 1 || scene.activeTargetIds.length !== 1
+    || scene.targetIds[0] !== scene.activeTargetIds[0] || scene.targetIds[0] === room.meId) return null;
+  const targetId = scene.targetIds[0];
+  const source = room.players.find((player) => player.id === room.meId && player.alive);
+  const target = room.players.find((player) => player.id === targetId && player.alive);
+  const options = action.triggerOptions?.filter((option) => option.effectId === "green_dragon_blade_attack_dodged") ?? [];
+  const selection = options[0]?.selection;
+  const proofs = snapshot?.attackDodgeResponses?.filter((proof) => proof.semantics === "PROVEN"
+    && proof.counterRelation === "BLOCKS_TARGET_EFFECT" && proof.interactionId === scene.interactionId
+    && proof.rootFrameId === scene.rootFrameId && proof.rootSourceId === room.meId && proof.targetId === targetId
+    && proof.responseActorId === targetId && proof.rootCardKind === "Attack" && proof.responseCardKind === "Dodge"
+    && !proof.entourage && proof.responsePhysicalCardKind === undefined && proof.responsePlayedAs === undefined
+    && proof.responseConversionEffectId === undefined && proof.rootResolutionId === action.presentation?.resolutionId
+    && proof.responseResolutionId === proof.rootResolutionId) ?? [];
+  if (!source?.equipmentCards.some((card) => card.kind === "GreenDragonBlade") || !target?.hp || target.hp <= 1
+    || options.length !== 1 || selection?.type !== "cards" || selection.min !== 1 || selection.max !== 1
+    || !selection.eligibleCardIds.length || proofs.length !== 1) return null;
+  const proof = proofs[0];
+  const roots = room.timeline.filter((event) => event.id === proof.rootEventId);
+  const dodges = room.timeline.filter((event) => event.id === proof.responseEventId);
+  const root = roots[0], dodge = dodges[0];
+  if (roots.length !== 1 || dodges.length !== 1 || root.type !== "card" || root.action !== "play"
+    || root.presentation === false || root.privateToPlayerId || root.playedAs !== undefined || root.card.kind !== "Attack"
+    || root.resolutionId !== proof.rootResolutionId || dodge.type !== "card" || dodge.action !== "play"
+    || dodge.presentation === false || dodge.privateToPlayerId || dodge.playedAs !== undefined || dodge.card.kind !== "Dodge"
+    || dodge.resolutionId !== proof.responseResolutionId
+    || selection.eligibleCardIds.some((id) => room.myHand.filter((card) => card.id === id && card.kind === "Attack").length !== 1)) return null;
+  return { proof, scene, targetId, selection };
+}
+
+export function isLocalGreenDragonPostHint(current: Room | null, candidate: Room, action: string, provider: unknown, cardId: unknown, cardIds: unknown): boolean {
+  const bound = localGreenDragonChoice(current);
+  if (!current || !bound || candidate.code !== current.code || candidate.status !== "playing"
+    || !(candidate.meId === current.meId || current.isTestController && candidate.isTestController)) return false;
+  if (action === "decline_trigger") return provider === undefined && cardId === undefined && cardIds === undefined;
+  return action === "trigger" && provider === "green_dragon_blade_attack_dodged" && typeof cardId === "string"
+    && bound.selection.eligibleCardIds.includes(cardId)
+    && (cardIds === undefined || Array.isArray(cardIds) && cardIds.length === 1 && cardIds[0] === cardId);
+}
+
+/** Only a fresh authorized read may publish the follow-up or the resumed turn. */
+export function isLocalGreenDragonSuccessor(current: Room | null, candidate: Room): boolean {
+  const bound = localGreenDragonChoice(current);
+  if (!current || !bound || candidate.code !== current.code || candidate.meId !== current.meId || candidate.status !== "playing"
+    || !candidate.actionRevision || candidate.actionRevision === current.actionRevision) return false;
+  const snapshot = candidate.presentationSnapshot;
+  if (!snapshot) return false;
+  const effects = snapshot.publicCardEffects.filter((effect) => effect.effectId === "green_dragon_blade_attack_dodged"
+    && effect.rootEventId === bound.proof.rootEventId && effect.rootResolutionId === bound.proof.rootResolutionId);
+  const resumed = ["play", "play-struck"].includes(candidate.phase ?? "") && candidate.currentAction?.kind === "turn"
+    && candidate.currentAction.actorId === current.meId;
+  if (!effects.length) {
+    const dodges = snapshot.attackDodgeResponses?.filter((proof) => proof.semantics === "PROVEN"
+      && proof.interactionId === bound.proof.interactionId && proof.rootFrameId === bound.proof.rootFrameId
+      && proof.rootEventId === bound.proof.rootEventId && proof.rootResolutionId === bound.proof.rootResolutionId
+      && proof.responseEventId === bound.proof.responseEventId && proof.responseResolutionId === bound.proof.responseResolutionId
+      && proof.rootSourceId === current.meId && proof.targetId === bound.targetId && proof.responseActorId === bound.targetId) ?? [];
+    return resumed && dodges.length === 1;
+  }
+  if (effects.length !== 1) return false;
+  const effect = effects[0], material = effect.materials[0], card = effect.cards[0];
+  if (effect.semantics !== "PROVEN" || effect.effectClass !== "EFFECT" || effect.outcome !== "FOLLOW_UP_ATTACK_PLAYED"
+    || effect.activationOwnerId !== current.meId || effect.targetId !== bound.targetId
+    || effect.materials.length !== 1 || effect.cards.length !== 1 || !card || card.kind !== "Attack"
+    || material.cardId !== card.id || material.ownerId !== current.meId || material.fromZone !== "HAND" || material.toZone !== "DISCARD"
+    || !bound.selection.eligibleCardIds.includes(card.id) || candidate.myHand.some((held) => held.id === card.id)) return false;
+  const events = candidate.timeline.filter((event) => event.id === effect.eventId);
+  const event = events[0];
+  if (events.length !== 1 || event.type !== "card" || event.action !== "play" || event.presentation === false || event.privateToPlayerId
+    || event.card.id !== card.id || event.card.kind !== card.kind || event.card.suit !== card.suit || event.card.rank !== card.rank) return false;
+  const root = snapshot.rootAction, scene = snapshot.interaction, identity = snapshot.identity;
+  if (candidate.phase === "response" && root?.semantics === "PROVEN" && root.action === "ATTACK"
+    && "physicalCardKind" in root && root.physicalCardKind === "Attack" && root.playedAs === undefined
+    && root.rootEventId === effect.eventId && root.sourceId === current.meId && root.targetId === bound.targetId
+    && scene?.semantics === "PROVEN" && scene.stage === "ATTACK_RESPONSE" && identity
+    && root.interactionId === identity.interactionId && root.checkpointId === identity.checkpointId
+    && scene.interactionId === root.interactionId && scene.rootFrameId === root.rootFrameId) return true;
+  if (!resumed) return false;
+  const hits = snapshot.attackHitSettlements.filter((hit) => hit.semantics === "PROVEN" && hit.outcome === "ATTACK_DAMAGE_APPLIED"
+    && hit.rootEventId === effect.eventId && hit.rootResolutionId === event.resolutionId
+    && hit.sourceId === current.meId && hit.targetId === bound.targetId);
+  const facts = [...snapshot.publicEventFacts, ...(snapshot.retainedPublicEventFacts ?? [])].filter((fact) =>
+    fact.semantics === "PROVEN" && fact.visibility === "PUBLIC" && fact.category === "DAMAGE_APPLIED"
+    && fact.rootEventId === effect.eventId && fact.resolutionId === event.resolutionId && fact.actorId === current.meId
+    && fact.affectedPlayerIds.length === 1 && fact.affectedPlayerIds[0] === bound.targetId
+    && fact.committedOutcome?.source.kind === "damage" && fact.committedOutcome.source.cardKind === "Attack"
+    && fact.committedOutcome.changes.length === 1 && fact.committedOutcome.changes[0].kind === "DAMAGE_APPLIED"
+    && fact.committedOutcome.changes[0].playerId === bound.targetId && fact.committedOutcome.changes[0].amount === 1
+    && hits.some((hit) => hit.eventId === fact.eventId));
+  return hits.length === 1 && facts.length === 1;
+}
+
 /** Bind the server's Yin-Yang choice to the original public Attack and its target. */
 function localYinYangChoice(room: Room | null) {
   if (!localReadEnabled() || room?.status !== "playing" || room.phase !== "response"
@@ -903,7 +1009,7 @@ export function localRoomReadCapability(room: Room | null): "v1" | "local-cohere
   if (room?.status !== "playing") return undefined;
   if (isLocalBumperHarvestFinalHold(room)) return "local-coherent";
   if (localGuoJiaJudgement(room) || localGuoJiaArrival(room) || localLightningJudgement(room) || isLocalEightTrigramsWindow(room)
-    || localKirinChoice(room) || localFrostChoice(room) || localAxeChoice(room) || localTargetHandChoice(room) || localYinYangChoice(room)) return "local-coherent";
+    || localKirinChoice(room) || localFrostChoice(room) || localAxeChoice(room) || localTargetHandChoice(room) || localYinYangChoice(room) || localGreenDragonChoice(room)) return "local-coherent";
   const window = room.presentationV2?.sharedResponseWindow ?? room.presentationSnapshot?.sharedResponseWindow;
   return window?.mode === "INFLUENCING_ATTACK" || isLocalJijiangDodge(room) || isLocalJijiangDodgeDecline(room)
     || isLocalDrawTwoNegation(room) ? "local-coherent" : undefined;
