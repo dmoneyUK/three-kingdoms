@@ -693,6 +693,109 @@ function localGuoJiaArrival(room: Room | null) {
   return matches.length === 1 ? matches[0] : null;
 }
 
+/** A committed physical Attack and its public damage identify the Legacy scope. */
+function localGuoJiaLegacyDamage(room: Room | null, binding?: { rootEventId?: string; interactionId?: string; frameId?: string }) {
+  if (!localReadEnabled() || room?.status !== "playing"
+    || room.players.some((player) => player.isBot || player.isTestPlayer && !room.isTestRoom)
+    || !room.players.some((player) => player.id === room.meId && player.alive)) return null;
+  const snapshot = room.presentationSnapshot;
+  if (!snapshot) return null;
+  const facts = [...(snapshot.publicEventFacts ?? []), ...(snapshot.retainedPublicEventFacts ?? [])];
+  const matches = facts.filter((fact) => {
+    if (binding && (fact.rootEventId !== binding.rootEventId || fact.identity?.interactionId !== binding.interactionId
+      || fact.identity?.rootFrameId !== binding.frameId)) return false;
+    const outcome = fact.committedOutcome, change = outcome?.changes[0];
+    const target = room.players.find((player) => player.id === fact.affectedPlayerIds[0] && player.hero === "guo-jia" && player.alive && (player.hp ?? 0) > 0);
+    const source = room.players.find((player) => player.id === fact.actorId && player.alive);
+    if (fact.semantics !== "PROVEN" || fact.visibility !== "PUBLIC" || fact.category !== "DAMAGE_APPLIED"
+      || !target || !source || source.id === target.id || fact.affectedPlayerIds.length !== 1 || !fact.rootEventId
+      || !fact.identity?.interactionId || !fact.identity.rootFrameId || fact.frameId !== fact.identity.rootFrameId
+      || outcome?.semantics !== "PROVEN" || outcome.visibility !== "PUBLIC" || outcome.eventId !== fact.eventId
+      || outcome.rootEventId !== fact.rootEventId || outcome.identity.interactionId !== fact.identity.interactionId
+      || outcome.identity.rootFrameId !== fact.identity.rootFrameId || outcome.source.kind !== "damage"
+      || outcome.source.cardKind !== "Attack" || outcome.source.label !== "Attack" || outcome.changes.length !== 1
+      || change?.kind !== "DAMAGE_APPLIED" || change.playerId !== target.id || change.amount !== 1) return false;
+    const roots = (room.timelineHistory ?? room.timeline).filter((event) => event.id === fact.rootEventId);
+    const root = roots[0];
+    return roots.length === 1 && root.type === "card" && root.action === "play" && root.presentation !== false
+      && !root.privateToPlayerId && root.playedAs === undefined && root.card.kind === "Attack"
+      && Boolean(root.resolutionId) && (!fact.resolutionId || fact.resolutionId === root.resolutionId);
+  });
+  const scene = snapshot.interaction ?? room.presentationV2?.interactionScene;
+  const scoped = matches.length <= 1 || binding ? matches : matches.filter((fact) => scene?.semantics === "PROVEN"
+    ? fact.identity.interactionId === scene.interactionId && fact.identity.rootFrameId === scene.rootFrameId
+    : fact.eventId === snapshot.retainedPublicEvent?.eventId);
+  if (scoped.length !== 1) return null;
+  const fact = scoped[0];
+  return { fact, sourceId: fact.actorId!, targetId: fact.affectedPlayerIds[0] };
+}
+
+/** The viewer's private distribution is bound to the public damage by exact causal IDs. */
+function localGuoJiaLegacyArrival(room: Room | null) {
+  if (!room || !Number.isSafeInteger(room.serverNow)) return null;
+  const matches = room.timeline.flatMap((event) => {
+    if (event.type !== "card" || event.action !== "gain" || event.presentation !== false || event.privateToPlayerId !== room.meId) return [];
+    const proof = event.privateHandTransfer;
+    if (!proof || proof.semantics !== "PRIVATE_PROVEN" || proof.transferId !== event.id || proof.cardId !== event.card.id
+      || proof.recipientId !== room.meId || proof.sourceZone !== "distribution" || proof.destinationZone !== "hand"
+      || !proof.rootEventId || !proof.interactionId || !proof.frameId
+      || !privateProofWindowContains({ lower: room.serverNow!, upper: room.serverNow! }, proof.committedAt, proof.revealUntil, PRIVATE_HAND_REVEAL_DURATION_MS)
+      || room.serverNow! >= proof.revealUntil
+      || !room.myHand.some((card) => card.id === event.card.id && card.kind === event.card.kind
+        && card.suit === event.card.suit && card.rank === event.card.rank)) return [];
+    const damage = localGuoJiaLegacyDamage(room, proof);
+    if (!damage || proof.sourcePlayerId !== damage.targetId
+      || proof.rootResolutionId !== undefined && proof.rootResolutionId !== damage.fact.resolutionId) return [];
+    return [proof];
+  });
+  return matches.length > 0 ? matches : null;
+}
+
+function localGuoJiaLegacyWindow(room: Room | null) {
+  const damage = localGuoJiaLegacyDamage(room);
+  if (!room || !damage || room.phase !== "response" || room.currentAction?.actorId !== damage.targetId) return null;
+  const scene = room.presentationSnapshot?.interaction ?? room.presentationV2?.interactionScene;
+  if (!scene || scene.semantics !== "PROVEN" || scene.stage !== "DAMAGE"
+    || scene.interactionId !== damage.fact.identity.interactionId || scene.rootFrameId !== damage.fact.identity.rootFrameId
+    || scene.activeFrameId !== scene.rootFrameId || scene.sourceId !== damage.sourceId || scene.activeSourceId !== damage.sourceId
+    || scene.activeResolverId !== damage.targetId || scene.activeTargetIds.length !== 1 || scene.activeTargetIds[0] !== damage.targetId) return null;
+  const action = room.currentAction;
+  if (action.kind === "trigger" && action.triggerEvent === "damage_suffered") {
+    if (room.meId === damage.targetId && (!action.legalActions.includes("trigger")
+      || !action.triggerOptions?.some((option) => option.effectId === "guo_jia_legacy"))) return null;
+    return { ...damage, kind: "choice" as const };
+  }
+  if (action.kind === "card_distribution") {
+    if (room.meId === damage.targetId && (!action.legalActions.includes("trigger") || action.distribution?.cards.length !== 2)) return null;
+    return { ...damage, kind: "distribution" as const };
+  }
+  return null;
+}
+
+export function isLocalGuoJiaLegacyPostHint(current: Room | null, candidate: Room, action: string, provider: unknown): boolean {
+  const window = localGuoJiaLegacyWindow(current);
+  if (!current || !window || current.meId !== window.targetId || candidate.code !== current.code || candidate.status !== "playing"
+    || !(candidate.meId === current.meId || current.isTestController && candidate.isTestController)) return false;
+  const legal = current.currentAction?.legalActions ?? [];
+  if (window.kind === "distribution") return action === "trigger" && provider === "private_card_distribution" && legal.includes("trigger");
+  return action === "trigger" && provider === "guo_jia_legacy" && legal.includes("trigger")
+    || action === "decline_trigger" && provider === undefined && legal.includes("decline_trigger");
+}
+
+export function isLocalGuoJiaLegacySuccessor(current: Room | null, candidate: Room): boolean {
+  const window = localGuoJiaLegacyWindow(current);
+  const next = window && localGuoJiaLegacyDamage(candidate, {
+    rootEventId: window.fact.rootEventId, interactionId: window.fact.identity.interactionId, frameId: window.fact.identity.rootFrameId,
+  });
+  return Boolean(current && window && next && candidate.code === current.code && candidate.meId === current.meId
+    && candidate.status === "playing" && candidate.actionRevision && candidate.actionRevision !== current.actionRevision
+    && ["play", "play-struck"].includes(candidate.phase ?? "") && candidate.currentAction?.kind === "turn"
+    && candidate.currentAction.actorId === window.sourceId && next.sourceId === window.sourceId && next.targetId === window.targetId
+    && next.fact.eventId === window.fact.eventId && next.fact.rootEventId === window.fact.rootEventId
+    && next.fact.identity.interactionId === window.fact.identity.interactionId
+    && next.fact.identity.rootFrameId === window.fact.identity.rootFrameId);
+}
+
 /** A trigger POST is a hint; the current viewer's clocked GET owns the private arrival. */
 export function isLocalGuoJiaPostHint(current: Room | null, candidate: Room): boolean {
   return Boolean(localGuoJiaJudgement(current) && current && candidate.code === current.code
@@ -1008,7 +1111,7 @@ export function localRoomReadCapability(room: Room | null): "v1" | "local-cohere
   if (room?.status === "lobby" && !room.isTestRoom && !room.isTestController) return "v1";
   if (room?.status !== "playing") return undefined;
   if (isLocalBumperHarvestFinalHold(room)) return "local-coherent";
-  if (localGuoJiaJudgement(room) || localGuoJiaArrival(room) || localLightningJudgement(room) || isLocalEightTrigramsWindow(room)
+  if (localGuoJiaJudgement(room) || localGuoJiaArrival(room) || localGuoJiaLegacyWindow(room) || localGuoJiaLegacyArrival(room) || localLightningJudgement(room) || isLocalEightTrigramsWindow(room)
     || localKirinChoice(room) || localFrostChoice(room) || localAxeChoice(room) || localTargetHandChoice(room) || localYinYangChoice(room) || localGreenDragonChoice(room)) return "local-coherent";
   const window = room.presentationV2?.sharedResponseWindow ?? room.presentationSnapshot?.sharedResponseWindow;
   return window?.mode === "INFLUENCING_ATTACK" || isLocalJijiangDodge(room) || isLocalJijiangDodgeDecline(room)

@@ -5,7 +5,7 @@ import { resolveTestControllerHeroViewer, RoomCommandGateway } from "../app/room
 import { RoomSessionStore } from "../app/room-session/room-session-store.ts";
 import { estimateRoomClock } from "../app/room-session/room-clock.ts";
 import { isLocalFrostPending, isLocalFrostPostHint, isLocalFrostSuccessor, isLocalDrawTwoPostHint, isLocalDrawTwoSuccessor, isLocalEightTrigramsPostHint, isLocalEightTrigramsResponsePostHint, isLocalEightTrigramsResponseSuccessor, isLocalEightTrigramsSuccessor, isLocalJijiangDamagePostHint, isLocalJijiangDamageSuccessor, isLocalJijiangDodgeSuccessor, isLocalLightningPostHint, isLocalLightningSuccessor, localRoomReadCapability, isLocalKirinPending, isLocalKirinPostHint, isLocalKirinSuccessor } from "../app/room-session/local-room-read-capability.ts";
-import { isLocalGreenDragonPostHint, isLocalGreenDragonSuccessor } from "../app/room-session/local-room-read-capability.ts";
+import { isLocalGuoJiaLegacyPostHint, isLocalGuoJiaLegacySuccessor, isLocalGreenDragonPostHint, isLocalGreenDragonSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalYinYangPostHint, isLocalYinYangSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalTargetHandPostHint, isLocalTargetHandSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalAxePending, isLocalAxePostHint, isLocalAxeSuccessor } from "../app/room-session/local-room-read-capability.ts";
@@ -1080,7 +1080,7 @@ function v1Response({ status = 200, value = room(), headers = {}, onJson } = {})
   return response;
 }
 
-function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherentResult, retainLocalAxeResult, canRefreshLocalAxeFromPost, canWaitForLocalAxeRead, allowLegacyDrawTwoRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalEquipmentFromPost, canRefreshLocalTargetHandFromPost, canRefreshLocalYinYangFromPost, canRefreshLocalGreenDragonFromPost, canWaitForLocalEquipmentRead } = {}) {
+function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherentResult, retainLocalAxeResult, canRefreshLocalAxeFromPost, canWaitForLocalAxeRead, allowLegacyDrawTwoRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalEquipmentFromPost, canRefreshLocalTargetHandFromPost, canRefreshLocalYinYangFromPost, canRefreshLocalGreenDragonFromPost, canRefreshLocalGuoJiaLegacyFromPost, canWaitForLocalEquipmentRead } = {}) {
   const steps = [];
   const requests = [];
   const roomCalls = [];
@@ -1111,6 +1111,7 @@ function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherent
     canRefreshLocalTargetHandFromPost,
     canRefreshLocalYinYangFromPost,
     canRefreshLocalGreenDragonFromPost,
+    canRefreshLocalGuoJiaLegacyFromPost,
     canWaitForLocalEquipmentRead,
     storage: () => storage,
     now: () => wall,
@@ -2521,6 +2522,86 @@ test("local Green Dragon choices publish only the proven follow-up or resumed tu
       assert.equal(h.store.getSnapshot().actionRevision, successor.actionRevision);
       assert.ok(h.store.getClockSnapshot());
     }
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else delete globalThis.document;
+  }
+});
+
+test("local Guo Jia Legacy uses the viewer's clocked private distribution and resumes", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { body: { dataset: { wtkLocalRoomRead: "v1" } } } });
+  try {
+    const attack = { id: "attack", kind: "Attack", suit: "♠", rank: "A" };
+    const card = { id: "arrival", kind: "Dodge", suit: "♥", rank: "2" };
+    const identity = { interactionId: "interaction", rootFrameId: "frame", checkpointId: "checkpoint", presentationRevision: 2 };
+    const fact = { semantics: "PROVEN", visibility: "PUBLIC", category: "DAMAGE_APPLIED", eventId: "damage",
+      rootEventId: "root", resolutionId: "resolution", frameId: "frame", identity, actorId: "source", affectedPlayerIds: ["guo"],
+      committedOutcome: { semantics: "PROVEN", visibility: "PUBLIC", eventId: "damage", rootEventId: "root", identity,
+        source: { kind: "damage", label: "Attack", cardKind: "Attack" },
+        changes: [{ kind: "DAMAGE_APPLIED", playerId: "guo", amount: 1 }] } };
+    const root = { type: "card", id: "root", resolutionId: "resolution", action: "play", card: attack };
+    const players = [{ id: "source", name: "Source", alive: true, hp: 4, isTestPlayer: true, equipmentCards: [] },
+      { id: "guo", name: "Guo", hero: "guo-jia", alive: true, hp: 2, isTestPlayer: true, equipmentCards: [] }];
+    const current = room("ABCDE", "guo", { isTestRoom: true, isTestController: true, phase: "response", players,
+      myHand: [], actionRevision: "choice", serverNow: wireNow, timeline: [root],
+      currentAction: { version: 3, kind: "trigger", actorId: "guo", triggerEvent: "damage_suffered",
+        legalActions: ["trigger", "decline_trigger"], triggerOptions: [{ effectId: "guo_jia_legacy", label: "Legacy", selection: null }] },
+      presentationSnapshot: { publicEventFacts: [fact], interaction: { semantics: "PROVEN", stage: "DAMAGE",
+        interactionId: "interaction", rootFrameId: "frame", activeFrameId: "frame", sourceId: "source",
+        activeSourceId: "source", activeResolverId: "guo", activeTargetIds: ["guo"] } } });
+    const distribution = { ...current, actionRevision: "distribution", currentAction: { version: 3, kind: "card_distribution",
+      actorId: "guo", legalActions: ["trigger"], distribution: { cards: [card, { ...card, id: "other-card" }], eligibleRecipientIds: ["source", "guo"] } } };
+    const arrival = { type: "card", id: "transfer", action: "gain", presentation: false, privateToPlayerId: "guo", card,
+      privateHandTransfer: { semantics: "PRIVATE_PROVEN", transferId: "transfer", cardId: card.id, recipientId: "guo",
+        sourceZone: "distribution", sourcePlayerId: "guo", destinationZone: "hand", committedAt: wireNow - 10,
+        revealUntil: wireNow + 2990, rootEventId: "root", interactionId: "interaction", frameId: "frame" } };
+    const resumed = { ...current, phase: "play-struck", actionRevision: "resumed", myHand: [card], timeline: [root, arrival],
+      currentAction: { version: 3, kind: "turn", actorId: "source", legalActions: [] },
+      presentationSnapshot: { publicEventFacts: [], retainedPublicEventFacts: [fact] } };
+    assert.equal(localRoomReadCapability(current), "local-coherent");
+    assert.equal(localRoomReadCapability({ ...current, presentationSnapshot: { ...current.presentationSnapshot,
+      interaction: { ...current.presentationSnapshot.interaction, interactionId: "other" } } }), undefined);
+    assert.equal(localRoomReadCapability(distribution), "local-coherent");
+    assert.equal(localRoomReadCapability(resumed), "local-coherent");
+    assert.equal(localRoomReadCapability({ ...resumed, timeline: [root, { ...arrival, privateHandTransfer: { ...arrival.privateHandTransfer, frameId: "other" } }] }), undefined);
+    assert.equal(isLocalGuoJiaLegacyPostHint(current, current, "trigger", "guo_jia_legacy"), true);
+    assert.equal(isLocalGuoJiaLegacyPostHint(distribution, current, "trigger", "private_card_distribution"), true);
+    assert.equal(isLocalGuoJiaLegacySuccessor(distribution, resumed), true);
+    const otherCurrent = { ...current, meId: "source", myHand: [], currentAction: {
+      version: 3, kind: "trigger", actorId: "guo", triggerEvent: "damage_suffered", legalActions: [] } };
+    const otherResumed = { ...resumed, meId: "source", myHand: [card], timeline: [root, { ...arrival,
+      privateToPlayerId: "source", privateHandTransfer: { ...arrival.privateHandTransfer, recipientId: "source" } }] };
+    assert.equal(localRoomReadCapability(otherCurrent), "local-coherent");
+    assert.equal(localRoomReadCapability(otherResumed), "local-coherent");
+    assert.equal(isLocalGuoJiaLegacyPostHint(otherCurrent, otherResumed, "trigger", "guo_jia_legacy"), false);
+    const olderFact = { ...fact, eventId: "older-damage", rootEventId: "older-root",
+      identity: { ...identity, interactionId: "older-interaction", rootFrameId: "older-frame" }, frameId: "older-frame",
+      committedOutcome: { ...fact.committedOutcome, eventId: "older-damage", rootEventId: "older-root" } };
+    const olderRoot = { ...root, id: "older-root" };
+    assert.equal(localRoomReadCapability({ ...otherResumed, timeline: [olderRoot, ...otherResumed.timeline],
+      presentationSnapshot: { publicEventFacts: [], retainedPublicEventFacts: [olderFact, fact] } }), "local-coherent");
+    const h = v1Harness({ readCapability: (candidate) => localRoomReadCapability(candidate ?? h.store.getSnapshot()),
+      canRefreshLocalGuoJiaLegacyFromPost: (before, after, _view, action, provider) => isLocalGuoJiaLegacyPostHint(before, after, action, provider),
+      retainLocalCoherentResult: (candidate) => isLocalGuoJiaLegacySuccessor(h.store.getSnapshot(), candidate) });
+    h.queue(json(current)); assert.ok(await h.gateway.restoreSavedSession());
+    h.queue(v1Response({ value: current })); assert.ok(await h.gateway.refresh());
+    for (const [provider, successor] of [["guo_jia_legacy", distribution], ["private_card_distribution", resumed]]) {
+      const before = h.store.getSnapshot(), count = h.roomCalls.length, fresh = deferred();
+      h.queue(json({ room: { ...before, meId: "source" } }), () => fresh.promise);
+      const command = h.gateway.command({ action: "trigger", name: "Guo", code: "ABCDE", room: before, extra: { providerId: provider } });
+      await nextTurn();
+      try {
+        assert.equal(h.store.getSnapshot(), before);
+        assert.equal(h.roomCalls.length, count);
+        assert.equal(h.store.getClockSnapshot(), null);
+        assert.deepEqual([h.requests.at(-1).mode, h.requests.at(-1).tag], ["v1", null]);
+      } finally { fresh.resolve(v1Response({ value: successor })); }
+      assert.equal(await command, true);
+      assert.equal(h.roomCalls.length, count + 1);
+      assert.ok(h.store.getClockSnapshot());
+    }
+    assert.equal(h.store.getSnapshot().myHand[0].id, card.id);
   } finally {
     if (previous) Object.defineProperty(globalThis, "document", previous);
     else delete globalThis.document;
