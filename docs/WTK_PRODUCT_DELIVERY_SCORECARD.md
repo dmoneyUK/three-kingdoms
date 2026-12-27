@@ -1,6 +1,6 @@
 # WTK 产品交付清单与进度
 
-**R2 · 2026-12-27 · 基线 Main e11c3ba5**
+**R2 · 2026-12-27 · 基线 Main 26ce3345**
 
 本清单衡量现有 Master 路线图的独立交付结果。原 53 个 AI 和 19 个 UX 技术项仍作为设计与执行合同，不再用其整项关闭数代表产品进度。清单把已交付的有限行为和剩余范围分开，技术项映射见文末。
 
@@ -42,7 +42,7 @@ R1 的 31.6% 是整项完成率。R2 新增覆盖率，展示整项尚未关闭�
 | AI-11 | **公共牌池与牌序选择**。五谷丰登、分配和调整牌序按实际可用牌与合法选择提交，剩余牌和回合正确。 | 推进中 | [#122](https://github.com/dmoneyUK/three-kingdoms/pull/122) 已覆盖选定 Human/Test 五谷丰登的无懈、选牌和收尾。分配与牌序仍待完成。 |
 | AI-12 | **郭嘉取得延时判定牌后继续**。Human/Test 中乐不思蜀与未命中的闪电完成真实回合交接、判定与合法替换，郭嘉可取或放，随后继续回合。 | 已合入 | [#105](https://github.com/dmoneyUK/three-kingdoms/pull/105) |
 | AI-13 | **其他判定与判定后继**。其他实际适用的判定，包括八卦和闪电命中，按原规则处理替换、去向及后续效果。 | 推进中 | [#105](https://github.com/dmoneyUK/three-kingdoms/pull/105) 已覆盖郭嘉限定延时判定，已计入 AI-12。[#113](https://github.com/dmoneyUK/three-kingdoms/pull/113) 覆盖闪电非濒死命中与恢复，[#117](https://github.com/dmoneyUK/three-kingdoms/pull/117) 覆盖普通八卦红黑与闪电最终判定展示。其他用途及嵌套、濒死仍待完成。 |
-| AI-14 | **伤害与伤害前反应**。实际伤害、转移、防止及武器反应按合法选择生效，进入正确的伤害或后续阶段。 | 推进中 | [#110](https://github.com/dmoneyUK/three-kingdoms/pull/110) 已合入激将后合法不出闪、普通命中失去 1 点体力并恢复出牌。[#119](https://github.com/dmoneyUK/three-kingdoms/pull/119) 已覆盖单目标非濒死麒麟弓选择与伤害恢复。其他伤害修正、转移、防止与武器技能反应仍待完成。 |
+| AI-14 | **伤害与伤害前反应**。实际伤害、转移、防止及武器反应按合法选择生效，进入正确的伤害或后续阶段。 | 推进中 | [#110](https://github.com/dmoneyUK/three-kingdoms/pull/110) 已合入激将后合法不出闪、普通命中失去 1 点体力并恢复出牌。[#119](https://github.com/dmoneyUK/three-kingdoms/pull/119) 已覆盖单目标非濒死麒麟弓选择与伤害恢复。[#125](https://github.com/dmoneyUK/three-kingdoms/pull/125) 已覆盖限定普通伤害的寒冰剑防止及闪避后的贯石斧追击选择。其他伤害修正、转移、防止与武器技能反应仍待完成。 |
 | AI-15 | **装备与伤害触发技能**。装备离手、锦囊使用和伤害点上的适用技能按真实选择支付、触发并继续。 | 待前置 | 完成已列技能的强制与可选后继，排除 AI-05 已计分部分。 |
 | AI-16 | **猜牌与回复后技能**。猜牌、回合开始与回复后相关技能根据真实结果转移牌或继续原有流程。 | 待前置 | 交付猜牌、回复及手牌变化的剩余适用后继。 |
 | AI-17 | **濒死、救援与游戏结束**。濒死时合法救援或放弃后，按实际存活状态恢复、判定死亡或结束游戏。 | 待前置 | 完成救援选择、死亡及其后继，不重复支付或判定。 |
@@ -84,7 +84,7 @@ R1 的 31.6% 是整项完成率。R2 新增覆盖率，展示整项尚未关闭�
 | AI-10 | — | 顺手牵羊合法转移目标牌 / 过河拆桥合法弃置目标牌 / 借刀杀人出杀或交武器后继续 | 0/3 |
 | AI-11 | [五谷丰登依座位选择并收尾](https://github.com/dmoneyUK/three-kingdoms/pull/122) | 分配牌池按合法归属提交 / 调整牌序后按真实顺序继续 | 1/3 |
 | AI-13 | [闪电非濒死命中后恢复](https://github.com/dmoneyUK/three-kingdoms/pull/113) / [普通八卦红黑判定及闪电最终判定展示](https://github.com/dmoneyUK/three-kingdoms/pull/117) | 其他适用判定及嵌套、濒死后继 | 2/3 |
-| AI-14 | [激将普通非濒死命中后恢复](https://github.com/dmoneyUK/three-kingdoms/pull/110) / [麒麟弓选择后继续原伤害](https://github.com/dmoneyUK/three-kingdoms/pull/119) | 其他伤害修正、转移与防止 / 其余武器和技能伤害反应 | 2/4 |
+| AI-14 | [激将普通非濒死命中后恢复](https://github.com/dmoneyUK/three-kingdoms/pull/110) / [麒麟弓选择后继续原伤害](https://github.com/dmoneyUK/three-kingdoms/pull/119) | 其他伤害修正、转移与防止 / 其余武器和技能伤害反应（[#125](https://github.com/dmoneyUK/three-kingdoms/pull/125) 已覆盖限定寒冰剑和贯石斧，组内其余范围仍待完成） | 2/4 |
 | AI-15 | — | 装备离手触发技能 / 锦囊使用触发技能 / 伤害触发技能 | 0/3 |
 | AI-16 | — | 猜牌后转移或继续 / 回合开始与回复后技能 / 相关手牌变化后的技能后继 | 0/3 |
 | AI-17 | — | 濒死时合法救援 / 放弃救援后的死亡处理 / 胜负与游戏结束 | 0/3 |
