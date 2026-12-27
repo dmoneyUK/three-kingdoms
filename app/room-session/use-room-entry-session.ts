@@ -4,6 +4,7 @@ import { runSharedResponseExpiryAttempt } from "../../game/shared-response-expir
 import { shouldAcceptPublicPresentationTurn, type PublicPresentationTurnViewer } from "../../game/public-presentation-turn";
 import type { Room } from "./room-contracts";
 import { isLocalDrawTwoNegation, isLocalDrawTwoPostHint, isLocalDrawTwoSuccessor, isLocalEightTrigramsPostHint, isLocalEightTrigramsResponsePostHint, isLocalEightTrigramsResponseSuccessor, isLocalEightTrigramsSuccessor, isLocalEightTrigramsWindow, isLocalGuoJiaPostHint, isLocalGuoJiaSuccessor, isLocalJijiangDamagePostHint, isLocalJijiangDamageSuccessor, isLocalJijiangDodge, isLocalJijiangDodgeSuccessor, isLocalLightningPostHint, isLocalLightningSuccessor, localRoomReadCapability, isLocalKirinPending, isLocalKirinPostHint, isLocalKirinSuccessor, isLocalBumperHarvestFinalHold, isLocalBumperHarvestSuccessor, localBumperHarvestFinalHoldIdentity, isLocalFrostPending, isLocalFrostPostHint, isLocalFrostSuccessor } from "./local-room-read-capability";
+import { isLocalAxePending, isLocalAxePostHint, isLocalAxeSuccessor } from "./local-room-read-capability";
 import { resolveTestControllerHeroViewer, RoomCommandGateway, type RoomSessionView, type TestControllerHeroViewerReturn } from "./room-command-gateway";
 import { RoomSessionStore, useRoomActionClock, type RoomActionClock } from "./room-session-store";
 import { reducePublicGameHistory } from "./public-game-history";
@@ -177,6 +178,28 @@ export function useRoomEntrySession(): RoomEntrySession {
           && view.viewerId === current.meId && pair.sessionView.epoch === view.epoch
           && pair.sessionView.instance === view.instance && pair.sessionView.viewerId === view.viewerId
           && (isLocalKirinPending(current, candidate) || isLocalFrostPending(current, candidate)));
+      },
+      canRefreshLocalAxeFromPost: (current, candidate, view) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        return pair.room === current && view.active && Boolean(view.instance) && view.roomCode === current.code
+          && view.viewerId === current.meId && pair.sessionView.epoch === view.epoch
+          && pair.sessionView.instance === view.instance && pair.sessionView.viewerId === view.viewerId
+          && isLocalAxePostHint(current, candidate);
+      },
+      canWaitForLocalAxeRead: (candidate, view) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        const current = pair.room;
+        return Boolean(current && view.active && view.instance && view.roomCode === current.code
+          && view.viewerId === current.meId && pair.sessionView.epoch === view.epoch
+          && pair.sessionView.instance === view.instance && pair.sessionView.viewerId === view.viewerId
+          && isLocalAxePending(current, candidate));
+      },
+      retainLocalAxeResult: (candidate, view, intent, revision) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        return Boolean(pair.room?.actionRevision === revision && view.instance && view.active
+          && view.viewerId === pair.room?.meId && view.roomCode === pair.room?.code
+          && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
+          && pair.sessionView.viewerId === view.viewerId && isLocalAxeSuccessor(pair.room, candidate, intent));
       },
       retainLocalCoherentResult: (candidate, view) => {
         const pair = roomSessionStore.getPairedSnapshot();
