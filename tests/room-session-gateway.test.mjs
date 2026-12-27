@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { resolveTestControllerHeroViewer, RoomCommandGateway } from "../app/room-session/room-command-gateway.ts";
 import { RoomSessionStore } from "../app/room-session/room-session-store.ts";
 import { estimateRoomClock } from "../app/room-session/room-clock.ts";
-import { localRoomReadCapability } from "../app/room-session/local-room-read-capability.ts";
+import { isLocalJijiangDodgeSuccessor, localRoomReadCapability } from "../app/room-session/local-room-read-capability.ts";
 import { reducePublicGameHistory } from "../app/room-session/public-game-history.ts";
 import {
   decideRoomReadResponse,
@@ -1781,4 +1781,50 @@ test("local DrawTwo legacy probe keeps the authorized legacy session usable", as
   h.queue(json(current));
   assert.ok(await h.gateway.refresh());
   assert.equal(h.requests.at(-1).mode, null);
+});
+
+test("local Jijiang physical Dodge waits for the same scoped successor read", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { body: { dataset: { wtkLocalRoomRead: "v1" } } } });
+  try {
+    const root = { semantics: "PROVEN", action: "ATTACK", interactionId: "interaction", checkpointId: "checkpoint",
+      rootFrameId: "frame", rootEventId: "attack", sourceId: "lord", physicalActorId: "helper", targetId: "target" };
+    const current = room("ABCDE", "target", { actionRevision: "attack-revision",
+      currentAction: { version: 3, kind: "response", actorId: "target", requirement: "dodge", legalActions: ["respond"],
+        options: [{ providerId: "card", satisfies: "dodge", activation: "implicit", label: "Dodge",
+          selection: { type: "cards", min: 1, max: 1, eligibleCardIds: ["dodge"] } }] },
+      presentationSnapshot: { identity: { interactionId: "interaction", checkpointId: "checkpoint" }, rootAction: root,
+        sharedResponseContributions: [{ semantics: "PROVEN", mode: "INFLUENCING_ATTACK", eventId: "attack", windowId: "window",
+          actorId: "helper", requesterId: "lord", targetId: "target", effectiveKind: "Attack", cardIds: ["attack-card"] }] } });
+    const proof = { semantics: "PROVEN", counterRelation: "BLOCKS_TARGET_EFFECT", interactionId: "interaction", rootFrameId: "frame",
+      rootEventId: "attack", rootSourceId: "lord", targetId: "target", responseActorId: "target", rootCardKind: "Attack",
+      responseCardKind: "Dodge", responseEventId: "dodge-event", rootResolutionId: "resolution", responseResolutionId: "resolution" };
+    const successor = room("ABCDE", "target", { actionRevision: "after-dodge", currentAction: { version: 3, kind: "turn", actorId: "lord", legalActions: [] },
+      presentationSnapshot: { attackDodgeResponses: [proof] } });
+    assert.equal(localRoomReadCapability(current), "local-coherent");
+    assert.equal(isLocalJijiangDodgeSuccessor(current, successor), true);
+    assert.equal(isLocalJijiangDodgeSuccessor(current, { ...successor, meId: "other" }), false);
+    assert.equal(isLocalJijiangDodgeSuccessor(current, { ...successor, presentationSnapshot: {
+      attackDodgeResponses: [{ ...proof, rootEventId: "other" }],
+    } }), false);
+    const h = v1Harness({ readCapability: (candidate) => localRoomReadCapability(candidate ?? h.store.getSnapshot()),
+      retainLocalCoherentResult: (candidate, view) => Boolean(view.instance && view.viewerId === h.store.getSnapshot()?.meId
+        && view.roomCode === h.store.getSnapshot()?.code) && isLocalJijiangDodgeSuccessor(h.store.getSnapshot(), candidate) });
+    h.queue(json(current));
+    await h.gateway.restoreSavedSession();
+    h.queue(v1Response({ value: current }));
+    await h.gateway.refresh();
+    const before = h.roomCalls.length;
+    h.queue(json({ room: successor }), v1Response({ value: successor }));
+    assert.equal(await h.gateway.command({ action: "respond", name: "Player One", code: "ABCDE", room: current }), true);
+    assert.equal(h.roomCalls.length, before + 1);
+    assert.equal(h.roomCalls.at(-1).source, "poll");
+    assert.equal(h.store.getSnapshot().actionRevision, "after-dodge");
+    assert.ok(h.store.getClockSnapshot());
+    assert.equal(h.gateway.hasLocalCoherentResult, true);
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else delete globalThis.document;
+  }
+
 });

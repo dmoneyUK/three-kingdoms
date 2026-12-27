@@ -77,8 +77,8 @@ export type RoomCommandGatewayOptions<TRoom extends RoomSessionRoom> = {
   monotonicNow?: () => number;
   /** Local coherent reads require an advertised clock and never use conditional responses. */
   readCapability?: "v1" | ((room?: TRoom | null) => RoomReadCapability | undefined);
-  /** Retain the selected local DrawTwo result until its successor revision changes. */
-  retainLocalCoherentResult?: (room: TRoom) => boolean;
+  /** Retain a selected local result within its current session until its revision changes. */
+  retainLocalCoherentResult?: (room: TRoom, view: RoomSessionView) => boolean;
   allowLegacyDrawTwoRead?: (room: TRoom | null | undefined) => boolean;
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
@@ -569,7 +569,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
             const retainResult = mode === "local-coherent" && !roomMode && interpreted.kind === "candidate-body"
               && capture.instance === instance
               && room.status === "playing" && typeof room.actionRevision === "string" && Boolean(room.actionRevision)
-              && Boolean(this.retainLocalCoherentResult?.(room));
+              && Boolean(this.retainLocalCoherentResult?.(room, this.view));
             if (mode === "local-coherent" && !roomMode && !retainResult) {
               this.activateSession(capture.code, capture.token, capture.viewerId, true);
               return await this.refresh({ forceFresh: true, reason: "read-mode-retired" });
@@ -953,7 +953,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
         if (bootstrap && !nextToken) throw new Error("The game server returned an invalid session. Please try again.");
         const deferResult = hadLocalCoherentRead && !this.readMode(room) && room.status === "playing"
           && room.code === capture.code && room.meId === capture.viewerId && targetViewer === capture.viewerId
-          && nextToken === capture.token && Boolean(this.retainLocalCoherentResult?.(room));
+          && nextToken === capture.token && Boolean(this.retainLocalCoherentResult?.(room, this.view));
         if (deferResult) {
           // Only the authorized fresh GET may publish the successor and its clock.
           publishRoom = false;
