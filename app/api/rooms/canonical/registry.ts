@@ -1514,6 +1514,12 @@ function submissionAllowed(snapshot: CanonicalSnapshot, input: Extract<Canonical
     || !Array.isArray(pending[eligibleKey]) || !(pending[eligibleKey] as unknown[]).includes(input.actorId)
     || input.kind === "w07_negation_submission" && player.alive !== 1
     || typeof player.token_hash !== "string" || !input.tokenHash || player.token_hash !== input.tokenHash) return false;
+  // Only these windows have a protected settlement path in this scope.
+  const continuation = pending.continuation as Record<string, unknown> | undefined;
+  const effect = continuation?.effect as Record<string, unknown> | undefined;
+  if (input.kind === "w07_shared_submission" && continuation?.mode !== "INFLUENCING_ATTACK"
+    || input.kind === "w07_negation_submission" && effect?.kind !== "draw_two"
+    || snapshot.work.length !== 0 || snapshot.scheduler !== null) return false;
   const response = responseForCanonicalSubmission(pending, player);
   if (!response) return false;
   const choice = privateChoice(input.choice);
