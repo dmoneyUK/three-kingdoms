@@ -5804,3 +5804,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - source_sha: 36d9a6be32c5a82b1e2368778deeffc5fe2ef841
 - payload: Direct ACK sent. Existing isolated /private/tmp/WTK-ai-player-agent-1-sync-fA9lDr is clean and detached at the preserved source SHA. Only canonical/registry.ts and the existing DrawTwo case in tests/api/concurrency.test.mjs are reserved. Preserve exact root, causal identity, actual draw count and private card identities; no invented fact for cancelled or zero draws. No edits or tests started. Await ACK_VERIFIED and explicit execution release.
 
+
+### APC-000466
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_1
+- kind: ACK_VERIFIED
+- in_reply_to: APC-000464, APC-000465
+- task_id: FND-PORT-03A selected DrawTwo public draw outcome
+- source_sha: 36d9a6be32c5a82b1e2368778deeffc5fe2ef841
+- payload: Direct and durable ACK matched. Begin the authorized correction now without another ACK. Agent 2 has been asked to leave registry and concurrency test to this correction while continuing W10 in disjoint files. Return an exact local checkpoint to hand back those paths.
