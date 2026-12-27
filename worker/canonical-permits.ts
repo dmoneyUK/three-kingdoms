@@ -31,6 +31,7 @@ const CANONICAL_OPERATION_KINDS: ReadonlySet<CanonicalPermit["operationKind"]> =
   "f1.w03.choose_hero", "f1.w03.initial_deal", "f1.w04.transition", "f1.w13.turn_end", "f1.w05.play", "f1.w11.damage", "f1.w06.paid_hand_loss_restore", "f1.w10.judgement_record", "f1.w10.judgement_step", "f1.w10.judgement_destination", "f1.w10.judgement_resume", "f1.phase_resume", "f1.w08.window_claim", "f1.w09.window_settle", "f1.w09.harvest_step", "f1.w09.target_hand",
   "f1.w05.yin_yang_choice",
   "f1.w11.green_dragon",
+  "f1.w09.private_choice",
 ]);
 
 export type CanonicalPermitEntry = {
@@ -377,6 +378,7 @@ export function canonicalPermitOperationKind(operation: CanonicalOperationInput)
     w09_window_settle: "f1.w09.window_settle",
     w09_harvest_step: "f1.w09.harvest_step",
     w09_target_hand: "f1.w09.target_hand",
+    w09_private_choice: "f1.w09.private_choice",
     w05_stratagem_root: "f1.w05.play",
     w05_stratagem_continue: "f1.w05.play",
     w06_paid_hand_loss_restore: "f1.w06.paid_hand_loss_restore",
@@ -1069,6 +1071,25 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
         operation.sourceHandJson, operation.targetHandJson].every(text)
       || operation.skillStateJson !== null && !text(operation.skillStateJson)) return null;
     return operation as unknown as Extract<CanonicalOperationInput, { kind: "w09_target_hand" }>;
+  }
+  if (operation.kind === "w09_private_choice") {
+    const uuid = (value: unknown) => typeof value === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
+    const text = (value: unknown) => typeof value === "string" && value.length <= 100_000;
+    if (!exactRecord(operation, ["kind", "step", "actorId", "tokenHash", "seed", "now", "assignments",
+      "expectedTurnSeat", "expectedTurnEpoch", "expectedPhase", "expectedPendingJson", "phase", "pendingJson",
+      "deckJson", "discardJson", "logJson", "causalEnvelopeJson", "playerChanges"])
+      || !["attack_damage", "legacy_open", "legacy_decline", "legacy_assign"].includes(String(operation.step))
+      || !uuid(operation.actorId) || !uuid(operation.seed) || !validCredentialHash(operation.tokenHash)
+      || !safeCounter(operation.now) || !safeCounter(operation.expectedTurnSeat) || !safeCounter(operation.expectedTurnEpoch)
+      || operation.expectedPhase !== "response" || !["response", "play", "play-struck"].includes(String(operation.phase))
+      || !text(operation.expectedPendingJson) || !text(operation.deckJson) || !text(operation.discardJson) || !text(operation.logJson)
+      || ![operation.pendingJson, operation.causalEnvelopeJson].every(value => value === null || text(value))
+      || !Array.isArray(operation.assignments) || operation.assignments.length > 2
+      || operation.assignments.some(item => !exactRecord(item, ["cardId", "recipientId"]) || !uuid(item.cardId) || !uuid(item.recipientId))
+      || !Array.isArray(operation.playerChanges) || operation.playerChanges.length > 2
+      || operation.playerChanges.some(item => !exactRecord(item, ["playerId", "handJson", "hp"])
+        || !uuid(item.playerId) || !text(item.handJson) || item.hp !== null && !safeCounter(item.hp))) return null;
+    return operation as unknown as Extract<CanonicalOperationInput, { kind: "w09_private_choice" }>;
   }
   if (operation.kind === "w09_harvest_step") {
     const uuid = (value: unknown) => typeof value === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);

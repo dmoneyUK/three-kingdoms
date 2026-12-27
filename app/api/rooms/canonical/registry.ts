@@ -85,6 +85,7 @@ const OPERATION_KIND: Record<CanonicalOperationInput["kind"], CanonicalOperation
   w09_window_settle: "f1.w09.window_settle",
   w09_harvest_step: "f1.w09.harvest_step",
   w09_target_hand: "f1.w09.target_hand",
+  w09_private_choice: "f1.w09.private_choice",
   w05_stratagem_root: "f1.w05.play",
   w05_stratagem_continue: "f1.w05.play",
   w06_paid_hand_loss_restore: "f1.w06.paid_hand_loss_restore",
@@ -2786,6 +2787,12 @@ async function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPe
     return bound && canonicalJson(bound) === canonicalJson(input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
   }
   if (input.kind === "w10_judgement_record") return canonicalJudgementRecordAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
+  if (input.kind === "w09_private_choice") {
+    const { buildCanonicalPrivateChoice } = await import("../route");
+    const expected = buildCanonicalPrivateChoice(snapshot, input.step, input.actorId, input.tokenHash,
+      input.seed, input.now, input.assignments);
+    return expected && canonicalJson(expected) === canonicalJson(input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
+  }
   if (input.kind === "w09_harvest_step") {
     const { buildCanonicalHarvestStep } = await import("../route");
     const expected = buildCanonicalHarvestStep(snapshot, input.step, input.actorId, input.tokenHash,
@@ -3142,7 +3149,7 @@ function digestSnapshot(snapshot: CanonicalSnapshot, permit: CanonicalPermit): u
 }
 
 function normalizedInput(input: CanonicalOperationInput): unknown {
-  if (input.kind === "w11_green_dragon" || input.kind === "w05_yin_yang_choice" || input.kind === "w11_yin_yang_damage" || input.kind === "w05_influencing_attack" || input.kind === "w08_window_claim" || input.kind === "w11_jijiang_damage" || input.kind === "w11_kirin" || input.kind === "w09_harvest_step" || input.kind === "w11_frost" || input.kind === "w11_axe" || input.kind === "w09_target_hand") return { ...input };
+  if (input.kind === "w09_private_choice" || input.kind === "w11_green_dragon" || input.kind === "w05_yin_yang_choice" || input.kind === "w11_yin_yang_damage" || input.kind === "w05_influencing_attack" || input.kind === "w08_window_claim" || input.kind === "w11_jijiang_damage" || input.kind === "w11_kirin" || input.kind === "w09_harvest_step" || input.kind === "w11_frost" || input.kind === "w11_axe" || input.kind === "w09_target_hand") return { ...input };
   if (input.kind === "w09_window_settle") return { ...input, playerChanges: input.playerChanges.map(change => ({ ...change })) };
   if (input.kind === "w06_paid_hand_loss_restore" || input.kind === "w10_judgement_record") return omitFields(input, ["tokenHash"]);
   if (input.kind === "w10_judgement_step") return omitFields(input, ["tokenHash"]);
