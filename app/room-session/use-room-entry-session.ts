@@ -3,7 +3,7 @@ import type { GameplayAction } from "../../game/protocol.js";
 import { runSharedResponseExpiryAttempt } from "../../game/shared-response-expiry";
 import { shouldAcceptPublicPresentationTurn, type PublicPresentationTurnViewer } from "../../game/public-presentation-turn";
 import type { Room } from "./room-contracts";
-import { isLocalDrawTwoNegation, isLocalDrawTwoPostHint, isLocalDrawTwoSuccessor, isLocalEightTrigramsPostHint, isLocalEightTrigramsResponsePostHint, isLocalEightTrigramsResponseSuccessor, isLocalEightTrigramsSuccessor, isLocalEightTrigramsWindow, isLocalGuoJiaPostHint, isLocalGuoJiaSuccessor, isLocalJijiangDamagePostHint, isLocalJijiangDamageSuccessor, isLocalJijiangDodge, isLocalJijiangDodgeSuccessor, isLocalLightningPostHint, isLocalLightningSuccessor, localRoomReadCapability, isLocalKirinPending, isLocalKirinPostHint, isLocalKirinSuccessor, isLocalBumperHarvestFinalHold, isLocalBumperHarvestSuccessor, localBumperHarvestFinalHoldIdentity } from "./local-room-read-capability";
+import { isLocalDrawTwoNegation, isLocalDrawTwoPostHint, isLocalDrawTwoSuccessor, isLocalEightTrigramsPostHint, isLocalEightTrigramsResponsePostHint, isLocalEightTrigramsResponseSuccessor, isLocalEightTrigramsSuccessor, isLocalEightTrigramsWindow, isLocalGuoJiaPostHint, isLocalGuoJiaSuccessor, isLocalJijiangDamagePostHint, isLocalJijiangDamageSuccessor, isLocalJijiangDodge, isLocalJijiangDodgeSuccessor, isLocalLightningPostHint, isLocalLightningSuccessor, localRoomReadCapability, isLocalKirinPending, isLocalKirinPostHint, isLocalKirinSuccessor, isLocalBumperHarvestFinalHold, isLocalBumperHarvestSuccessor, localBumperHarvestFinalHoldIdentity, isLocalFrostPending, isLocalFrostPostHint, isLocalFrostSuccessor } from "./local-room-read-capability";
 import { resolveTestControllerHeroViewer, RoomCommandGateway, type RoomSessionView, type TestControllerHeroViewerReturn } from "./room-command-gateway";
 import { RoomSessionStore, useRoomActionClock, type RoomActionClock } from "./room-session-store";
 import { reducePublicGameHistory } from "./public-game-history";
@@ -163,26 +163,26 @@ export function useRoomEntrySession(): RoomEntrySession {
           && pair.sessionView.instance === view.instance && pair.sessionView.viewerId === view.viewerId
           && isLocalLightningPostHint(current, candidate);
       },
-      canRefreshLocalKirinFromPost: (current, candidate, view) => {
+      canRefreshLocalEquipmentFromPost: (current, candidate, view) => {
         const pair = roomSessionStore.getPairedSnapshot();
         return pair.room === current && view.active && Boolean(view.instance) && view.roomCode === current.code
           && view.viewerId === current.meId && pair.sessionView.epoch === view.epoch
           && pair.sessionView.instance === view.instance && pair.sessionView.viewerId === view.viewerId
-          && isLocalKirinPostHint(current, candidate);
+          && (isLocalKirinPostHint(current, candidate) || isLocalFrostPostHint(current, candidate));
       },
-      canWaitForLocalKirinRead: (candidate, view) => {
+      canWaitForLocalEquipmentRead: (candidate, view) => {
         const pair = roomSessionStore.getPairedSnapshot();
         const current = pair.room;
         return Boolean(current && view.active && view.instance && view.roomCode === current.code
           && view.viewerId === current.meId && pair.sessionView.epoch === view.epoch
           && pair.sessionView.instance === view.instance && pair.sessionView.viewerId === view.viewerId
-          && isLocalKirinPending(current, candidate));
+          && (isLocalKirinPending(current, candidate) || isLocalFrostPending(current, candidate)));
       },
       retainLocalCoherentResult: (candidate, view) => {
         const pair = roomSessionStore.getPairedSnapshot();
         if (isLocalJijiangDamageSuccessor(pair.room, candidate) || isLocalGuoJiaSuccessor(pair.room, candidate)
           || isLocalLightningSuccessor(pair.room, candidate) || isLocalEightTrigramsSuccessor(pair.room, candidate)
-          || isLocalEightTrigramsResponseSuccessor(pair.room, candidate) || isLocalKirinSuccessor(pair.room, candidate)) {
+          || isLocalEightTrigramsResponseSuccessor(pair.room, candidate) || isLocalKirinSuccessor(pair.room, candidate) || isLocalFrostSuccessor(pair.room, candidate)) {
           return Boolean(view.instance && view.active && view.viewerId === pair.room?.meId && view.roomCode === pair.room?.code
             && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
             && pair.sessionView.viewerId === view.viewerId);

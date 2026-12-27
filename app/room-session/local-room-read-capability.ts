@@ -7,6 +7,98 @@ function localReadEnabled() {
   return typeof document !== "undefined" && document.body?.dataset.wtkLocalRoomRead === "v1";
 }
 
+/** Bind the live Frost choice to the public physical Attack at its presentation barrier. */
+function localFrostChoice(room: Room | null) {
+  if (!localReadEnabled() || room?.status !== "playing" || room.phase !== "response"
+    || room.players.some((player) => player.isBot || player.isTestPlayer && !room.isTestRoom)) return null;
+  const action = room.currentAction, pending = room.pendingFrostSword;
+  const scene = room.presentationSnapshot?.interaction, identity = room.presentationSnapshot?.identity;
+  if (action?.kind !== "trigger" || action.actorId !== room.meId || action.triggerEvent !== "damage_about_to_apply"
+    || !action.legalActions.includes("trigger") || !action.legalActions.includes("decline_trigger")
+    || !pending || pending.sourceId !== room.meId || pending.actorId !== room.meId
+    || !("sequenceStartCardId" in pending) || typeof pending.sequenceStartCardId !== "string"
+    || !pending.sequenceStartCardId || !action.presentation?.readyAfterEventId || !action.presentation.resolutionId
+    || scene?.semantics !== "PROVEN" || scene.stage !== "DAMAGE" || scene.effect !== "card"
+    || !identity || scene.interactionId !== identity.interactionId || scene.checkpointId !== identity.checkpointId
+    || scene.presentationRevision !== identity.presentationRevision || !scene.rootFrameId
+    || scene.activeFrameId !== scene.rootFrameId || scene.parentFrameId !== null
+    || scene.continuity.relation !== "ROOT_FRAME" || scene.sourceId !== room.meId || scene.activeSourceId !== room.meId
+    || scene.decisionActorId !== room.meId || scene.targetIds.length !== 1 || scene.activeTargetIds.length !== 1
+    || scene.targetIds[0] !== pending.targetId || scene.activeTargetIds[0] !== pending.targetId || pending.targetId === room.meId
+    || scene.participantRoles.sourceId !== room.meId || scene.participantRoles.originalTargetIds.length !== 1
+    || scene.participantRoles.originalTargetIds[0] !== pending.targetId || scene.participantRoles.activeTargetIds.length !== 1
+    || scene.participantRoles.activeTargetIds[0] !== pending.targetId) return null;
+  const options = action.triggerOptions?.filter((option) => option.effectId === "frost_sword_damage_about_to_apply") ?? [];
+  const selection = options[0]?.selection;
+  const source = room.players.find((player) => player.id === room.meId && player.alive);
+  const target = room.players.find((player) => player.id === pending.targetId && player.alive);
+  if (action.triggerOptions?.length !== 1 || options.length !== 1 || selection?.type !== "target_cards" || selection.targetId !== target?.id
+    || selection.min !== 2 || selection.max !== 2 || new Set(selection.eligibleKeys.filter((key) => /^hand:(0|[1-9]\d*)$/.test(key))).size < 2
+    || !source?.equipmentCards.some((card) => card.kind === "FrostSword") || !target?.hp || target.hp <= 1) return null;
+  const roots = room.timeline.filter((event) => event.id === action.presentation!.readyAfterEventId);
+  const root = roots[0];
+  if (roots.length !== 1 || root.type !== "card" || root.action !== "play" || root.presentation === false
+    || root.privateToPlayerId || root.playedAs !== undefined || root.actorId && root.actorId !== room.meId
+    || root.resolutionId !== action.presentation.resolutionId || root.card.kind !== "Attack"
+    || root.card.id !== pending.sequenceStartCardId) return null;
+  return { scene, targetId: target.id, rootEventId: root.id, rootResolutionId: root.resolutionId };
+}
+
+export function isLocalFrostPostHint(current: Room | null, candidate: Room): boolean {
+  return Boolean(current && localFrostChoice(current) && candidate.code === current.code && candidate.status === "playing"
+    && (candidate.meId === current.meId || current.isTestController && candidate.isTestController));
+}
+
+export function isLocalFrostPending(current: Room | null, candidate: Room): boolean {
+  return Boolean(current && localFrostChoice(current) && candidate.code === current.code && candidate.meId === current.meId
+    && candidate.status === "playing" && candidate.phase === "resolving" && candidate.currentAction?.kind === "none"
+    && candidate.actionRevision && candidate.actionRevision !== current.actionRevision);
+}
+
+export function isLocalFrostSuccessor(current: Room | null, candidate: Room): boolean {
+  const choice = localFrostChoice(current);
+  if (!current || !choice || candidate.code !== current.code || candidate.meId !== current.meId || candidate.status !== "playing"
+    || !candidate.actionRevision || candidate.actionRevision === current.actionRevision
+    || !["play", "play-struck"].includes(candidate.phase ?? "") || candidate.currentAction?.kind !== "turn"
+    || candidate.currentAction.actorId !== current.meId) return false;
+  const snapshot = candidate.presentationSnapshot;
+  if (!snapshot) return false;
+  const facts = [...snapshot.publicEventFacts, ...(snapshot.retainedPublicEventFacts ?? [])].filter((fact) =>
+    fact.semantics === "PROVEN" && fact.visibility === "PUBLIC" && fact.rootEventId === choice.rootEventId
+    && fact.resolutionId === choice.rootResolutionId && fact.identity.interactionId === choice.scene.interactionId
+    && fact.identity.rootFrameId === choice.scene.rootFrameId && fact.frameId === choice.scene.rootFrameId
+    && fact.actorId === current.meId && fact.affectedPlayerIds.length === 1 && fact.affectedPlayerIds[0] === choice.targetId);
+  const effects = snapshot.publicCardEffects.filter((effect) => effect.effectId === "frost_sword_damage_about_to_apply"
+    && effect.rootEventId === choice.rootEventId && effect.rootResolutionId === choice.rootResolutionId);
+  const hits = snapshot.attackHitSettlements.filter((hit) => hit.semantics === "PROVEN" && hit.rootEventId === choice.rootEventId
+    && hit.rootResolutionId === choice.rootResolutionId && hit.sourceId === current.meId && hit.targetId === choice.targetId);
+  if (effects.length === 1 && hits.length === 0) {
+    const effect = effects[0];
+    const applied = facts.filter((fact) => fact.eventId === effect.eventId && fact.category === "EFFECT_APPLIED");
+    const outcome = applied[0]?.committedOutcome, change = outcome?.changes[0];
+    return effect.semantics === "PROVEN" && effect.effectClass === "EFFECT" && effect.activationOwnerId === current.meId
+      && effect.targetId === choice.targetId && effect.source?.kind === "equipment"
+      && effect.source.providerId === "frost_sword_damage_about_to_apply" && effect.outcome === "DAMAGE_PREVENTED"
+      && effect.materials.length === 2 && effect.cards.length === 2 && new Set(effect.materials.map((material) => material.cardId)).size === 2
+      && effect.materials.every((material) => material.ownerId === choice.targetId && material.fromZone === "HAND"
+        && material.toZone === "DISCARD" && effect.cards.some((card) => card.id === material.cardId))
+      && applied.length === 1 && outcome?.semantics === "PROVEN" && outcome.visibility === "PUBLIC"
+      && outcome.eventId === effect.eventId && outcome.rootEventId === choice.rootEventId
+      && outcome.identity.interactionId === choice.scene.interactionId && outcome.identity.rootFrameId === choice.scene.rootFrameId
+      && outcome.source.kind === "equipment" && outcome.source.label === "Frost Sword" && outcome.changes.length === 1
+      && change?.kind === "CARD_DISCARDED" && change.playerId === choice.targetId && change.amount === 2
+      && change.fromZone === "HAND" && change.toZone === "DISCARD" && !facts.some((fact) => fact.category === "DAMAGE_APPLIED");
+  }
+  if (effects.length || hits.length !== 1 || hits[0].outcome !== "ATTACK_DAMAGE_APPLIED") return false;
+  const damage = facts.filter((fact) => fact.eventId === hits[0].eventId && fact.category === "DAMAGE_APPLIED");
+  const outcome = damage[0]?.committedOutcome, change = outcome?.changes[0];
+  return damage.length === 1 && outcome?.semantics === "PROVEN" && outcome.visibility === "PUBLIC"
+    && outcome.eventId === hits[0].eventId && outcome.rootEventId === choice.rootEventId
+    && outcome.identity.interactionId === choice.scene.interactionId && outcome.identity.rootFrameId === choice.scene.rootFrameId
+    && outcome.source.kind === "damage" && outcome.source.cardKind === "Attack" && outcome.source.label === "Attack"
+    && outcome.changes.length === 1 && change?.kind === "DAMAGE_APPLIED" && change.playerId === choice.targetId && change.amount === 1;
+}
+
 /** The current action owns the choice; the public scene scopes its participants. */
 function localKirinChoice(room: Room | null) {
   if (!localReadEnabled() || room?.status !== "playing" || room.phase !== "response"
@@ -531,7 +623,7 @@ export function localRoomReadCapability(room: Room | null): "v1" | "local-cohere
   if (room?.status === "lobby" && !room.isTestRoom && !room.isTestController) return "v1";
   if (room?.status !== "playing") return undefined;
   if (isLocalBumperHarvestFinalHold(room)) return "local-coherent";
-  if (localGuoJiaJudgement(room) || localGuoJiaArrival(room) || localLightningJudgement(room) || isLocalEightTrigramsWindow(room) || localKirinChoice(room)) return "local-coherent";
+  if (localGuoJiaJudgement(room) || localGuoJiaArrival(room) || localLightningJudgement(room) || isLocalEightTrigramsWindow(room) || localKirinChoice(room) || localFrostChoice(room)) return "local-coherent";
   const window = room.presentationV2?.sharedResponseWindow ?? room.presentationSnapshot?.sharedResponseWindow;
   return window?.mode === "INFLUENCING_ATTACK" || isLocalJijiangDodge(room) || isLocalJijiangDodgeDecline(room)
     || isLocalDrawTwoNegation(room) ? "local-coherent" : undefined;

@@ -87,8 +87,8 @@ export type RoomCommandGatewayOptions<TRoom extends RoomSessionRoom> = {
   canRefreshLocalGuoJiaFromPost?: (current: TRoom, room: TRoom, view: RoomSessionView) => boolean;
   canRefreshLocalLightningFromPost?: (current: TRoom, room: TRoom, view: RoomSessionView) => boolean;
   canRefreshLocalEightTrigramsFromPost?: (current: TRoom, room: TRoom, view: RoomSessionView, action: string, providerId: unknown) => boolean;
-  canRefreshLocalKirinFromPost?: (current: TRoom, room: TRoom, view: RoomSessionView) => boolean;
-  canWaitForLocalKirinRead?: (room: TRoom, view: RoomSessionView) => boolean;
+  canRefreshLocalEquipmentFromPost?: (current: TRoom, room: TRoom, view: RoomSessionView) => boolean;
+  canWaitForLocalEquipmentRead?: (room: TRoom, view: RoomSessionView) => boolean;
   allowLegacyDrawTwoRead?: (room: TRoom | null | undefined) => boolean;
   allowLegacyEightTrigramsRead?: (room: TRoom | null | undefined) => boolean;
   allowLegacyHarvestRead?: (room: TRoom | null | undefined) => boolean;
@@ -109,7 +109,7 @@ export type RoomCommandInput<TRoom extends RoomSessionRoom> = {
 type SavedRoomSession = { code: string; token: string; name?: string };
 type Session = { code: string; token: string; viewerId: string | null; epoch: number; instance: string | null };
 type Capture = Session & { generation: number; dispatchedAt: number };
-type KirinResolvingRead = Pick<Capture, "epoch" | "viewerId" | "instance" | "generation">;
+type EquipmentResolvingRead = Pick<Capture, "epoch" | "viewerId" | "instance" | "generation">;
 type ReadFlight<TRoom extends RoomSessionRoom> = {
   controller: AbortController;
   promise: Promise<TRoom | false>;
@@ -163,8 +163,8 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
   private readonly canRefreshLocalGuoJiaFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalGuoJiaFromPost"];
   private readonly canRefreshLocalLightningFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalLightningFromPost"];
   private readonly canRefreshLocalEightTrigramsFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalEightTrigramsFromPost"];
-  private readonly canRefreshLocalKirinFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalKirinFromPost"];
-  private readonly canWaitForLocalKirinRead: RoomCommandGatewayOptions<TRoom>["canWaitForLocalKirinRead"];
+  private readonly canRefreshLocalEquipmentFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalEquipmentFromPost"];
+  private readonly canWaitForLocalEquipmentRead: RoomCommandGatewayOptions<TRoom>["canWaitForLocalEquipmentRead"];
   private readonly allowLegacyDrawTwoRead: RoomCommandGatewayOptions<TRoom>["allowLegacyDrawTwoRead"];
   private readonly allowLegacyEightTrigramsRead: RoomCommandGatewayOptions<TRoom>["allowLegacyEightTrigramsRead"];
   private readonly allowLegacyHarvestRead: RoomCommandGatewayOptions<TRoom>["allowLegacyHarvestRead"];
@@ -187,7 +187,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
   private validator: AcceptedRoomReadBody | null = null;
   private coherentResult: { epoch: number; instance: string; revision: string } | null = null;
   private legacyLocalReadEpoch: number | null = null;
-  private kirinResolvingRead: KirinResolvingRead | null = null;
+  private equipmentResolvingRead: EquipmentResolvingRead | null = null;
   private visible = true;
   private visibilityGeneration = 0;
 
@@ -206,8 +206,8 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.canRefreshLocalGuoJiaFromPost = options.canRefreshLocalGuoJiaFromPost;
     this.canRefreshLocalLightningFromPost = options.canRefreshLocalLightningFromPost;
     this.canRefreshLocalEightTrigramsFromPost = options.canRefreshLocalEightTrigramsFromPost;
-    this.canRefreshLocalKirinFromPost = options.canRefreshLocalKirinFromPost;
-    this.canWaitForLocalKirinRead = options.canWaitForLocalKirinRead;
+    this.canRefreshLocalEquipmentFromPost = options.canRefreshLocalEquipmentFromPost;
+    this.canWaitForLocalEquipmentRead = options.canWaitForLocalEquipmentRead;
     this.allowLegacyDrawTwoRead = options.allowLegacyDrawTwoRead;
     this.allowLegacyEightTrigramsRead = options.allowLegacyEightTrigramsRead;
     this.allowLegacyHarvestRead = options.allowLegacyHarvestRead;
@@ -601,11 +601,11 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
             }
             const roomMode = this.readMode(room);
             if (mode === "local-coherent" && !roomMode && interpreted.kind === "candidate-body"
-              && capture.instance === instance && this.canWaitForLocalKirinRead?.(room, this.view)) {
+              && capture.instance === instance && this.canWaitForLocalEquipmentRead?.(room, this.view)) {
               // The protected server checkpoint is still running. Keep the current
               // scope and let the existing poll recovery obtain the settled proof.
               if (fresh && reason === "post-write-barrier") {
-                this.kirinResolvingRead = { epoch: capture.epoch, viewerId: capture.viewerId, instance, generation: capture.generation };
+                this.equipmentResolvingRead = { epoch: capture.epoch, viewerId: capture.viewerId, instance, generation: capture.generation };
               }
               this.needsFreshSync = true;
               return false;
@@ -922,7 +922,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     if (traceId && this.isCurrent(capture)) this.callbacks.trace?.("gameplay-action-request", { traceId, action, hasRevisionContext: Boolean(input.context?.actionRevision) });
     let succeeded = false;
     let shouldRefresh = false;
-    let deferKirinRefresh = false;
+    let deferEquipmentRefresh = false;
     let commandError = "";
     let refreshedStaleTimer = false;
 
@@ -1042,30 +1042,31 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
           && targetViewer === capture.viewerId && nextToken === capture.token && !write?.conflicted
           && Boolean(input.room && this.canRefreshLocalEightTrigramsFromPost?.(input.room, room, this.view, action, input.extra?.providerId));
 
-        const deferSelectedKirin = (action === "trigger" && input.extra?.providerId === "kirin_bow_damage_about_to_apply"
+        const deferSelectedEquipment = (action === "trigger" && (input.extra?.providerId === "kirin_bow_damage_about_to_apply"
+          || input.extra?.providerId === "frost_sword_damage_about_to_apply")
           || action === "decline_trigger") && raw.stale !== true && hadLocalCoherentRead
           && Boolean(capture.instance && capture.viewerId)
           && Boolean(input.room && input.room.code === capture.code && input.room.meId === capture.viewerId)
           && room.status === "playing" && room.code === capture.code
           && (room.meId === capture.viewerId || Boolean(isTestController && room.isTestController))
           && targetViewer === capture.viewerId && nextToken === capture.token && !write?.conflicted
-          && Boolean(input.room && this.canRefreshLocalKirinFromPost?.(input.room, room, this.view));
-        deferKirinRefresh = deferSelectedKirin;
+          && Boolean(input.room && this.canRefreshLocalEquipmentFromPost?.(input.room, room, this.view));
+        deferEquipmentRefresh = deferSelectedEquipment;
         if (deferResult || deferSelectedDodgeHint || deferSelectedDrawTwo || deferSelectedJijiangDamage
-          || deferSelectedGuoJia || deferSelectedLightning || deferSelectedEightTrigrams || deferSelectedKirin) {
+          || deferSelectedGuoJia || deferSelectedLightning || deferSelectedEightTrigrams || deferSelectedEquipment) {
           // Only the authorized fresh GET may publish the successor and its clock.
           publishRoom = false;
           shouldRefresh = true;
         }
         const retireInstance = Boolean(capture.instance && this.readMode(room) !== "v1"
           && !deferResult && !deferSelectedDodgeHint && !deferSelectedDrawTwo && !deferSelectedJijiangDamage
-          && !deferSelectedGuoJia && !deferSelectedLightning && !deferSelectedEightTrigrams && !deferSelectedKirin);
+          && !deferSelectedGuoJia && !deferSelectedLightning && !deferSelectedEightTrigrams && !deferSelectedEquipment);
         if (targetViewer !== capture.viewerId || nextToken !== capture.token || bootstrap || retireInstance) {
           const changed = this.activateSession(room.code, nextToken, targetViewer ?? (bootstrap ? room.meId : capture.viewerId), retireInstance);
           capture = { ...changed, generation: this.generation, dispatchedAt: this.now() };
         }
         if (!deferSelectedDodgeHint && !deferSelectedDrawTwo && !deferSelectedJijiangDamage && !deferSelectedGuoJia
-          && !deferSelectedLightning && !deferSelectedEightTrigrams && !deferSelectedKirin) this.testController = Boolean(room.isTestController);
+          && !deferSelectedLightning && !deferSelectedEightTrigrams && !deferSelectedEquipment) this.testController = Boolean(room.isTestController);
 
         const activeWrites = this.writesByRoom.get(write?.roomCode ?? capture.code);
         if (write?.conflicted || (activeWrites?.size ?? 0) > 1) {
@@ -1110,16 +1111,16 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     }
 
     if (shouldRefresh && this.matchesSession(capture) && this.session?.token) {
-      if (deferKirinRefresh) this.kirinResolvingRead = null;
+      if (deferEquipmentRefresh) this.equipmentResolvingRead = null;
       const refresh = this.refresh({ forceFresh: true, reason: refreshedStaleTimer ? "stale-timer-409" : "post-write-barrier" });
       const readCapture = this.capture();
       const fresh = await refresh;
-      if (!fresh && deferKirinRefresh) {
-        const outcome = this.kirinResolvingRead;
+      if (!fresh && deferEquipmentRefresh) {
+        const outcome = this.equipmentResolvingRead;
         if (!outcome || !readCapture || !this.isCurrent(readCapture) || !this.matchesSession(capture)
           || outcome.epoch !== readCapture.epoch || outcome.viewerId !== readCapture.viewerId
           || outcome.instance !== readCapture.instance || outcome.generation !== readCapture.generation) return false;
-        this.kirinResolvingRead = null;
+        this.equipmentResolvingRead = null;
         return succeeded;
       }
       if (!fresh && this.session?.token && !this.isCurrent(capture)) return false;
