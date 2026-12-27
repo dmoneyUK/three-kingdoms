@@ -65,6 +65,8 @@ import { executeCanonicalHeroStart, executeCanonicalHeroChoice, executeCanonical
 import { executeCanonicalDrawTransition } from "./canonical/draw";
 import { executeCanonicalPlayTransition } from "./canonical/play";
 import { readCanonicalKirin } from "./canonical/operations/attack-reactions";
+import { readCanonicalFrostSword, selectCanonicalFrostSwordHandCards, FROST_SWORD_PROVIDER } from "./canonical/operations/frost-sword";
+import type { CanonicalFrostSwordInput } from "./canonical/contracts";
 import type { CanonicalKirinInput } from "./canonical/contracts";
 import { executeCanonicalStratagemContinueTransition, executeCanonicalStratagemRootTransition } from "./canonical/operations/play-root";
 import { canonicalCultivationHoldsRoot, canonicalCultivationResume, bindPaidHandLossRestore, sameOrderedCards } from "./canonical/registry";
@@ -5867,6 +5869,137 @@ export function buildCanonicalDelayedJudgementSettlement(snapshot: CanonicalSnap
     phase: "response", pendingJson: JSON.stringify(decision.pending), deckJson: JSON.stringify(deck), discardJson: JSON.stringify(discard),
     logJson: JSON.stringify(decision.log), skillStateJson: room.skill_state_json,
     causalEnvelopeJson: JSON.stringify(decision.envelope), playerChanges: changes };
+}
+
+/** Rebuild a single protected Frost Sword choice and its server-owned continuation. */
+export function buildCanonicalFrostSword(snapshot: CanonicalSnapshot,
+  command: Pick<CanonicalFrostSwordInput, "stage" | "actorId" | "tokenHash" | "actionRevision" | "observedAtMs" | "cardKeys" | "ids">): CanonicalFrostSwordInput | null {
+  const stage = command.stage === "apply" || command.stage === "decline" ? "choice" : command.stage;
+  const bound = readCanonicalFrostSword(snapshot, stage);
+  const { room } = snapshot;
+  if (!bound || room.turn_seat === null || !room.pending_json || snapshot.protocol.kind !== "protected") return null;
+  const { source, target, continuation, envelope, rootCard, targetHand, checkpoint, discard } = bound;
+  const actor = command.stage === "open" ? target : source;
+  if (actor.id !== command.actorId || actor.token_hash !== command.tokenHash
+    || !/^[0-9a-f]{64}$/.test(command.tokenHash) || !command.actionRevision || command.actionRevision.length > 1024
+    || !Number.isSafeInteger(command.observedAtMs) || command.observedAtMs < 0
+    || Object.values(command.ids).some(id => !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id))
+    || new Set(Object.values(command.ids)).size !== 4) return null;
+  const sourceRow = source as PlayerRow, targetRow = target as PlayerRow;
+  if (command.stage !== "resume") {
+    const options = damageTriggerOptions(sourceRow, targetRow);
+    if (options.length !== 1 || options[0].effectId !== FROST_SWORD_PROVIDER) return null;
+  }
+  const skill = parse<KingSkillState>(room.skill_state_json, {});
+  const amount = resolveDamageModifiers({ sourceId: source.id, sourceHero: source.hero, cause: "attack", baseAmount: 1, turnState: skill });
+  const hp = applyDamage(target.hp ?? 1, amount);
+  if (amount !== 1 || isDying(hp) || damageSufferedTriggerOptions(sourceRow, { ...targetRow, hp }, amount, undefined, [],
+    [rootCard], [], "attack", continuation.physicalSuit, skill, true, [rootCard.id]).length) return null;
+  const originalLog = parse<string[]>(room.log_json, []);
+  let log = originalLog, pendingJson: string | null = null, causalEnvelopeJson = room.causal_envelope_json;
+  let phase: CanonicalFrostSwordInput["phase"] = "response";
+  let handJson: string | null = null, nextHp: number | null = null;
+  const nextDiscard = [...discard];
+  if (command.stage === "open") {
+    if (command.cardKeys !== null || !attackHitSettlementProofFor({ ...room, last_activity_at: null }, sourceRow, targetRow,
+      continuation.sequenceStartCardId, undefined, continuation.causal, originalLog)) return null;
+    log = addLogWithId(log, `${source.name}'s Attack would damage ${target.name}. Optional reactions may prevent that damage.`,
+      undefined, undefined, command.ids.event).log;
+    const pending = damageTriggerPending(sourceRow, targetRow, continuation.resumePhase, continuation.sequenceStartCardId,
+      latestDecisionPresentationEventId(log, latestResolutionId(log)) ?? undefined, "card", source.id,
+      continuation.physicalSuit, continuation.causal, continuation.rootEventId).value;
+    const nextEnvelope = causalEnvelopeAtStage({ ...room, last_activity_at: null }, continuation.causal, "DAMAGE", {
+      currentSourceId: source.id, currentEffect: "Attack", currentTargetIds: [target.id], resolvingPlayerId: source.id });
+    if (!nextEnvelope) return null;
+    nextEnvelope.checkpoint = { ...nextEnvelope.checkpoint, checkpointId: command.ids.checkpoint };
+    causalEnvelopeJson = JSON.stringify(nextEnvelope);
+    pendingJson = JSON.stringify(pending);
+  } else if (command.stage === "apply" || command.stage === "decline") {
+    let paidEventId = command.ids.finish;
+    if (command.stage === "apply") {
+      const selected = selectCanonicalFrostSwordHandCards({ sourceId: source.id,
+        sourceEquipment: Object.values(bound.sourceEquipment).filter((card): card is Card => Boolean(card)),
+        targetId: target.id, targetHand, cardKeys: command.cardKeys });
+      if (!selected) return null;
+      const handLoss = getTriggeredEffects({ event: "hand_lost", sourceId: target.id, playerId: target.id,
+        hero: target.hero, sourceEquipment: equipmentCards(targetRow), sourceHand: selected.nextHand, lostCards: targetHand });
+      if (handLoss.length) return null;
+      const root = publicRootLink(log, continuation.rootEventId);
+      const materials = publicCardMaterials(selected.discarded, [{ playerId: target.id, hand: targetHand, equipment: [] }], "DISCARD");
+      if (!root || !materials) return null;
+      const label = cardDefinition("FrostSword").name;
+      const fact = publicFactFor(continuation.causal, "EFFECT_APPLIED", { rootEventId: root.rootEventId, actorId: source.id,
+        affectedPlayerIds: [target.id], label, outcomeLabel: "discarded 2 target cards",
+        committedOutcome: { source: { kind: "equipment", label },
+          changes: [{ kind: "CARD_DISCARDED", playerId: target.id, amount: 2, fromZone: "HAND", toZone: "DISCARD" }] },
+      }, envelope, publicIdentityFromCommittedRoot(log, continuation.rootEventId, continuation.causal));
+      if (!fact?.committedIdentity || !fact.committedOutcome) return null;
+      log = addCardGroupEventWithPublicEffect(log, target.name, selected.discarded, "discard", target.name, {
+        effectId: FROST_SWORD_PROVIDER, effectClass: "EFFECT", activationOwnerId: source.id, materials,
+        source: { kind: "equipment", label, providerId: FROST_SWORD_PROVIDER }, targetId: target.id,
+        outcome: "DAMAGE_PREVENTED", ...root,
+      }, undefined, { resolutionId: root.rootResolutionId, actorId: source.id, publicFact: fact,
+        publicZoneTransitions: publicDiscardTransitions(command.ids.event, targetRow, selected.discarded, root.rootEventId) }, command.ids.event).log;
+      log = addLogWithId(log, `${source.name} used Frost Sword to prevent the Attack damage.`, undefined, undefined, command.ids.finish).log;
+      handJson = JSON.stringify(selected.nextHand);
+      nextDiscard.push(...selected.discarded);
+      paidEventId = command.ids.event;
+    } else {
+      if (command.cardKeys !== null) return null;
+      log = addLogWithId(log, `${source.name}'s optional reactions finish. Original damage resumes.`, undefined, undefined, command.ids.finish).log;
+    }
+    const saved: PaidCheckpoint = { kind: "canonical_paid_checkpoint", version: 1, id: command.ids.checkpoint,
+      roomUuid: room.id, turnEpoch: room.turn_epoch, turnSeat: room.turn_seat,
+      rootEventId: continuation.rootEventId!, paidEventId, stage: "damage_about_to_apply", task: { continuation } };
+    phase = "resolving";
+    pendingJson = JSON.stringify(saved);
+  } else {
+    if (!checkpoint || command.cardKeys !== null) return null;
+    const paid = bound.log.filter(entry => entry.value.id === checkpoint.paidEventId)[0];
+    if (!paid) return null;
+    const root = publicRootLink(log, continuation.rootEventId);
+    if (!root) return null;
+    if (paid.prefix === "@cards:") {
+      const effects = paid.value.publicCardEffects as Array<{ effectId?: string; rootEventId?: string; activationOwnerId?: string; targetId?: string; outcome?: string }> | undefined;
+      if (!Array.isArray(effects) || !effects.some(effect => effect.effectId === FROST_SWORD_PROVIDER
+        && effect.rootEventId === root.rootEventId && effect.activationOwnerId === source.id
+        && effect.targetId === target.id && effect.outcome === "DAMAGE_PREVENTED")) return null;
+      log = addLogWithId(log, `${source.name} prevents the Attack damage with Frost Sword.`, undefined,
+        { resolutionId: root.rootResolutionId, actorId: source.id }, command.ids.event).log;
+    } else {
+      if (paid.prefix !== "@event:" || paid.value.message !== `${source.name}'s optional reactions finish. Original damage resumes.`) return null;
+      const fact = publicFactFor(continuation.causal, "DAMAGE_APPLIED", { rootEventId: continuation.rootEventId,
+        actorId: source.id, affectedPlayerIds: [target.id], label: "Attack", amount: 1, outcomeLabel: "lost 1 HP to damage",
+        effect: { kind: "damage_applied" }, committedOutcome: { source: { kind: "damage", label: "Attack", cardKind: "Attack" },
+          changes: [{ kind: "DAMAGE_APPLIED", playerId: target.id, amount: 1 }] },
+      }, envelope, publicIdentityFromCommittedRoot(log, continuation.rootEventId, continuation.causal));
+      if (!fact?.committedIdentity || !fact.committedOutcome) return null;
+      log = addLogWithId(log, `${target.name} takes 1 damage.`, undefined,
+        { resolutionId: root.rootResolutionId, actorId: source.id, publicFact: fact }, command.ids.event).log;
+      log = attachAttackHitSettlement(log, { semantics: "PROVEN", rootEventId: root.rootEventId,
+        rootResolutionId: root.rootResolutionId, sourceId: source.id, targetId: target.id, outcome: "ATTACK_DAMAGE_APPLIED" });
+      nextHp = hp;
+    }
+    phase = continuation.resumePhase as "play" | "play-struck";
+    causalEnvelopeJson = null;
+  }
+  return { kind: "w11_frost", stage: command.stage, actorId: command.actorId, tokenHash: command.tokenHash,
+    actionRevision: command.actionRevision, expectedTurnSeat: room.turn_seat, expectedTurnEpoch: room.turn_epoch,
+    expectedPendingJson: room.pending_json, observedAtMs: command.observedAtMs, cardKeys: command.cardKeys,
+    targetId: target.id, ids: command.ids, phase, pendingJson, discardJson: JSON.stringify(nextDiscard),
+    handJson, hp: nextHp, logJson: JSON.stringify(log), causalEnvelopeJson };
+}
+
+async function commitCanonicalFrostSword(room: RoomRow, actor: PlayerRow, stage: CanonicalFrostSwordInput["stage"], cardKeys: string[] | null) {
+  const read = await readCanonicalSnapshot(env.DB, room.id, room.code);
+  if (read.kind !== "snapshot" || read.snapshot.protocol.kind !== "protected") return { kind: "blocked" as const, status: 503 as const };
+  const actionRevision = await actionRevisionFor(room, read.snapshot.players as PlayerRow[], actor.id);
+  const input = buildCanonicalFrostSword(read.snapshot, { stage, actorId: actor.id, tokenHash: actor.token_hash,
+    actionRevision, observedAtMs: Date.now(), cardKeys, ids: { event: crypto.randomUUID(), notice: crypto.randomUUID(),
+      finish: crypto.randomUUID(), checkpoint: crypto.randomUUID() } });
+  if (!input) return { kind: "blocked" as const, status: 409 as const };
+  return executeCanonicalPlayTransition(env.DB, (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO,
+    room.id, room.code, input);
 }
 
 /** Rebuild the selected physical Kirin transition from its exact protected snapshot.
@@ -12276,6 +12409,16 @@ async function commitCanonicalResponse(input: {
     let hand = parse<Card[]>(me.hand_json, []); const handBeforeResponse = [...hand]; const discard = parse<Card[]>(liveRoom.discard_json, []); let log = parse<string[]>(liveRoom.log_json, []); const source = await db.prepare("SELECT * FROM players WHERE id = ?").bind(continuation.sourceId).first<PlayerRow>();
     if (liveRoom.write_protocol === 1 && canonicalResponseDeclined && continuation.origin === "card"
       && source?.alive && semanticTarget && damageTriggerOptions(source, semanticTarget)
+        .some(option => option.effectId === FROST_SWORD_PROVIDER)) {
+      if (botContext || response.delegation || me.id !== semanticTarget.id || !liveRoom.pending_json) {
+        return json({ error: "That protected Frost Sword response is unavailable." }, 409);
+      }
+      const result = await commitCanonicalFrostSword(liveRoom, me, "open", null);
+      if (result.kind !== "committed") return json({ error: "That protected Frost Sword response could not be committed." }, result.status);
+      return json({ room: await roomState(code, token) });
+    }
+    if (liveRoom.write_protocol === 1 && canonicalResponseDeclined && continuation.origin === "card"
+      && source?.alive && semanticTarget && damageTriggerOptions(source, semanticTarget)
         .some(option => option.effectId === "kirin_bow_damage_about_to_apply")) {
       if (botContext || response.delegation || me.id !== semanticTarget.id || !liveRoom.pending_json) {
         return json({ error: "That protected Kirin response is unavailable." }, 409);
@@ -16589,6 +16732,18 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       const discard = parse<Card[]>(liveRoom.discard_json, []);
       let log = parse<string[]>(liveRoom.log_json, []);
       if (!source || !target) return json({ error: "That damage reaction is no longer available.", stale: true, room: await roomState(code, token) }, 409);
+      if (liveRoom.write_protocol === 1 && damageTriggerOptions(source, target)
+        .some(option => option.effectId === FROST_SWORD_PROVIDER)) {
+        if (botContext || !liveRoom.pending_json || action === "apply_trigger" && (triggerExecution?.effectId !== FROST_SWORD_PROVIDER
+          || triggerExecution.outcome.kind !== "prevent_damage")) {
+          return json({ error: "That protected Frost Sword choice is unavailable." }, 409);
+        }
+        const keys = action === "apply_trigger" && Array.isArray(body.cardKeys)
+          && body.cardKeys.every((key: unknown) => typeof key === "string") ? body.cardKeys as string[] : null;
+        const result = await commitCanonicalFrostSword(liveRoom, me, action === "apply_trigger" ? "apply" : "decline", keys);
+        if (result.kind !== "committed") return json({ error: "That protected Frost Sword choice could not be committed." }, result.status);
+        return json({ room: await roomState(code, token) });
+      }
       if (liveRoom.write_protocol === 1 && damageTriggerOptions(source, target)
         .some(option => option.effectId === "kirin_bow_damage_about_to_apply")) {
         if (botContext || !liveRoom.pending_json || action === "apply_trigger" && (triggerExecution?.effectId !== "kirin_bow_damage_about_to_apply"

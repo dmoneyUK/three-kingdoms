@@ -242,6 +242,8 @@ export type CanonicalOperationKind =
   | "f1.w11.damage"
   | "f1.w11.kirin"
   | "f1.w11.kirin_resume"
+  | "f1.w11.frost"
+  | "f1.w11.frost_resume"
   | "f1.w08.window_claim"
   | "f1.w09.window_settle"
   | "f1.w09.harvest_step"
@@ -366,6 +368,29 @@ export type CanonicalKirinInput = {
   pendingJson: string | null;
   discardJson: string;
   equipmentJson: string | null;
+  hp: number | null;
+  logJson: string;
+  causalEnvelopeJson: string | null;
+};
+
+/** The selected ordinary Attack's Frost Sword choice, or its already-paid damage resume. */
+export type CanonicalFrostSwordInput = {
+  kind: "w11_frost";
+  stage: "open" | "apply" | "decline" | "resume";
+  actorId: string;
+  tokenHash: string;
+  actionRevision: string;
+  expectedTurnSeat: number;
+  expectedTurnEpoch: number;
+  expectedPendingJson: string;
+  observedAtMs: number;
+  cardKeys: string[] | null;
+  targetId: string;
+  ids: { event: string; notice: string; finish: string; checkpoint: string };
+  phase: "response" | "resolving" | "play" | "play-struck";
+  pendingJson: string | null;
+  discardJson: string;
+  handJson: string | null;
   hp: number | null;
   logJson: string;
   causalEnvelopeJson: string | null;
@@ -534,6 +559,7 @@ export type CanonicalOperationInput =
   | CanonicalW05PlayInput
   | CanonicalJijiangDamageInput
   | CanonicalKirinInput
+  | CanonicalFrostSwordInput
   | CanonicalW05InfluencingAttackInput
   | CanonicalW08WindowClaimInput
   | CanonicalW09WindowSettleInput

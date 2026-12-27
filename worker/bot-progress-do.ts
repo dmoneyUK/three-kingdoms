@@ -32,6 +32,7 @@ import { bindCanonicalPhaseResume, readCanonicalResponseWindow, readCanonicalCla
   buildCanonicalW08WindowClaim, buildCanonicalW09SharedWindowSettleInput, buildCanonicalW09NegationSettleInput } from "../app/api/rooms/canonical/registry";
 import { classifyPaidPhaseResume, type PaidPhaseResumeObligation } from "../app/api/rooms/canonical/obligations";
 import { classifyCanonicalKirinResume, readCanonicalKirin, type KirinResumeObligation } from "../app/api/rooms/canonical/operations/attack-reactions";
+import { classifyCanonicalFrostSwordResume, readCanonicalFrostSword, type FrostSwordResumeObligation } from "../app/api/rooms/canonical/operations/frost-sword";
 import { classifyCanonicalJudgementCheckpoint, readCanonicalJudgementEffectiveWait, readCanonicalJudgementRevealedWait, readCanonicalLightningResolution, readCanonicalEightTrigramsResolution, type JudgementCheckpointObligation } from "../app/api/rooms/canonical/operations/judgement-checkpoint";
 import { classifyCanonicalHarvestCompletion, readCanonicalHarvestChoice, type HarvestCompletionObligation } from "../app/api/rooms/canonical/operations/choices";
 import { readPaidHandLossResume } from "../app/api/rooms/canonical/paid-checkpoint";
@@ -1752,9 +1753,12 @@ export class BotProgressAlarm {
     const kirinObligation = await classifyCanonicalKirinResume(snapshot);
     const harvestRead = readCanonicalHarvestChoice(snapshot);
     const harvestObligation = await classifyCanonicalHarvestCompletion(snapshot);
+    const frostObligation = await classifyCanonicalFrostSwordResume(snapshot);
     const paidHandLoss = hasCanonicalPaidHandLoss(snapshot);
     if (kirinObligation) coverageKind = "w11_kirin_checkpoint";
     else if (readCanonicalKirin(snapshot, "choice")) coverageKind = "w11_damage";
+    if (frostObligation) coverageKind = "w11_frost_checkpoint";
+    else if (readCanonicalFrostSword(snapshot, "choice")) coverageKind = "w11_damage";
     if (paidHandLoss) coverageKind = "w05_paid_hand_loss";
     else if (resumeObligation) coverageKind = "w06_phase_resume";
     else if (judgementObligation) coverageKind = "w10_judgement_checkpoint";
@@ -1979,6 +1983,21 @@ export class BotProgressAlarm {
     }
     if (!windowRead && hasCanonicalW05Snapshot(snapshot) && lastPermit?.operationKind === "f1.w11.kirin_resume"
       && kirinCommit && kirinOwner) coverageKind = "w11_damage";
+    const frostOwner = owner?.kind === "server_immediate" && owner.operation === "frost_sword_resume" ? owner : null;
+    const frostCommit = exactCommit && (lastPermit?.operationKind === "f1.w11.frost"
+      || lastPermit?.operationKind === "f1.w11.frost_resume" && frostOwner
+        && control.scheduling_revision === frostOwner.observedS + 1 && control.projection_revision === frostOwner.observedP + 1);
+    if (frostObligation && !frostCommit && !(previous.kind === "w11_frost_checkpoint"
+      && previous.schedulingRevision === control.scheduling_revision && previous.projectionRevision === control.projection_revision)) {
+      return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+    }
+    if (readCanonicalFrostSword(snapshot, "choice") && !(frostCommit
+      || previous.kind === "w11_damage" && previous.schedulingRevision === control.scheduling_revision
+        && previous.projectionRevision === control.projection_revision)) {
+      return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+    }
+    if (!windowRead && hasCanonicalW05Snapshot(snapshot) && lastPermit?.operationKind === "f1.w11.frost_resume"
+      && frostCommit && frostOwner) coverageKind = "w11_damage";
     if (!windowRead && hasCanonicalW05Snapshot(snapshot) && lastPermit?.operationKind === "f1.w11.damage"
       && lastTerminalRow?.state === "committed" && exactCommit) coverageKind = "w11_damage";
     if (!lastPermit && hasCanonicalW05Snapshot(snapshot) && captured.record.descriptor.kind === "w11_damage"
@@ -2139,6 +2158,21 @@ export class BotProgressAlarm {
               retiredGeneration: t.transportGeneration };
           }
         }
+        if (provenCoverageKind === "w11_frost_checkpoint" || provenCoverageKind === "w11_damage" && frostOwner) {
+          const t = current.serverTransport;
+          const d = t.run?.descriptor;
+          if (t.state === "running" && (!d || d.kind !== "server_immediate" || d.operation !== "frost_sword_resume"
+            || !frostOwner || JSON.stringify(d) !== JSON.stringify(frostOwner))) return null;
+          if (t.state !== "idle" && t.state !== "running" && t.state !== "scheduled") return null;
+          if (frostObligation) {
+            if (t.state === "scheduled" && JSON.stringify(t.nextWake?.descriptor) !== JSON.stringify(frostObligation)) return null;
+            next.serverTransport = { ...initialCanonicalServerTransport(), transportGeneration: t.transportGeneration,
+              retiredGeneration: t.transportGeneration, state: "scheduled", nextWake: { descriptor: frostObligation, dueAt: this.now() } };
+          } else if (t.state === "running") {
+            next.serverTransport = { ...initialCanonicalServerTransport(), transportGeneration: t.transportGeneration,
+              retiredGeneration: t.transportGeneration };
+          }
+        }
         if (provenCoverageKind === "w10_judgement_checkpoint" && !retryUncommittedJudgement) {
           const t = current.serverTransport;
           const d = t.run?.descriptor;
@@ -2264,7 +2298,7 @@ export class BotProgressAlarm {
     const snapshot = await this.canonicalPermitSnapshot(identity);
     if (snapshot.kind !== "snapshot" || snapshot.snapshot.protocol.kind !== "protected") return { disposition: "retry" as const };
     const obligation = ticket.kind === "server"
-      ? (await classifyPaidPhaseResume(snapshot.snapshot)) ?? (await classifyCanonicalJudgementCheckpoint(snapshot.snapshot)) ?? (await classifyCanonicalKirinResume(snapshot.snapshot)) ?? (await classifyCanonicalHarvestCompletion(snapshot.snapshot)) : null;
+      ? (await classifyPaidPhaseResume(snapshot.snapshot)) ?? (await classifyCanonicalJudgementCheckpoint(snapshot.snapshot)) ?? (await classifyCanonicalKirinResume(snapshot.snapshot)) ?? (await classifyCanonicalHarvestCompletion(snapshot.snapshot)) ?? (await classifyCanonicalFrostSwordResume(snapshot.snapshot)) : null;
     const control = snapshot.snapshot.protocol.control;
     const result: { disposition: "retry" | "covered" | "granted" } = { disposition: "retry" };
     const claimed = await this.updateCanonicalServerTransport(identity, (record, t) => {
@@ -2450,6 +2484,44 @@ export class BotProgressAlarm {
     return (await this.coverAndAckCanonicalPermit(identity)).status < 400;
   }
 
+  private async runCanonicalFrostSwordWake(identity: BotRoomIdentity, token: string, descriptor: FrostSwordResumeObligation): Promise<boolean> {
+    const read = await this.canonicalPermitSnapshot(identity);
+    if (read.kind !== "snapshot" || read.snapshot.protocol.kind !== "protected"
+      || JSON.stringify(await classifyCanonicalFrostSwordResume(read.snapshot)) !== JSON.stringify(descriptor)) return false;
+    const active = await this.serialized(async () => {
+      const record = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+      const t = record?.serverTransport;
+      return Boolean(record && !record.blocked && t?.state === "running" && t.run?.token === token
+        && JSON.stringify(t.run.descriptor) === JSON.stringify(descriptor)
+        && record.allocatedHigh === record.confirmedAckThrough && !record.ackPending);
+    });
+    if (!active) return false;
+    const { buildCanonicalFrostSword } = await import("../app/api/rooms/route");
+    const actor = read.snapshot.players.find(player => player.id === descriptor.actorId);
+    if (!actor) return false;
+    const input = buildCanonicalFrostSword(read.snapshot, { stage: "resume", actorId: actor.id, tokenHash: actor.token_hash,
+      actionRevision: descriptor.actionRevision, observedAtMs: this.now(), cardKeys: null,
+      ids: { event: this.uuid(), notice: this.uuid(), finish: this.uuid(), checkpoint: this.uuid() } });
+    if (!input) return false;
+    const allocated = await this.allocateCanonicalPermit(identity, input);
+    if (!allocated.result || allocated.result.permit.operationKind !== "f1.w11.frost_resume") return false;
+    const permit = allocated.result.permit;
+    const before = await this.canonicalPermitSnapshot(identity);
+    if (before.kind !== "snapshot" || before.snapshot.protocol.kind !== "protected"
+      || JSON.stringify(await classifyCanonicalFrostSwordResume(before.snapshot)) !== JSON.stringify(descriptor)) return false;
+    const store = new CanonicalPermitStore(this.env.DB as D1Database);
+    const applied = await executeRegisteredCanonicalOperation(store, permit, before.snapshot, input);
+    if (applied.kind !== "outcome" || applied.outcome.kind !== "committed") return false;
+    const receipt = await store.lookup(identity.roomId, permit.sequence);
+    if (receipt.kind !== "permit" || receipt.permit.state !== "committed"
+      || receipt.permit.roomUuid !== permit.roomUuid || receipt.permit.sequence !== permit.sequence
+      || receipt.permit.mutationId !== permit.mutationId || receipt.permit.intentDigest !== permit.intentDigest
+      || receipt.permit.operationKind !== permit.operationKind || receipt.permit.committedS !== applied.outcome.s
+      || receipt.permit.committedP !== applied.outcome.p || receipt.permit.effectId !== `f1:${permit.mutationId}`) return false;
+    if ((await this.reconcileCanonicalPermit(identity)).status >= 400) return false;
+    return (await this.coverAndAckCanonicalPermit(identity)).status < 400;
+  }
+
   private async runCanonicalJudgementWake(identity: BotRoomIdentity, token: string, descriptor: JudgementCheckpointObligation): Promise<boolean> {
     const read = await this.canonicalPermitSnapshot(identity);
     if (read.kind !== "snapshot" || read.snapshot.protocol.kind !== "protected"
@@ -2493,6 +2565,9 @@ export class BotProgressAlarm {
     const running = await this.serialized(async () => canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity));
     const windowDescriptor = running?.serverTransport.run?.descriptor;
     if (windowDescriptor?.kind === "server_window") return this.runCanonicalWindowWake(identity, claim.token, windowDescriptor);
+    if (windowDescriptor?.kind === "server_immediate" && windowDescriptor.operation === "frost_sword_resume") {
+      return this.runCanonicalFrostSwordWake(identity, claim.token, windowDescriptor);
+    }
     if (windowDescriptor?.kind === "server_immediate" && windowDescriptor.operation === "kirin_resume") {
       return this.runCanonicalKirinWake(identity, claim.token, windowDescriptor);
     }
@@ -2623,6 +2698,35 @@ export class BotProgressAlarm {
       if (!entry && observed.kind === "missing_permit" && !record.ackPending
         && record.allocatedHigh === record.confirmedAckThrough && record.coveredThrough === record.confirmedAckThrough
         && JSON.stringify(await classifyCanonicalKirinResume(snapshot)) === JSON.stringify(descriptor)) {
+        await this.updateCanonicalServerTransport(identity, (current, t) => t.state === "running" && t.run?.token === token
+          && current.allocatedHigh === current.confirmedAckThrough && !current.ackPending
+          ? { ...initialCanonicalServerTransport(), transportGeneration: t.transportGeneration, retiredGeneration: t.transportGeneration,
+            state: "scheduled", nextWake: { descriptor, dueAt: this.now() } } : null);
+        return;
+      }
+      return block();
+    }
+    if (wake.descriptor.kind === "server_immediate" && wake.descriptor.operation === "frost_sword_resume") {
+      const descriptor = wake.descriptor;
+      const sequence = record.confirmedAckThrough + 1;
+      const entry = record.entries.find(candidate => candidate.permit.sequence === sequence);
+      const observed = await store.lookup(identity.roomId, sequence);
+      if (!(await sameRun())) return;
+      if (entry && observed.kind === "permit" && observed.permit.roomUuid === entry.permit.roomUuid
+        && observed.permit.sequence === entry.permit.sequence && observed.permit.mutationId === entry.permit.mutationId
+        && observed.permit.intentDigest === entry.permit.intentDigest && observed.permit.operationKind === "f1.w11.frost_resume"
+        && entry.permit.operationKind === "f1.w11.frost_resume") {
+        if (observed.permit.state === "committed" && observed.permit.committedS === descriptor.observedS + 1
+          && observed.permit.committedP === descriptor.observedP + 1
+          && control.scheduling_revision === observed.permit.committedS && control.projection_revision === observed.permit.committedP) return finish();
+        if (observed.permit.state === "registered" && entry.expiresAt <= this.now()
+          || observed.permit.state === "sealed_uncommitted") return finish();
+        return block();
+      }
+      if (entry && observed.kind === "missing_permit" && entry.expiresAt <= this.now()) return finish();
+      if (!entry && observed.kind === "missing_permit" && !record.ackPending
+        && record.allocatedHigh === record.confirmedAckThrough && record.coveredThrough === record.confirmedAckThrough
+        && JSON.stringify(await classifyCanonicalFrostSwordResume(snapshot)) === JSON.stringify(descriptor)) {
         await this.updateCanonicalServerTransport(identity, (current, t) => t.state === "running" && t.run?.token === token
           && current.allocatedHigh === current.confirmedAckThrough && !current.ackPending
           ? { ...initialCanonicalServerTransport(), transportGeneration: t.transportGeneration, retiredGeneration: t.transportGeneration,

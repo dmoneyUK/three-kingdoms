@@ -2216,3 +2216,84 @@ registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Kirin Bow discards the ac
       "replay does not commit again");
   }
 });
+
+registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Frost Sword discards two real Hand cards or resumes the original damage", { timeout: 120_000 }, async () => {
+  for (const choice of ["apply", "decline"]) {
+    const heroes = { 0: "sun-quan", 1: "guan-yu", 2: "zhang-fei", 3: "liu-bei" };
+    const hands = { 0: ["FrostSword", "Attack", "Dodge", "Peach"], 1: ["Attack", "Dodge", "Peach", "Duel"],
+      2: ["Attack", "Dodge", "Peach", "Duel"], 3: ["Shadowrunner", "Attack", "Dodge", "Peach"] };
+    let game, rows;
+    // Use a fresh lawful game with the target as Lord, as in the Kirin case.
+    for (let attempt = 0; attempt < 24; attempt += 1) {
+      game = await createProtectedPlayGame("Protected Frost " + choice, hands, heroes);
+      rows = protectedRows(game.roomId);
+      if (rows.some(player => player.seat === 3 && player.role === "Lord")) break;
+    }
+    assert.equal(rows.some(player => player.seat === 3 && player.role === "Lord"), true,
+      "a fresh lawful fixture starts with the target as Lord");
+    const target = rows.find(player => player.seat === 3);
+    const source = rows.find(player => player.seat === 0);
+    const hand = id => JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(id)}`));
+    const cardOf = (id, kind) => hand(id).find(card => card.kind === kind);
+    const send = async (action, actor, values = {}) => {
+      const token = game.tokensByPlayer.get(actor.id);
+      const view = await state(game.code, token, false, actor.id);
+      assert.equal(view.status, 200, "the controlled actor has a lawful view");
+      return requestOnce(action, { code: game.code, token, ...values,
+        context: { actionRevision: view.data.actionRevision, meId: actor.id, phase: view.data.phase,
+          pendingKind: view.data.pending?.kind ?? null, actorId: view.data.actionPlayerId } });
+    };
+    const requireOk = (response, message) => assert.equal(response.status, 200, protectedDiagnostic(message, response));
+    await enterProtectedPlayPhase(game, target.id);
+    const mount = cardOf(target.id, "Shadowrunner");
+    assert.equal(Boolean(mount), true, "the target owns the actual Mount");
+    requireOk(await send("play_card", target, { cardId: mount.id }), "equip the target Mount");
+    requireOk(await send("end_turn", target), "end the Lord's turn");
+    const untilSource = Date.now() + 15_000;
+    while (Date.now() < untilSource && query(`SELECT phase='draw' AND turn_seat=0 FROM rooms WHERE id=${quote(game.roomId)}`) !== "1") {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.equal(query(`SELECT phase='draw' AND turn_seat=0 FROM rooms WHERE id=${quote(game.roomId)}`) === "1", true,
+      "the attacker begins the next turn");
+    await enterProtectedPlayPhase(game, source.id);
+    const sword = cardOf(source.id, "FrostSword"), attack = cardOf(source.id, "Attack");
+    assert.equal(Boolean(sword && attack), true, "the source owns the actual Frost Sword and Attack");
+    requireOk(await send("play_card", source, { cardId: sword.id }), "equip the source Frost Sword");
+    requireOk(await send("play_card", source, { cardId: attack.id, targetId: target.id }), "play the original Attack");
+    const targetHand = hand(target.id);
+    const hp = Number(query(`SELECT hp FROM players WHERE id=${quote(target.id)}`));
+    assert.equal(targetHand.length >= 2, true, "the target has two real Hand cards");
+    requireOk(await send("decline_response", target), "decline the genuine Dodge");
+    const pending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(game.roomId)}`));
+    assert.equal(pending?.kind === "trigger" && pending.event === "damage_about_to_apply"
+      && pending.actorId === source.id && pending.continuation?.targetId === target.id, true,
+    "the pre-damage Frost choice belongs to the original attacker");
+    const view = await state(game.code, game.tokensByPlayer.get(source.id), false, source.id);
+    const option = view.data.currentAction?.triggerOptions?.find(item => item.effectId === "frost_sword_damage_about_to_apply");
+    assert.equal(Boolean(option?.selection?.min === 2 && option.selection.max === 2
+      && option.selection.eligibleKeys.includes("hand:0") && option.selection.eligibleKeys.includes("hand:1")), true,
+    "the authoritative choice offers two anonymous Hand positions");
+    const result = await send(choice === "apply" ? "trigger" : "decline_trigger", source,
+      choice === "apply" ? { providerId: "frost_sword_damage_about_to_apply", cardKeys: ["hand:0", "hand:1"] } : {});
+    requireOk(result, "settle the Frost choice");
+    const until = Date.now() + 15_000;
+    let finished = false;
+    while (Date.now() < until) {
+      finished = query(`SELECT phase IN ('play','play-struck') AND pending_json IS NULL
+        AND turn_seat=${source.seat} FROM rooms WHERE id=${quote(game.roomId)}`) === "1";
+      if (finished) break;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.equal(finished, true, "the original attacker resumes without a client nudge");
+    assert.equal(Number(query(`SELECT hp FROM players WHERE id=${quote(target.id)}`)) === hp - (choice === "decline" ? 1 : 0), true,
+      "Frost prevents damage only on apply; decline applies the original damage once");
+    const expectedHand = choice === "apply" ? targetHand.slice(2) : targetHand;
+    assert.equal(JSON.stringify(hand(target.id)) === JSON.stringify(expectedHand), true, "the exact unselected Hand remains in order");
+    assert.equal(targetHand.slice(0, 2).every(card => protectedCardCount(game.roomId, card.id, "discard") === (choice === "apply" ? 1 : 0))
+      && protectedCardCount(game.roomId, attack.id, "discard") === 1
+      && protectedCardCount(game.roomId, sword.id, "equipment") === 1
+      && protectedCardCount(game.roomId, mount.id, "equipment") === 1, true, "all physical cards retain their exact destinations");
+    const replay = await send("decline_trigger", source);
+    assert.equal([400, 409].includes(replay.status), true, "the completed Frost choice cannot be replayed");
+  }
+});
