@@ -65,6 +65,75 @@ export function isLocalGuoJiaSuccessor(current: Room | null, candidate: Room): b
     && arrival.proof.cardId === judgement.effectiveCard.id);
 }
 
+function localLightningJudgement(room: Room | null) {
+  if (!localReadEnabled() || room?.status !== "playing"
+    || !room.players.some((player) => player.id === room.meId && player.hero === "simayi" && !player.isBot)) return null;
+  const action = room.currentAction;
+  if (action?.kind !== "trigger" || action.actorId !== room.meId || action.triggerEvent !== "judgement_revealed"
+    || !action.legalActions.some((choice) => choice === "trigger" || choice === "decline_trigger")
+    || !action.triggerOptions?.some((option) => option.effectId === "sima_yi_guicai")) return null;
+  const matches = room.presentationSnapshot?.publicJudgementPresentations?.filter((fact) =>
+    fact.semantics === "PROVEN" && fact.visibility === "PUBLIC" && fact.status === "PROVISIONAL"
+    && fact.phase === "ORIGINAL" && fact.purpose === "lightning" && fact.continuationKind === "delayed"
+    && fact.sourceCard?.kind === "Lightning" && Boolean(fact.sourceCard.id && fact.resolutionId
+      && fact.causal?.interactionId && fact.causal.frameId)
+    && fact.targetId === fact.judgingPlayerId && fact.targetId !== room.meId
+    && room.players.some((player) => player.id === fact.targetId && !player.isBot && player.hero !== "guo-jia")
+    && fact.eventId === fact.judgementId && fact.eventId === action.presentation?.readyAfterEventId
+    && fact.resolutionId === action.presentation?.resolutionId) ?? [];
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function isLocalLightningDamageResult(current: Room, candidate: Room): boolean {
+  const judgement = localLightningJudgement(current);
+  const causal = judgement?.causal;
+  if (!judgement || !causal || !current.actionRevision || candidate.code !== current.code || candidate.status !== "playing"
+    || !candidate.actionRevision || candidate.actionRevision === current.actionRevision
+    || candidate.phase !== "draw" || candidate.currentAction?.kind !== "turn"
+    || candidate.currentAction.actorId !== judgement.targetId) return false;
+  const finals = candidate.presentationSnapshot?.publicJudgementPresentations?.filter((fact) =>
+    fact.semantics === "PROVEN" && fact.visibility === "PUBLIC" && fact.status === "FINAL"
+    && fact.judgementId === judgement.judgementId && fact.targetId === judgement.targetId
+    && fact.judgingPlayerId === judgement.judgingPlayerId && fact.purpose === "lightning" && fact.continuationKind === "delayed"
+    && fact.sourceCard?.kind === "Lightning" && fact.sourceCard.id === judgement.sourceCard?.id
+    && fact.resolutionId === judgement.resolutionId && fact.causal?.interactionId === causal.interactionId
+    && fact.causal.frameId === causal.frameId && fact.judgementStatus === "satisfied") ?? [];
+  if (finals.length !== 1) return false;
+  const final = finals[0];
+  if (final.phase === "ORIGINAL") {
+    if (final.eventId !== judgement.eventId || final.replacement) return false;
+  } else if (final.phase === "REPLACEMENT") {
+    const replacement = final.replacement;
+    if (!replacement || replacement.eventId !== final.eventId || replacement.actorId !== current.meId
+      || replacement.materialOwnerId !== current.meId || replacement.physicalCardId !== final.effectiveCard.id
+      || replacement.effectId !== "sima_yi_guicai" || replacement.fromZone !== "HAND" || replacement.toZone !== "JUDGEMENT") return false;
+  } else return false;
+  const damages = candidate.presentationSnapshot?.retainedPublicEventFacts?.filter((fact) =>
+    fact.semantics === "PROVEN" && fact.visibility === "PUBLIC" && fact.category === "DAMAGE_APPLIED"
+    && fact.rootEventId === final.eventId && fact.resolutionId === judgement.resolutionId
+    && fact.identity?.interactionId === causal.interactionId && fact.identity.rootFrameId === causal.frameId
+    && fact.frameId === causal.frameId && fact.affectedPlayerIds.length === 1 && fact.affectedPlayerIds[0] === judgement.targetId) ?? [];
+  if (damages.length !== 1) return false;
+  const damage = damages[0];
+  const outcome = damage.committedOutcome;
+  return Boolean(outcome && outcome.semantics === "PROVEN" && outcome.visibility === "PUBLIC"
+    && outcome.eventId === damage.eventId && outcome.rootEventId === final.eventId
+    && outcome.frameId === causal.frameId && outcome.identity?.interactionId === causal.interactionId
+    && outcome.identity.rootFrameId === causal.frameId && outcome.source?.kind === "damage" && outcome.source.label === "Lightning"
+    && Array.isArray(outcome.changes) && outcome.changes.length === 1 && outcome.changes[0].kind === "DAMAGE_APPLIED"
+    && outcome.changes[0].playerId === judgement.targetId && outcome.changes[0].amount === 3);
+}
+
+/** A POST view can only hint; the original viewer's fresh GET owns the result and clock. */
+export function isLocalLightningPostHint(current: Room | null, candidate: Room): boolean {
+  return Boolean(current && (candidate.meId === current.meId || current.isTestController && candidate.isTestController)
+    && isLocalLightningDamageResult(current, candidate));
+}
+
+export function isLocalLightningSuccessor(current: Room | null, candidate: Room): boolean {
+  return Boolean(current && candidate.meId === current.meId && isLocalLightningDamageResult(current, candidate));
+}
+
 export function isLocalDrawTwoNegation(room: Room | null): boolean {
   if (!localReadEnabled() || room?.status !== "playing") return false;
   const snapshot = room.presentationSnapshot;
@@ -186,7 +255,7 @@ export function localRoomReadCapability(room: Room | null): "v1" | "local-cohere
   if (!localReadEnabled()) return undefined;
   if (room?.status === "lobby" && !room.isTestRoom && !room.isTestController) return "v1";
   if (room?.status !== "playing") return undefined;
-  if (localGuoJiaJudgement(room) || localGuoJiaArrival(room)) return "local-coherent";
+  if (localGuoJiaJudgement(room) || localGuoJiaArrival(room) || localLightningJudgement(room)) return "local-coherent";
   const window = room.presentationV2?.sharedResponseWindow ?? room.presentationSnapshot?.sharedResponseWindow;
   return window?.mode === "INFLUENCING_ATTACK" || isLocalJijiangDodge(room) || isLocalJijiangDodgeDecline(room)
     || isLocalDrawTwoNegation(room) ? "local-coherent" : undefined;

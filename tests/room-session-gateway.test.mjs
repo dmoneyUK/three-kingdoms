@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { resolveTestControllerHeroViewer, RoomCommandGateway } from "../app/room-session/room-command-gateway.ts";
 import { RoomSessionStore } from "../app/room-session/room-session-store.ts";
 import { estimateRoomClock } from "../app/room-session/room-clock.ts";
-import { isLocalDrawTwoPostHint, isLocalDrawTwoSuccessor, isLocalJijiangDamagePostHint, isLocalJijiangDamageSuccessor, isLocalJijiangDodgeSuccessor, localRoomReadCapability } from "../app/room-session/local-room-read-capability.ts";
+import { isLocalLightningPostHint, isLocalLightningSuccessor, isLocalDrawTwoPostHint, isLocalDrawTwoSuccessor, isLocalJijiangDamagePostHint, isLocalJijiangDamageSuccessor, isLocalJijiangDodgeSuccessor, localRoomReadCapability } from "../app/room-session/local-room-read-capability.ts";
 import { reducePublicGameHistory } from "../app/room-session/public-game-history.ts";
 import {
   decideRoomReadResponse,
@@ -1075,7 +1075,7 @@ function v1Response({ status = 200, value = room(), headers = {}, onJson } = {})
   return response;
 }
 
-function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherentResult, allowLegacyDrawTwoRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost } = {}) {
+function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherentResult, allowLegacyDrawTwoRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalLightningFromPost } = {}) {
   const steps = [];
   const requests = [];
   const roomCalls = [];
@@ -1097,6 +1097,7 @@ function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherent
     allowLegacyDrawTwoRead,
     canRefreshLocalJijiangDamageFromPost,
     canRefreshLocalDrawTwoFromPost,
+    canRefreshLocalLightningFromPost,
     storage: () => storage,
     now: () => wall,
     monotonicNow: () => monotonic,
@@ -1902,6 +1903,74 @@ test("local Jijiang declined Dodge reads the proven damage successor in the targ
     assert.equal(h.store.getSnapshot().actionRevision, "after-damage");
     assert.equal(h.requests.at(-1).mode, "v1");
     assert.equal(h.requests.at(-1).url.searchParams.get("testViewerId"), "target");
+    assert.ok(h.store.getClockSnapshot());
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else delete globalThis.document;
+  }
+});
+
+test("local Lightning judgement reads the proven damage and resumed draw in the current scope", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { body: { dataset: { wtkLocalRoomRead: "v1" } } } });
+  try {
+    const causal = { interactionId: "interaction", frameId: "frame" };
+    const sourceCard = { id: "lightning", kind: "Lightning", suit: "♠", rank: "A" };
+    const original = { semantics: "PROVEN", visibility: "PUBLIC", judgementId: "judgement", eventId: "judgement",
+      phase: "ORIGINAL", status: "PROVISIONAL", targetId: "judger", judgingPlayerId: "judger",
+      purpose: "lightning", continuationKind: "delayed", sourceCard, resolutionId: "resolution", causal,
+      effectiveCard: { id: "original", kind: "Dodge", suit: "♥", rank: "2" } };
+    const replacementCard = { id: "replacement", kind: "Attack", suit: "♠", rank: "7" };
+    const final = { ...original, eventId: "replacement-event", phase: "REPLACEMENT", status: "FINAL",
+      judgementStatus: "satisfied", effectiveCard: replacementCard, replacement: { eventId: "replacement-event",
+        actorId: "sima", materialOwnerId: "sima", physicalCardId: "replacement", fromZone: "HAND",
+        toZone: "JUDGEMENT", effectId: "sima_yi_guicai" } };
+    const identity = { interactionId: "interaction", rootFrameId: "frame", checkpointId: "checkpoint", presentationRevision: 2 };
+    const outcome = { semantics: "PROVEN", visibility: "PUBLIC", eventId: "damage", rootEventId: "replacement-event",
+      frameId: "frame", identity, source: { kind: "damage", label: "Lightning" },
+      changes: [{ kind: "DAMAGE_APPLIED", playerId: "judger", amount: 3 }] };
+    const damage = { semantics: "PROVEN", visibility: "PUBLIC", eventId: "damage", rootEventId: "replacement-event",
+      resolutionId: "resolution", frameId: "frame", identity, category: "DAMAGE_APPLIED",
+      affectedPlayerIds: ["judger"], committedOutcome: outcome };
+    const players = [{ id: "sima", name: "Sima", hero: "simayi" }, { id: "judger", name: "Judger", hero: "cao-cao" }];
+    const current = room("ABCDE", "sima", { players, isTestController: true, actionRevision: "choice",
+      currentAction: { version: 3, kind: "trigger", actorId: "sima", triggerEvent: "judgement_revealed",
+        legalActions: ["trigger", "decline_trigger"], triggerOptions: [{ effectId: "sima_yi_guicai", label: "Necromancy", selection: null }],
+        presentation: { resolutionId: "resolution", readyAfterEventId: "judgement" } },
+      presentationSnapshot: { publicJudgementPresentations: [original] } });
+    const successor = room("ABCDE", "sima", { players, isTestController: true, phase: "draw", actionRevision: "resumed",
+      currentAction: { version: 3, kind: "turn", actorId: "judger", legalActions: [] },
+      presentationSnapshot: { publicJudgementPresentations: [original, final], retainedPublicEventFacts: [damage] } });
+    const foreign = { ...successor, meId: "host", myHand: [{ id: "foreign-private" }] };
+    assert.equal(localRoomReadCapability(current), "local-coherent");
+    assert.equal(localRoomReadCapability({ ...current, players: players.map((player) =>
+      player.id === "judger" ? { ...player, hero: "guo-jia" } : player) }), undefined);
+    assert.equal(isLocalLightningPostHint(current, foreign), true);
+    assert.equal(isLocalLightningSuccessor(current, foreign), false);
+    assert.equal(isLocalLightningSuccessor(current, successor), true);
+    assert.equal(isLocalLightningSuccessor(current, { ...successor, presentationSnapshot: {
+      publicJudgementPresentations: [original, { ...final, judgementId: "other" }], retainedPublicEventFacts: [damage],
+    } }), false);
+    assert.equal(isLocalLightningSuccessor(current, { ...successor, presentationSnapshot: {
+      publicJudgementPresentations: [original, final], retainedPublicEventFacts: [{ ...damage, committedOutcome: undefined }],
+    } }), false);
+    const h = v1Harness({ readCapability: (candidate) => localRoomReadCapability(candidate ?? h.store.getSnapshot()),
+      canRefreshLocalLightningFromPost: (previousRoom, candidate) => isLocalLightningPostHint(previousRoom, candidate),
+      retainLocalCoherentResult: (candidate) => isLocalLightningSuccessor(h.store.getSnapshot(), candidate) });
+    h.queue(json(current));
+    await h.gateway.restoreSavedSession();
+    h.queue(v1Response({ value: current }));
+    await h.gateway.refresh();
+    const before = h.roomCalls.length;
+    h.queue(json({ room: foreign }), v1Response({ value: successor }));
+    assert.equal(await h.gateway.command({ action: "trigger", name: "Player One", code: "ABCDE", room: current,
+      extra: { providerId: "sima_yi_guicai", cardId: "replacement" } }), true);
+    assert.equal(h.roomCalls.length, before + 1);
+    assert.equal(h.roomCalls.at(-1).source, "poll");
+    assert.equal(h.store.getSnapshot().meId, "sima");
+    assert.equal(h.store.getSnapshot().actionRevision, "resumed");
+    assert.equal(h.requests.at(-1).mode, "v1");
+    assert.equal(h.requests.at(-1).url.searchParams.get("testViewerId"), "sima");
     assert.ok(h.store.getClockSnapshot());
   } finally {
     if (previous) Object.defineProperty(globalThis, "document", previous);

@@ -85,6 +85,7 @@ export type RoomCommandGatewayOptions<TRoom extends RoomSessionRoom> = {
   /** A selected DrawTwo response must be followed by the current viewer's clocked GET. */
   canRefreshLocalDrawTwoFromPost?: (current: TRoom, room: TRoom, view: RoomSessionView) => boolean;
   canRefreshLocalGuoJiaFromPost?: (current: TRoom, room: TRoom, view: RoomSessionView) => boolean;
+  canRefreshLocalLightningFromPost?: (current: TRoom, room: TRoom, view: RoomSessionView) => boolean;
   allowLegacyDrawTwoRead?: (room: TRoom | null | undefined) => boolean;
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
@@ -154,6 +155,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
   private readonly canRefreshLocalJijiangDamageFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalJijiangDamageFromPost"];
   private readonly canRefreshLocalDrawTwoFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalDrawTwoFromPost"];
   private readonly canRefreshLocalGuoJiaFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalGuoJiaFromPost"];
+  private readonly canRefreshLocalLightningFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalLightningFromPost"];
   private readonly allowLegacyDrawTwoRead: RoomCommandGatewayOptions<TRoom>["allowLegacyDrawTwoRead"];
   private readonly setTimer: typeof setTimeout;
   private readonly clearTimer: typeof clearTimeout;
@@ -190,6 +192,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.canRefreshLocalJijiangDamageFromPost = options.canRefreshLocalJijiangDamageFromPost;
     this.canRefreshLocalDrawTwoFromPost = options.canRefreshLocalDrawTwoFromPost;
     this.canRefreshLocalGuoJiaFromPost = options.canRefreshLocalGuoJiaFromPost;
+    this.canRefreshLocalLightningFromPost = options.canRefreshLocalLightningFromPost;
     this.allowLegacyDrawTwoRead = options.allowLegacyDrawTwoRead;
     this.setTimer = options.setTimer ?? ((handler, timeout, ...args) => globalThis.setTimeout(handler, timeout, ...args));
     this.clearTimer = options.clearTimer ?? ((timer) => globalThis.clearTimeout(timer));
@@ -994,18 +997,25 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
           && (room.meId === capture.viewerId || Boolean(isTestController && room.isTestController))
           && targetViewer === capture.viewerId && nextToken === capture.token && !write?.conflicted
           && Boolean(input.room && this.canRefreshLocalGuoJiaFromPost?.(input.room, room, this.view));
-        if (deferResult || deferSelectedDodgeHint || deferSelectedDrawTwo || deferSelectedJijiangDamage || deferSelectedGuoJia) {
+        const deferSelectedLightning = (action === "trigger" && input.extra?.providerId === "sima_yi_guicai"
+          || action === "decline_trigger") && raw.stale !== true && hadLocalCoherentRead && Boolean(capture.instance && capture.viewerId)
+          && Boolean(input.room && input.room.code === capture.code && input.room.meId === capture.viewerId)
+          && room.status === "playing" && room.code === capture.code
+          && (room.meId === capture.viewerId || Boolean(isTestController && room.isTestController))
+          && targetViewer === capture.viewerId && nextToken === capture.token && !write?.conflicted
+          && Boolean(input.room && this.canRefreshLocalLightningFromPost?.(input.room, room, this.view));
+        if (deferResult || deferSelectedDodgeHint || deferSelectedDrawTwo || deferSelectedJijiangDamage || deferSelectedGuoJia || deferSelectedLightning) {
           // Only the authorized fresh GET may publish the successor and its clock.
           publishRoom = false;
           shouldRefresh = true;
         }
         const retireInstance = Boolean(capture.instance && this.readMode(room) !== "v1"
-          && !deferResult && !deferSelectedDodgeHint && !deferSelectedDrawTwo && !deferSelectedJijiangDamage && !deferSelectedGuoJia);
+          && !deferResult && !deferSelectedDodgeHint && !deferSelectedDrawTwo && !deferSelectedJijiangDamage && !deferSelectedGuoJia && !deferSelectedLightning);
         if (targetViewer !== capture.viewerId || nextToken !== capture.token || bootstrap || retireInstance) {
           const changed = this.activateSession(room.code, nextToken, targetViewer ?? (bootstrap ? room.meId : capture.viewerId), retireInstance);
           capture = { ...changed, generation: this.generation, dispatchedAt: this.now() };
         }
-        if (!deferSelectedDodgeHint && !deferSelectedDrawTwo && !deferSelectedJijiangDamage && !deferSelectedGuoJia) this.testController = Boolean(room.isTestController);
+        if (!deferSelectedDodgeHint && !deferSelectedDrawTwo && !deferSelectedJijiangDamage && !deferSelectedGuoJia && !deferSelectedLightning) this.testController = Boolean(room.isTestController);
 
         const activeWrites = this.writesByRoom.get(write?.roomCode ?? capture.code);
         if (write?.conflicted || (activeWrites?.size ?? 0) > 1) {
