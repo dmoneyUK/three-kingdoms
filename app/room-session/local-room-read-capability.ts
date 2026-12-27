@@ -102,6 +102,7 @@ export function isLocalKirinSuccessor(current: Room | null, candidate: Room): bo
     && fact.committedOutcome.changes[0].playerId === choice.targetId && fact.committedOutcome.changes[0].amount === 1
     && fact.committedOutcome.changes[0].fromZone === "EQUIPMENT" && fact.committedOutcome.changes[0].toZone === "DISCARD");
   return discards.length === 1 && discards[0].order < damages[0].order;
+}
 
 /** A terminal public result must belong to the current Harvest root and pool. */
 export function localBumperHarvestFinalHoldIdentity(room: Room | null): string | null {
