@@ -814,6 +814,111 @@ registerProtectedStratagemTest("FND-PORT-02D1 PROTECTED: reveals Bumper Harvest 
     "the accepted canonical permit is covered after the Worker/D1 receipt");
 });
 
+registerProtectedStratagemTest("FND-PORT-03D1 protected Bumper Harvest resolves real Negation and choices", { timeout: 120_000 }, async () => {
+  let game = null;
+  let actor = null;
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const candidate = await createProtectedStratagemFixture(`D1 Harvest choices ${attempt + 1}`, {
+      handsBySeat: { 0: ["BumperHarvest", "Negation"], 1: ["BumperHarvest", "Negation"],
+        2: ["Negation"], 3: ["Negation"] },
+    });
+    const seat = Number(query(`SELECT turn_seat FROM rooms WHERE id=${quote(candidate.roomId)}`));
+    if (seat === 0 || seat === 1) {
+      game = candidate;
+      actor = candidate.view.players.find(player => player.seat === seat);
+      break;
+    }
+  }
+  assert.ok(game && actor, "the protected Lord holds a physical Harvest");
+  const drawn = await drawProtectedCurrentActor(game);
+  const root = drawn.myHand.find(card => card.kind === "BumperHarvest");
+  assert.ok(root, "the current player holds the physical root");
+  const inventory = protectedRoomCardIds(game.roomId);
+  const control = () => JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+    'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through) FROM canonical_room_control WHERE room_uuid=${quote(game.roomId)}`));
+  const pending = () => JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(game.roomId)}`) || "null");
+  const before = control();
+  const played = await requestForViewer("play_card", { code: game.code, token: game.token, cardId: root.id }, actor.id);
+  assert.equal(played.status, 200, "the physical Harvest opens through the protected route");
+  let negated = false;
+  let restartedOnce = false;
+  let choices = 0;
+  const chosenIds = new Set();
+  const waitForChange = async (windowId) => {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const current = pending();
+      if (current?.windowId !== windowId) return current;
+      await new Promise(resolve => setTimeout(resolve, 75));
+    }
+    assert.fail("the protected Harvest response window did not settle");
+  };
+  for (let step = 0; step < 12; step++) {
+    const current = pending();
+    if (current?.kind === "negation_window") {
+      assert.equal(current.continuation?.effect?.kind, "harvest_target");
+      for (const id of current.seatOrderPlayerIds) {
+        const view = await state(game.code, game.token, false, id);
+        assert.equal(view.status, 200);
+        const option = view.data.currentAction?.options?.find(candidate => candidate.satisfies === "negate"
+          && candidate.selection?.eligibleCardIds?.length);
+        const response = !negated && option
+          ? await requestForViewer("respond", { code: game.code, token: game.token, windowId: current.windowId,
+            providerId: option.providerId, cardId: option.selection.eligibleCardIds[0] }, id)
+          : await requestForViewer("decline_response", { code: game.code, token: game.token, windowId: current.windowId }, id);
+        assert.equal(response.status, 200, "each seat submits its legal Negation decision");
+        if (!negated && option) negated = true;
+        if (negated && process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL && !restartedOnce) {
+          const saved = query(`SELECT pending_json FROM rooms WHERE id=${quote(game.roomId)}`);
+          const savedControl = control();
+          const restart = await fetch(process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL, {
+            method: "POST", headers: { authorization: `Bearer ${process.env.GAME_TEST_WORKER_RESTART_CONTROL_TOKEN}` },
+          });
+          const restarted = await restart.json().catch(() => null);
+          assert.equal(restart.status, 200, "the isolated Worker restarts");
+          assert.equal(restarted?.persistPathStable, true, "the restarted Worker uses the same local store");
+          assert.equal(query(`SELECT pending_json FROM rooms WHERE id=${quote(game.roomId)}`) === saved, true,
+            "the pending Harvest survives the restart");
+          assert.deepEqual(control(), savedControl, "the restart does not advance the canonical receipt");
+          restartedOnce = true;
+        }
+      }
+      await waitForChange(current.windowId);
+    } else if (current?.kind === "harvest" && !current.completeAt) {
+      const choice = current.availableIds[0];
+      assert.ok(choice && !chosenIds.has(choice), "only an unchosen revealed card is available");
+      const prior = control();
+      const selected = await requestForViewer("choose_harvest", { code: game.code, token: game.token, cardId: choice }, current.actorId);
+      assert.equal(selected.status, 200, "the current seat chooses a physical revealed card");
+      chosenIds.add(choice);
+      choices++;
+      const after = control();
+      for (const field of ["s", "p", "reserved", "sealed", "acked"]) {
+        assert.equal(after[field], prior[field] + 1, `the choice commits and acknowledges ${field} once`);
+      }
+    } else if (current?.kind === "harvest" && current.completeAt) {
+      for (let attempt = 0; attempt < 200 && pending()?.completeAt; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 75));
+      }
+    } else if (!current) {
+      break;
+    } else {
+      assert.fail("the protected Harvest reached an unexpected continuation");
+    }
+  }
+  for (let attempt = 0; pending() && attempt < 100; attempt++) await new Promise(resolve => setTimeout(resolve, 75));
+  assert.equal(pending(), null, "the durable completion returns to the original turn");
+  assert.equal(query(`SELECT phase FROM rooms WHERE id=${quote(game.roomId)}`), "play");
+  assert.equal(negated, true, "a real physical Negation cancelled one seat's choice");
+  assert.equal(choices, 3, "the remaining seats each chose once");
+  assert.equal(JSON.stringify(protectedRoomCardIds(game.roomId)) === JSON.stringify(inventory), true,
+    "the root, Negation and all revealed cards remain in exactly one physical zone");
+  const after = control();
+  assert.ok(after.s > before.s && after.p > before.p);
+  assert.equal(after.reserved === after.sealed && after.sealed === after.acked, true, "all receipts are acknowledged");
+  assert.equal(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(game.roomId)}`), "0");
+  assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(game.roomId)}`), "0");
+});
+
 registerProtectedStratagemTest("FND-PORT-02D1 PROTECTED: opens the typed Group root without duplicating its physical cost", async () => {
   const game = await createProtectedStratagemFixture("D1 Group root", {
     handsBySeat: { 0: ["BarbarianInvasion"], 1: ["BarbarianInvasion"],

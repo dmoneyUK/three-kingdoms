@@ -244,6 +244,7 @@ export type CanonicalOperationKind =
   | "f1.w11.kirin_resume"
   | "f1.w08.window_claim"
   | "f1.w09.window_settle"
+  | "f1.w09.harvest_step"
   | "f1.w06.paid_hand_loss_restore"
   | "f1.w10.judgement_record"
   | "f1.w10.judgement_step"
@@ -413,6 +414,28 @@ export type CanonicalW09WindowSettleInput = {
   playerChanges: readonly { playerId: string; handJson?: string; judgementJson?: string; hp?: number }[];
 };
 
+/** One actual Harvest selection or its due, server-owned completion. */
+export type CanonicalHarvestStepInput = {
+  kind: "w09_harvest_step";
+  step: "choose" | "complete";
+  actorId: string;
+  tokenHash: string | null;
+  cardId: string | null;
+  seed: string;
+  observedAtMs: number;
+  expectedTurnSeat: number;
+  expectedTurnEpoch: number;
+  expectedPendingJson: string;
+  phase: string;
+  pendingJson: string | null;
+  deckJson: string;
+  discardJson: string;
+  logJson: string;
+  skillStateJson: string | null;
+  causalEnvelopeJson: string | null;
+  handJson: string | null;
+};
+
 export type CanonicalW05StratagemEffectKind =
   | "draw_two" | "oath" | "harvest" | "borrowed_sword" | "dismantle" | "steal"
   | "duel" | "group" | "overindulgence" | "lightning" | "rations_depleted";
@@ -514,6 +537,7 @@ export type CanonicalOperationInput =
   | CanonicalW05InfluencingAttackInput
   | CanonicalW08WindowClaimInput
   | CanonicalW09WindowSettleInput
+  | CanonicalHarvestStepInput
   | CanonicalW05StratagemRootInput
   | CanonicalW05StratagemContinueInput
   | CanonicalPaidHandLossRestoreInput
