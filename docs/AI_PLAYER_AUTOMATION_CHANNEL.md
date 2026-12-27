@@ -5735,3 +5735,12 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03C1 selected Jijiang human Dodge payment and return to play
 - source_sha: 92d3713174200f40a1c87727f6f17ac98741c5fd
 - payload: Direct and durable ACK verified. Proceed with the assigned player behavior on the existing isolated worktree. Preserve prior evidence and counters.
+
+### APC-000459
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_2
+- kind: ASSIGNMENT
+- task_id: FND-PORT-03D3 W10 judgement destination and resume
+- source_sha: ff25fa32761aa8e3928960dfd99731ae63856a6e
+- payload: Owner BDD direction in Master 2.2 and existing finite AI writer phase. Deliver a bounded lawful Human/Test D101 judgement destination and resume behavior, preserving actual physical card identity, turn/checkpoint and existing legal next decision. Use F1.12 PORT-02D/03 design at 5f5c90d7, FND-PORT-03D3, and reuse accepted Main 02B and #97 scoped capabilities. First work only in app/api/rooms/canonical/operations/judgement-checkpoint.ts and existing tests/api/judgement.test.mjs, tests/api/eight-trigrams-failed-response.test.mjs, tests/api/lightning-overindulgence-preset.test.mjs as needed. Agent 1 owns route.ts, canonical contracts/registry/sql, worker continuation and concurrency.test.mjs until released. Do not edit those shared paths yet. Prepare the actual operation against current contracts, then request the precise shared-path handoff for end-to-end integration under this same assignment. No fabricated pending, no new runner, no Bot/Work, migration, activation or extra test matrix. Use existing Agent 2 worktree /private/tmp/wtk-port03a-agent2-20261227, preserve its existing branch and commits at 3af56fdd. Safely sync latest Main at a clean boundary without reset or force push. One direct and durable ACK, then wait only for the Manager's explicit execution instruction with ACK_VERIFIED. Once received, execute immediately without another ACK. Preserve prior failure counts and report concrete delivery or blocker.
