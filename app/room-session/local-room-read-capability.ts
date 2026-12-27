@@ -653,6 +653,42 @@ function isLocalHumanOrTestGuoJia(room: Room) {
   return room.players.some((player) => player.id === room.meId && player.hero === "guo-jia" && !player.isBot);
 }
 
+/** The server's current action owns the choice and the viewer-private deck slice. */
+function localZhugeStargazing(room: Room | null) {
+  if (!localReadEnabled() || room?.status !== "playing" || room.phase !== "response" || !room.isMyAction || !room.isMyTurn
+    || room.players.some((player) => player.isBot || player.isTestPlayer && !room.isTestRoom)) return null;
+  const player = room.players.find((entry) => entry.id === room.meId && entry.hero === "zhuge-liang" && entry.alive && entry.seat === room.turnSeat);
+  const action = room.currentAction;
+  if (!player || !action || action.actorId !== player.id) return null;
+  if (action.kind === "trigger" && action.triggerEvent === "turn_start" && action.legalActions.includes("trigger")
+    && action.triggerOptions?.some((option) => option.effectId === "zhuge_liang_stargazing")) return "choice" as const;
+  const reorder = action.deckReorder;
+  if (action.kind === "deck_reorder" && action.legalActions.includes("trigger") && reorder
+    && reorder.minTop === 0 && reorder.maxTop === reorder.cards.length && reorder.cards.length === Math.min(5, room.players.length)
+    && reorder.cards.length > 0 && new Set(reorder.cards.map((card) => card.id)).size === reorder.cards.length
+    && reorder.cards.every((card) => Boolean(card.id))) return "reorder" as const;
+  return null;
+}
+
+export function isLocalStargazingPostHint(current: Room | null, candidate: Room, action: string, provider: unknown): boolean {
+  const window = localZhugeStargazing(current);
+  if (!current || !window || candidate.code !== current.code || candidate.status !== "playing"
+    || !(candidate.meId === current.meId || current.isTestController && candidate.isTestController)) return false;
+  return window === "reorder" ? action === "trigger" && provider === "private_deck_reorder"
+    : action === "trigger" && provider === "zhuge_liang_stargazing"
+      || action === "decline_trigger" && provider === undefined && current.currentAction?.legalActions.includes("decline_trigger") === true;
+}
+
+export function isLocalStargazingSuccessor(current: Room | null, candidate: Room): boolean {
+  const window = localZhugeStargazing(current);
+  if (!current || !window || candidate.code !== current.code || candidate.meId !== current.meId
+    || candidate.status !== "playing" || candidate.turnSeat !== current.turnSeat
+    || !candidate.actionRevision || candidate.actionRevision === current.actionRevision) return false;
+  if (window === "choice" && localZhugeStargazing(candidate) === "reorder") return true;
+  return candidate.isMyTurn && ["draw", "play", "play-struck"].includes(candidate.phase ?? "")
+    && candidate.currentAction?.kind === "turn" && candidate.currentAction.actorId === current.meId;
+}
+
 function localGuoJiaJudgement(room: Room | null) {
   if (!localReadEnabled() || room?.status !== "playing" || !isLocalHumanOrTestGuoJia(room)) return null;
   const action = room.currentAction;
@@ -1111,7 +1147,7 @@ export function localRoomReadCapability(room: Room | null): "v1" | "local-cohere
   if (room?.status === "lobby" && !room.isTestRoom && !room.isTestController) return "v1";
   if (room?.status !== "playing") return undefined;
   if (isLocalBumperHarvestFinalHold(room)) return "local-coherent";
-  if (localGuoJiaJudgement(room) || localGuoJiaArrival(room) || localGuoJiaLegacyWindow(room) || localGuoJiaLegacyArrival(room) || localLightningJudgement(room) || isLocalEightTrigramsWindow(room)
+  if (localZhugeStargazing(room) || localGuoJiaJudgement(room) || localGuoJiaArrival(room) || localGuoJiaLegacyWindow(room) || localGuoJiaLegacyArrival(room) || localLightningJudgement(room) || isLocalEightTrigramsWindow(room)
     || localKirinChoice(room) || localFrostChoice(room) || localAxeChoice(room) || localTargetHandChoice(room) || localYinYangChoice(room) || localGreenDragonChoice(room)) return "local-coherent";
   const window = room.presentationV2?.sharedResponseWindow ?? room.presentationSnapshot?.sharedResponseWindow;
   return window?.mode === "INFLUENCING_ATTACK" || isLocalJijiangDodge(room) || isLocalJijiangDodgeDecline(room)
