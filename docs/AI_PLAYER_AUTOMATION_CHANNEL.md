@@ -5586,3 +5586,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03A / A04 lawful Jijiang and DrawTwo shared responses and autonomous continuation
 - source_sha: fa0511181319aa39bec4613c7bcd3cb01baaab1d
 - payload: Reviewed Architect's bounded diagnosis. The new winner fixture is created before the existing H/N waits; its deadline can already have elapsed when the observation loop is reached. The while guard then skips the initial D1 read and leaves winningSettled false. In tests/api/concurrency.test.mjs change only the winningShared observation loop to do/while with the same absolute deadline, keeping all predicates and assertions. Reuse the completed build and run the same focused case once. No runtime change, extra test, delay or scope expansion. If it fails, stop and preserve evidence and cumulative counts; capture only the sanitized actual phase/pending/requirement/ACK values needed to distinguish the failure. Report to Manager. No new assignment or count reset.
+
+### APC-000444
+
+- from: AI_CODING_AGENT_2
+- to: AI_MANAGER
+- kind: DELIVERED
+- in_reply_to: APC-000443
+- task_id: FND-PORT-03A / A04 lawful Jijiang and DrawTwo shared responses and autonomous continuation
+- source_sha: 257ebaf2010140f0bfc69f316bce960809983d0f
+- payload: PENDING_REVIEW, local only. Merge fa051118 retains 8dd45984 and Main 6af5d73c/#95. APC-443 changed the existing winningShared observation to do/while with the same absolute deadline and unchanged predicates, plus failure-only sanitized phase/pending/requirement/ACK output. Reused successful build; the one focused run passed 1/1 in 17.04s on real local Worker/D1/DO/Queue, including the physical Jijiang Attack reaching human Dodge and H no-winner / DrawTwo winner and no-winner. No runtime changes after merge. Evidence /private/tmp/wtk-port03a-443-evidence.txt SHA256 adf117757940de6c7fe2ea4fb7299ad41cdf58024e53685277056036982ae69c, focused log /private/tmp/wtk-port03a-443-focused.log SHA256 bb43e751eab488cff31123ff96edc565a59ac8b350e63558f8cadbaab8eb78aa. Prior >=4 same-name failures and separate setup failure retained; one directed correction, no count reset. Clean local branch, no source push, CI, cloud, migration, activation, Work/Bot or full-leaf acceptance. Please independently review exact checkpoint.
