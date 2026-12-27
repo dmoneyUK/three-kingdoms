@@ -2881,7 +2881,8 @@ function attackDodgeResponseProof(
   if (!attack) return reject("not-an-attack-response", { responseIsAttack: false });
   const { continuation } = attack;
   const baseChecks = {
-    originIsCard: continuation.origin === "card" || continuation.origin === "serpent_spear",
+    originIsCard: continuation.origin === "card" || continuation.origin === "serpent_spear"
+      || continuation.origin === "triggered" && Boolean(continuation.rootEventId),
     requiredDodgeCountIsOne: continuation.requiredDodgeCount === 1,
     sourcePresent: Boolean(continuation.sourceId),
     sourceDiffersFromTarget: continuation.sourceId !== continuation.targetId,
@@ -2980,6 +2981,13 @@ function attackDodgeResponseProof(
       ? serpentSpearAttackRoot
       : matchingRootEvents[0].entryKind === "card",
   };
+  if (continuation.origin === "triggered") {
+    const contribution = record(root.sharedResponseContribution);
+    if (root.id !== continuation.rootEventId || contribution?.mode !== "INFLUENCING_ATTACK"
+      || contribution.requesterId !== continuation.sourceId || contribution.targetId !== continuation.targetId) {
+      return reject("triggered-attack-root-is-not-jijiang", rootChecks);
+    }
+  }
   const rootFailure = [
     [rootChecks.rootEventIdPresent, "attack-root-event-id-missing"],
     [rootChecks.rootResolutionIdPresent, "attack-root-resolution-id-missing"],
@@ -11542,7 +11550,26 @@ async function commitCanonicalResponse(input: {
           : dodgedAttackTransition(liveRoom, source, semanticTarget, log, continuation.resumePhase ?? phaseAfterAttack(source), continuation.sequenceStartCardId ?? "", continuation.origin, continuation.resumePlayerId, continuation.rootEventId, continuation.causal, continuation.damageCards);
         const handLoss = handLossTriggerTransition(me, handBeforeResponse, hand, { ...next, turnSeat: liveRoom.turn_seat });
         const transition = handLoss ? { ...next, ...handLoss, phase: "response" } : next;
-        if (!await commitAttackDodge(liveRoom, me, hand, discard, transition, botContext)) {
+        if (liveRoom.write_protocol === 1) {
+          if (botContext || continuation.origin !== "triggered" || !attackDodgeEvaluation?.proof
+            || dodgeCards.length !== 1 || dodgeCards[0].kind !== "Dodge" || reopened || handLoss || next.pending
+            || !next.clearEnvelope || liveRoom.turn_seat === null) {
+            return json({ error: "That protected Dodge continuation is unavailable.", stale: true }, 409);
+          }
+          const roster = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(liveRoom.id).all<PlayerRow>();
+          const actionRevision = await actionRevisionFor(liveRoom, roster.results ?? [], me.id);
+          const result = await executeCanonicalPlayTransition(db as unknown as D1Database,
+            (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO, liveRoom.id, liveRoom.code, {
+              kind: "w05_play", mode: "jijiang_dodge", actorId: me.id, tokenHash: me.token_hash, actionRevision,
+              expectedTurnSeat: liveRoom.turn_seat, expectedTurnEpoch: liveRoom.turn_epoch,
+              expectedPhase: "response", expectedPendingJson: liveRoom.pending_json, observedAtMs: Date.now(),
+              cardId: dodgeCards[0].id, targetId: null, attackProviderId: null,
+              phase: next.phase, pendingJson: null, discardJson: JSON.stringify(discard), logJson: JSON.stringify(next.log),
+              skillStateJson: liveRoom.skill_state_json, causalEnvelopeJson: null, handJson: JSON.stringify(hand),
+              equipmentJson: me.equipment_json ?? JSON.stringify(equipmentZone(me)), hp: me.hp, runtimeFence: null,
+            });
+          if (result.kind !== "committed") return json({ error: "That protected Dodge could not be committed.", stale: result.status === 409 }, result.status);
+        } else if (!await commitAttackDodge(liveRoom, me, hand, discard, transition, botContext)) {
           return json({ error: "That Attack response has already changed.", stale: true, room: await roomState(code, token) }, 409);
         }
       } else if (reopened) {

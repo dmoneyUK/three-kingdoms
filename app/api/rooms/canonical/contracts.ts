@@ -239,14 +239,14 @@ export type CanonicalW04TransitionInput = {
 
 export type CanonicalW05PlayInput = {
   kind: "w05_play";
-  mode: "equipment" | "peach" | "attack";
+  mode: "equipment" | "peach" | "attack" | "jijiang_dodge";
   actorId: string;
   tokenHash: string;
   actionRevision: string;
   expectedTurnSeat: number;
   expectedTurnEpoch: number;
   expectedPhase: string;
-  expectedPendingJson: null;
+  expectedPendingJson: string | null;
   cardId: string;
   targetId: string | null;
   attackProviderId: string | null;

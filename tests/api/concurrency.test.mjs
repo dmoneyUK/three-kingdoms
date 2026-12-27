@@ -4683,5 +4683,41 @@ if (process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL) {
     assert.equal(winningPermitAfter.data.confirmedAckThrough, winningControlAfter.acked,
       "the winning H owner confirms the W09 ACK");
 
+    const attackPending = parsePrivateState(query(`SELECT pending_json FROM rooms WHERE id=${quote(winningShared.roomUuid)}`));
+    const expectedResumePhase = attackPending?.continuation?.resumePhase;
+    assert.equal(["play", "play-struck"].includes(expectedResumePhase), true, "the attack carries a lawful play resume phase");
+    const targetId = winningPending.targetId;
+    const targetHand = JSON.parse(query(`SELECT hand_json FROM players WHERE room_id=${quote(winningShared.roomUuid)}
+      AND id=${quote(targetId)}`));
+    const dodgeOption = dodgeView.data.currentAction?.options?.find(option => option.providerId === "card"
+      && option.satisfies === "dodge" && option.selection?.eligibleCardIds?.some(id => targetHand.some(card => card.id === id && card.kind === "Dodge")));
+    const dodge = targetHand.find(card => card.kind === "Dodge" && dodgeOption?.selection?.eligibleCardIds?.includes(card.id));
+    assert.equal(Boolean(dodge), true, "the original target has a legal physical Dodge");
+    const dodgeResult = await protectedRoomActAs("respond", winningShared, targetId, { providerId: dodgeOption.providerId, cardId: dodge.id });
+    assert.equal(dodgeResult.status, 200, "the protected target pays its Dodge");
+    const afterDodge = JSON.parse(query(`SELECT json_object('phase',phase,'pending',pending_json,'causal',causal_envelope_json,
+      'discard',discard_json) FROM rooms WHERE id=${quote(winningShared.roomUuid)}`));
+    const afterHand = JSON.parse(query(`SELECT hand_json FROM players WHERE room_id=${quote(winningShared.roomUuid)}
+      AND id=${quote(targetId)}`));
+    assert.equal(afterDodge.phase, expectedResumePhase, "the original turn resumes at its exact recorded play phase");
+    assert.equal(afterDodge.pending === null && afterDodge.causal === null, true, "the direct response is retired");
+    assert.equal(JSON.stringify(afterHand) === JSON.stringify(targetHand.filter(card => card.id !== dodge.id)), true,
+      "the exact Dodge leaves the target hand once");
+    assert.equal(JSON.stringify(JSON.parse(afterDodge.discard)) === JSON.stringify([...winningDiscardAfter, dodge]), true,
+      "the paid Attack and Dodge remain in discard exactly once");
+    const afterControl = JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+      'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through) FROM canonical_room_control
+      WHERE room_uuid=${quote(winningShared.roomUuid)}`));
+    for (const field of ["s", "p", "reserved", "sealed", "acked"]) {
+      assert.equal(afterControl[field], winningControlAfter[field] + 1, `the Dodge advances ${field} once`);
+    }
+    const replay = await protectedRoomActAs("respond", winningShared, targetId, { providerId: dodgeOption.providerId, cardId: dodge.id });
+    assert.equal(replay.status >= 400, true, "a second Dodge cannot pay again");
+    assert.equal(JSON.stringify(JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(targetId)}`))) === JSON.stringify(afterHand), true,
+      "replay leaves the target hand unchanged");
+    const dodgePermit = await localCanonicalPermitCall("init", winningShared);
+    assert.equal(dodgePermit.status, 200);
+    assert.equal(dodgePermit.data.confirmedAckThrough, afterControl.acked, "the Dodge receipt is covered and acknowledged");
+
   });
 }
