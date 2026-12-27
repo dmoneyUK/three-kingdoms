@@ -176,6 +176,8 @@ export type CanonicalOperationKind =
   | "f1.w03.initial_deal"
   | "f1.w04.transition"
   | "f1.w05.play"
+  | "f1.w08.window_claim"
+  | "f1.w09.window_settle"
   | "f1.w06.paid_hand_loss_restore"
   | "f1.phase_resume";
 
@@ -259,6 +261,49 @@ export type CanonicalW05PlayInput = {
   equipmentJson: string;
   hp: number | null;
   runtimeFence: CanonicalHeroRuntimeFence | null;
+};
+
+export type CanonicalW05InfluencingAttackInput = {
+  kind: "w05_influencing_attack";
+  actorId: string;
+  tokenHash: string;
+  actionRevision: string;
+  expectedTurnSeat: number;
+  expectedTurnEpoch: number;
+  expectedPhase: string;
+  expectedPendingJson: null;
+  observedAtMs: number;
+  targetId: string;
+  phase: "response";
+  pendingJson: string;
+  logJson: string;
+  skillStateJson: string | null;
+  causalEnvelopeJson: string;
+};
+
+export type CanonicalW08WindowClaimInput = {
+  kind: "w08_window_claim";
+  windowId: string;
+  claimId: string;
+  now: number;
+  leaseUntil: number;
+  claimedPendingJson: string;
+};
+
+export type CanonicalW09WindowSettleInput = {
+  kind: "w09_window_settle";
+  windowId: string;
+  claimId: string;
+  now: number;
+  transitionKind: "shared_no_winner" | "shared_attack_winner" | "negation_no_winner" | "negation_winner";
+  phase: "play" | "response";
+  pendingJson: string | null;
+  deckJson: string | null;
+  discardJson: string | null;
+  logJson: string;
+  skillStateJson: string | null;
+  causalEnvelopeJson: string | null;
+  playerChanges: readonly { playerId: string; handJson: string }[];
 };
 
 export type CanonicalW05StratagemEffectKind =
@@ -357,6 +402,9 @@ export type CanonicalOperationInput =
       players: readonly CanonicalInitialDealPlayer[]; runtimeFence: CanonicalHeroRuntimeFence | null }
   | CanonicalW04TransitionInput
   | CanonicalW05PlayInput
+  | CanonicalW05InfluencingAttackInput
+  | CanonicalW08WindowClaimInput
+  | CanonicalW09WindowSettleInput
   | CanonicalW05StratagemRootInput
   | CanonicalW05StratagemContinueInput
   | CanonicalPaidHandLossRestoreInput

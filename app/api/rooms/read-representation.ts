@@ -70,6 +70,7 @@ export async function createRoomReadRepresentation(
   dto: Readonly<Record<string, unknown>>,
   metadata: ResolvedReadMetadata,
   proofCandidate: boolean,
+  options: Readonly<{ forceFull?: boolean }> = {},
 ): Promise<Response> {
   const { serverNow, ...visible } = dto;
   if (!Number.isSafeInteger(serverNow) || (serverNow as number) < 0) throw new Error("Invalid room read time");
@@ -91,7 +92,7 @@ export async function createRoomReadRepresentation(
     ETag: `W/"${tag.opaque}"`,
     Vary: "X-WTK-Read-Mode",
   });
-  const matches = matchesIfNoneMatchTag(parseIfNoneMatch(request.headers.get("If-None-Match")), tag);
+  const matches = !options.forceFull && matchesIfNoneMatchTag(parseIfNoneMatch(request.headers.get("If-None-Match")), tag);
   const privateResult = dto.privateStealResult != null || dto.privateStealParticipantResult != null;
   return !proofCandidate && !privateResult && matches
     ? new Response(null, { status: 304, headers }) : new Response(body, { status: 200, headers });

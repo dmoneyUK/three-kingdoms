@@ -3,6 +3,7 @@ import type { GameplayAction } from "../../game/protocol.js";
 import { runSharedResponseExpiryAttempt } from "../../game/shared-response-expiry";
 import { shouldAcceptPublicPresentationTurn, type PublicPresentationTurnViewer } from "../../game/public-presentation-turn";
 import type { Room } from "./room-contracts";
+import { localRoomReadCapability } from "./local-room-read-capability";
 import { resolveTestControllerHeroViewer, RoomCommandGateway, type RoomSessionView, type TestControllerHeroViewerReturn } from "./room-command-gateway";
 import { RoomSessionStore, useRoomActionClock, type RoomActionClock } from "./room-session-store";
 import { reducePublicGameHistory } from "./public-game-history";
@@ -58,11 +59,6 @@ function checkRoomDeadline(
   return true;
 }
 
-function localLobbyReadCapability(room: Room | null): "v1" | undefined {
-  if (typeof document === "undefined" || document.body?.dataset.wtkLocalRoomRead !== "v1") return undefined;
-  return room?.status === "lobby" && !room.isTestRoom && !room.isTestController ? "v1" : undefined;
-}
-
 export function useRoomEntrySession(): RoomEntrySession {
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
@@ -102,7 +98,7 @@ export function useRoomEntrySession(): RoomEntrySession {
 
   const [gateway] = useState(() => {
     return new RoomCommandGateway<Room>({
-      readCapability: (candidate) => localLobbyReadCapability(candidate ?? roomSessionStore.getSnapshot()),
+      readCapability: (candidate) => localRoomReadCapability(candidate ?? roomSessionStore.getSnapshot()),
     });
   });
   useLayoutEffect(() => {
@@ -144,7 +140,7 @@ export function useRoomEntrySession(): RoomEntrySession {
       onSavedName: (savedName) => { if (savedName) setName(savedName); },
       trace: (event, data) => recordAttackDodgeUxTrace(event, data),
       traceId: () => getAttackDodgeUxTraceId(),
-      readTraceId: () => localLobbyReadCapability(roomSessionStore.getSnapshot()) === "v1"
+      readTraceId: () => localRoomReadCapability(roomSessionStore.getSnapshot())
         ? null : getAttackDodgeUxTraceId(),
       onServerDiagnostic: (diagnostic, diagnosticRoom, sessionToken, source) => {
         if (!diagnosticRoom) return;
@@ -291,7 +287,7 @@ export function useRoomEntrySession(): RoomEntrySession {
 
   useEffect(() => {
     if (!roomCode || !sessionView.active) return;
-    const isCurrentLocalLobby = (expected: RoomSessionView) => {
+    const isCurrentLocalRoom = (expected: RoomSessionView) => {
       const current = gateway.view;
       const pair = roomSessionStore.getPairedSnapshot();
       const published = pair.sessionView;
@@ -301,14 +297,14 @@ export function useRoomEntrySession(): RoomEntrySession {
         && current.instance === expected.instance
         && published.active && published.roomCode === expected.roomCode
         && published.viewerId === expected.viewerId && published.epoch === expected.epoch
-        && published.instance === expected.instance && localLobbyReadCapability(pair.room) === "v1";
+        && published.instance === expected.instance && Boolean(localRoomReadCapability(pair.room));
     };
     const checkForInactivity = () => {
       const view = gateway.view;
-      const refreshLocalLobby = isCurrentLocalLobby(view);
+      const refreshLocalRoom = isCurrentLocalRoom(view);
       void (async () => {
         await gateway.expireInactiveRoom();
-        if (refreshLocalLobby && isCurrentLocalLobby(view)) {
+        if (refreshLocalRoom && isCurrentLocalRoom(view)) {
           await gateway.refresh({ forceFresh: true, reason: "post-inactivity-barrier" });
         }
       })();
@@ -319,7 +315,9 @@ export function useRoomEntrySession(): RoomEntrySession {
   }, [roomCode, sessionView.active, gateway, roomSessionStore]);
 
   const refreshClock = useCallback(() => fetchRoom({ forceFresh: true, reason: "room-clock-recovery" }), [fetchRoom]);
-  const { clock: actionClock } = useRoomActionClock(roomSessionStore, sessionView, refreshClock);
+  const { clock: actionClock } = useRoomActionClock(
+    roomSessionStore, sessionView, refreshClock, localRoomReadCapability(room) === "local-coherent",
+  );
 
   const advanceTimers = useCallback(() => sharedResponseExpiryAdvanceRef.current(), []);
   useRoomDeadlineWatchers({ room, sessionView, pageVisible, actionClock, fetchRoom, advanceTimers });

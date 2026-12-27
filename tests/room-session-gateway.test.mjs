@@ -1039,10 +1039,11 @@ test("synthetic 200 yields candidate data only after current-scope body validati
   assert.deepEqual(legacy.body, body);
 });
 
-test("Gateway reuses U1 and Home only enables the local lobby capability", () => {
+test("Gateway reuses U1 and Home gates local room capabilities", () => {
   const gateway = readFileSync(new URL("../app/room-session/room-command-gateway.ts", import.meta.url), "utf8");
   const responseHelper = readFileSync(new URL("../app/room-session/room-read-response.ts", import.meta.url), "utf8");
   const homeSession = readFileSync(new URL("../app/room-session/use-room-entry-session.ts", import.meta.url), "utf8");
+  const localCapability = readFileSync(new URL("../app/room-session/local-room-read-capability.ts", import.meta.url), "utf8");
   const readStart = gateway.indexOf("private async performRead(");
   const readEnd = gateway.indexOf("private activeWrites(", readStart);
   assert.ok(readStart >= 0 && readEnd > readStart);
@@ -1051,8 +1052,8 @@ test("Gateway reuses U1 and Home only enables the local lobby capability", () =>
   assert.match(performRead, /interpretRoomReadResponse\(response, context\)/);
   assert.doesNotMatch(performRead, /response\.headers|response\.json|parseNegotiatedReadHeaders|parseIfNoneMatch/);
   assert.match(homeSession, /new RoomCommandGateway<Room>\(/);
-  assert.match(homeSession, /wtkLocalRoomRead !== "v1"/);
-  assert.match(homeSession, /room\?\.status === "lobby" && !room\.isTestRoom && !room\.isTestController/);
+  assert.match(localCapability, /wtkLocalRoomRead !== "v1"/);
+  assert.match(localCapability, /room\?\.status === "lobby" && !room\.isTestRoom && !room\.isTestController/);
   assert.doesNotMatch(homeSession, /If-None-Match|X-WTK-Read-Mode/);
   assert.doesNotMatch(responseHelper, /roomSessionStore|room-session-store|Date\.now|performance\.now|setTimeout|localStorage/);
 });
@@ -1175,6 +1176,60 @@ test("local lobby capability retires its instance before publishing a non-lobby 
   assert.equal(h.store.getClockSnapshot(), null);
   assert.deepEqual(h.requests.slice(-2).map(({ mode, tag }) => [mode, tag]), [["v1", wireTag], [null, null]]);
   assert.equal(h.roomCalls.filter(({ value }) => value.status === "heroes").length, 1);
+});
+
+test("local coherent reads require an advertised clock and retain POST and trace barriers", async () => {
+  const h = v1Harness({
+    readCapability: (candidate) => {
+      const current = candidate ?? h.store.getSnapshot();
+      return current?.status === "lobby" ? "v1" : current?.status === "playing" ? "local-coherent" : undefined;
+    },
+  });
+  const lobby = room("ABCDE", "player-1", { status: "lobby" });
+  const playing = room("ABCDE", "player-1", { status: "playing", actionRevision: "playing" });
+  h.queue(json(lobby));
+  await h.gateway.restoreSavedSession();
+  h.queue(v1Response({ value: lobby }));
+  await h.gateway.refresh();
+  const previous = h.gateway.view;
+  h.queue(json(playing), json(playing));
+  await h.gateway.refresh();
+  assert.equal(h.gateway.view.instance, null);
+  assert.ok(h.gateway.view.epoch > previous.epoch);
+  assert.equal(h.store.getClockSnapshot(), null);
+
+  h.queue(json(playing));
+  assert.equal(await h.gateway.refresh(), false, "unadvertised JSON cannot bind a clock");
+  assert.deepEqual([h.requests.at(-1).mode, h.requests.at(-1).tag], ["v1", null]);
+  assert.equal(h.gateway.view.instance, null, "unadvertised JSON cannot bind a v1 instance");
+  assert.equal(h.store.getClockSnapshot(), null);
+
+  h.setTrace("trace-component");
+  h.queue(json({ room: playing, attackDodgeUxTrace: { id: "trace-component" } }));
+  assert.ok(await h.gateway.refresh({ forceFresh: true }));
+  assert.deepEqual([h.requests.at(-1).mode, h.requests.at(-1).tag], [null, null]);
+  assert.equal(h.requests.at(-1).url.searchParams.get("uxTraceId"), "trace-component");
+  h.setTrace(null);
+  h.queue(v1Response({ value: playing }));
+  assert.ok(await h.gateway.refresh({ forceFresh: true }));
+  assert.equal(h.gateway.view.instance, v1Instance);
+  assert.ok(h.store.getClockSnapshot());
+
+  const oldGet = deferred();
+  const post = deferred();
+  const fresh = deferred();
+  h.queue(() => oldGet.promise, () => post.promise, () => fresh.promise);
+  const stale = h.gateway.refresh();
+  const command = h.gateway.command({ action: "end_turn", name: "Player One", code: "ABCDE", room: playing });
+  oldGet.resolve(json(playing));
+  assert.equal(await stale, false);
+  const afterPost = { ...playing, actionRevision: "after-post" };
+  post.resolve(json({ room: afterPost }));
+  await nextTurn();
+  assert.deepEqual([h.requests.at(-1).mode, h.requests.at(-1).tag], ["v1", null]);
+  fresh.resolve(v1Response({ value: afterPost }));
+  assert.equal(await command, true);
+  assert.equal(h.store.getSnapshot().actionRevision, "after-post");
 });
 
 test("B01 accepted 200 and 304 share the Room reference while only the clock notifies", async () => {
