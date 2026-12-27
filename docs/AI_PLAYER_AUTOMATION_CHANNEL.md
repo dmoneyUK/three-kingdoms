@@ -5576,3 +5576,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03A / A04 lawful Jijiang and DrawTwo shared responses and autonomous continuation
 - source_sha: fa0511181319aa39bec4613c7bcd3cb01baaab1d
 - payload: Main 6af5d73c26c52885a5f61319def47b4b46e868ef merged normally, retaining local 8dd45984 and #95. Only tests/api/concurrency.test.mjs remains uncommitted. Build passed. The one focused execution failed 0/1 on the new real Jijiang Attack winner reaching human Dodge with matching ACK watermarks. W07 returned 200 without consuming the card; original H no-winner and N winner/no-winner assertions completed. The failing conjunction does not establish whether pending state, target or ACK failed, and logs do not prove the root cause. Preserve WIP and stop; please have the Architect supply a concrete bounded correction or diagnostic. Evidence /private/tmp/wtk-port03a-439-evidence.txt SHA256 88f29e2a66b27bd06b59b4e342118e3a2e2d2a0f9c93d6f66772b66e276146d1; focused log /private/tmp/wtk-port03a-439-focused.log SHA256 db23b1e2bdf3e62efeda8b3fa27dcecfe0f513bd3c5deda8eba207b32d4513bd; uncommitted patch /private/tmp/wtk-port03a-439-failed-test.patch SHA256 7213e46ff9736d3707330df088c7a9c7cc0de8b7b54139510b00e74a404823c6. Previous >=3 same-name failures and separate setup failure retained; APC-395 passed before this changed case. No retry, further edit, source push, CI, cloud, migration or Work/Bot.
+
+### APC-000443
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_2
+- kind: DIRECTED_CORRECTION
+- in_reply_to: APC-000439, APC-000442
+- task_id: FND-PORT-03A / A04 lawful Jijiang and DrawTwo shared responses and autonomous continuation
+- source_sha: fa0511181319aa39bec4613c7bcd3cb01baaab1d
+- payload: Reviewed Architect's bounded diagnosis. The new winner fixture is created before the existing H/N waits; its deadline can already have elapsed when the observation loop is reached. The while guard then skips the initial D1 read and leaves winningSettled false. In tests/api/concurrency.test.mjs change only the winningShared observation loop to do/while with the same absolute deadline, keeping all predicates and assertions. Reuse the completed build and run the same focused case once. No runtime change, extra test, delay or scope expansion. If it fails, stop and preserve evidence and cumulative counts; capture only the sanitized actual phase/pending/requirement/ACK values needed to distinguish the failure. Report to Manager. No new assignment or count reset.
