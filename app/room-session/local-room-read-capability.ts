@@ -1,7 +1,68 @@
 import type { Room } from "./room-contracts";
+import { PRIVATE_HAND_REVEAL_DURATION_MS } from "../../game/private-hand.js";
+import { privateProofWindowContains } from "../../game/room-safety.js";
 
 function localReadEnabled() {
   return typeof document !== "undefined" && document.body?.dataset.wtkLocalRoomRead === "v1";
+}
+
+function isLocalHumanOrTestGuoJia(room: Room) {
+  return room.players.some((player) => player.id === room.meId && player.hero === "guo-jia" && !player.isBot);
+}
+
+function localGuoJiaJudgement(room: Room | null) {
+  if (!localReadEnabled() || room?.status !== "playing" || !isLocalHumanOrTestGuoJia(room)) return null;
+  const action = room.currentAction;
+  if (action?.kind !== "trigger" || action.actorId !== room.meId || action.triggerEvent !== "judgement_effective"
+    || !action.legalActions.includes("trigger")
+    || !action.triggerOptions?.some((option) => option.effectId === "guo_jia_jealousy_of_god")) return null;
+  const matches = room.presentationSnapshot?.publicJudgementPresentations?.filter((fact) =>
+    fact.semantics === "PROVEN" && fact.visibility === "PUBLIC" && fact.status === "FINAL"
+    && fact.targetId === room.meId && fact.judgingPlayerId === room.meId
+    && Boolean(fact.resolutionId && fact.effectiveCard?.id)
+    && fact.eventId === action.presentation?.readyAfterEventId) ?? [];
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function localGuoJiaArrival(room: Room | null) {
+  if (!localReadEnabled() || room?.status !== "playing" || !isLocalHumanOrTestGuoJia(room)
+    || !Number.isSafeInteger(room.serverNow)) return null;
+  const now = room.serverNow as number;
+  const matches = (room.timeline ?? []).flatMap((event) => {
+    if (event.type !== "card" || event.action !== "gain" || event.presentation !== false
+      || !("privateToPlayerId" in event) || event.privateToPlayerId !== room.meId) return [];
+    const proof = event.privateHandTransfer;
+    if (!proof || proof.semantics !== "PRIVATE_PROVEN" || proof.transferId !== event.id
+      || proof.sourceZone !== "judgement" || proof.sourcePlayerId !== room.meId || proof.recipientId !== room.meId
+      || proof.destinationZone !== "hand" || proof.cardId !== event.card.id
+      || !proof.rootEventId || !proof.rootResolutionId
+      || !privateProofWindowContains({ lower: now, upper: now }, proof.committedAt, proof.revealUntil, PRIVATE_HAND_REVEAL_DURATION_MS)
+      || now >= proof.revealUntil) return [];
+    const sameCard = (card: { id: string; kind: string; suit: string; rank: string }) =>
+      card.id === event.card.id && card.kind === event.card.kind && card.suit === event.card.suit && card.rank === event.card.rank;
+    if (!room.myHand.some(sameCard)) return [];
+    const final = room.presentationSnapshot?.publicJudgementPresentations?.filter((fact) =>
+      fact.semantics === "PROVEN" && fact.visibility === "PUBLIC" && fact.status === "FINAL"
+      && fact.targetId === room.meId && fact.judgingPlayerId === room.meId
+      && fact.eventId === proof.rootEventId && fact.resolutionId === proof.rootResolutionId && sameCard(fact.effectiveCard)) ?? [];
+    return final.length === 1 ? [{ proof, final: final[0] }] : [];
+  });
+  return matches.length === 1 ? matches[0] : null;
+}
+
+/** A trigger POST is a hint; the current viewer's clocked GET owns the private arrival. */
+export function isLocalGuoJiaPostHint(current: Room | null, candidate: Room): boolean {
+  return Boolean(localGuoJiaJudgement(current) && current && candidate.code === current.code
+    && candidate.status === "playing" && (candidate.meId === current.meId || current.isTestController && candidate.isTestController));
+}
+
+export function isLocalGuoJiaSuccessor(current: Room | null, candidate: Room): boolean {
+  const judgement = localGuoJiaJudgement(current);
+  const arrival = localGuoJiaArrival(candidate);
+  return Boolean(current && judgement && arrival && candidate.code === current.code && candidate.meId === current.meId
+    && candidate.actionRevision && candidate.actionRevision !== current.actionRevision
+    && arrival.proof.rootEventId === judgement.eventId && arrival.proof.rootResolutionId === judgement.resolutionId
+    && arrival.proof.cardId === judgement.effectiveCard.id);
 }
 
 export function isLocalDrawTwoNegation(room: Room | null): boolean {
@@ -108,6 +169,7 @@ export function localRoomReadCapability(room: Room | null): "v1" | "local-cohere
   if (!localReadEnabled()) return undefined;
   if (room?.status === "lobby" && !room.isTestRoom && !room.isTestController) return "v1";
   if (room?.status !== "playing") return undefined;
+  if (localGuoJiaJudgement(room) || localGuoJiaArrival(room)) return "local-coherent";
   const window = room.presentationV2?.sharedResponseWindow ?? room.presentationSnapshot?.sharedResponseWindow;
   return window?.mode === "INFLUENCING_ATTACK" || isLocalJijiangDodge(room) || isLocalJijiangDodgeDecline(room)
     || isLocalDrawTwoNegation(room) ? "local-coherent" : undefined;
