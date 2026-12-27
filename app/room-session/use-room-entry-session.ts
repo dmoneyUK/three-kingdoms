@@ -3,7 +3,7 @@ import type { GameplayAction } from "../../game/protocol.js";
 import { runSharedResponseExpiryAttempt } from "../../game/shared-response-expiry";
 import { shouldAcceptPublicPresentationTurn, type PublicPresentationTurnViewer } from "../../game/public-presentation-turn";
 import type { Room } from "./room-contracts";
-import { localRoomReadCapability } from "./local-room-read-capability";
+import { isLocalDrawTwoNegation, localRoomReadCapability } from "./local-room-read-capability";
 import { resolveTestControllerHeroViewer, RoomCommandGateway, type RoomSessionView, type TestControllerHeroViewerReturn } from "./room-command-gateway";
 import { RoomSessionStore, useRoomActionClock, type RoomActionClock } from "./room-session-store";
 import { reducePublicGameHistory } from "./public-game-history";
@@ -99,6 +99,12 @@ export function useRoomEntrySession(): RoomEntrySession {
   const [gateway] = useState(() => {
     return new RoomCommandGateway<Room>({
       readCapability: (candidate) => localRoomReadCapability(candidate ?? roomSessionStore.getSnapshot()),
+      allowLegacyDrawTwoRead: (candidate) => isLocalDrawTwoNegation(candidate ?? null),
+      retainLocalCoherentResult: (candidate) => {
+        const current = roomSessionStore.getSnapshot();
+        return isLocalDrawTwoNegation(current) && candidate.currentAction?.kind === "turn"
+          && candidate.currentAction.actorId === current?.presentationSnapshot?.reactionChain?.rootCard?.sourceId;
+      },
     });
   });
   useLayoutEffect(() => {
@@ -140,7 +146,7 @@ export function useRoomEntrySession(): RoomEntrySession {
       onSavedName: (savedName) => { if (savedName) setName(savedName); },
       trace: (event, data) => recordAttackDodgeUxTrace(event, data),
       traceId: () => getAttackDodgeUxTraceId(),
-      readTraceId: () => localRoomReadCapability(roomSessionStore.getSnapshot())
+      readTraceId: () => localRoomReadCapability(roomSessionStore.getSnapshot()) || gateway.hasLocalCoherentResult
         ? null : getAttackDodgeUxTraceId(),
       onServerDiagnostic: (diagnostic, diagnosticRoom, sessionToken, source) => {
         if (!diagnosticRoom) return;
@@ -316,7 +322,8 @@ export function useRoomEntrySession(): RoomEntrySession {
 
   const refreshClock = useCallback(() => fetchRoom({ forceFresh: true, reason: "room-clock-recovery" }), [fetchRoom]);
   const { clock: actionClock } = useRoomActionClock(
-    roomSessionStore, sessionView, refreshClock, localRoomReadCapability(room) === "local-coherent",
+    roomSessionStore, sessionView, refreshClock, localRoomReadCapability(room) === "local-coherent"
+      && (!isLocalDrawTwoNegation(room) || sessionView.instance !== null),
   );
 
   const advanceTimers = useCallback(() => sharedResponseExpiryAdvanceRef.current(), []);
@@ -530,13 +537,28 @@ export function useRoomDeadlineWatchers({
       try {
         const selectedViewerId = sessionView.viewerId ?? undefined;
         let lower: number | undefined;
+        const read = { room: null as Room | null };
         await runSharedResponseExpiryAttempt({
           expected: { windowId, deadline },
           readCurrentWindow: async () => {
             const current = await fetchRoom({ viewerId: selectedViewerId, forceFresh: true, reason: "shared-response-expiry" });
             lower = actionClock?.read()?.lower;
             if (current === false || actionClock && lower === undefined) return false;
+            read.room = current;
             return current.presentationV2?.sharedResponseWindow ?? current.presentationSnapshot?.sharedResponseWindow ?? null;
+          },
+          serverOwnsExpiry: (currentWindow) => {
+            // A bound instance and valid scoped clock come only from the
+            // protected read. Legacy/unconfirmed sessions retain timer POSTs.
+            const currentRoom = actionClock?.getRoom();
+            return Boolean(sessionView.instance && sessionView.viewerId && actionClock?.read()
+              && currentRoom && currentRoom === read.room && currentRoom.code === roomCode
+              && currentRoom.meId === sessionView.viewerId
+              && localRoomReadCapability(currentRoom) === "local-coherent"
+              && currentWindow.semantics === "PROVEN" && currentWindow.mode === "INFLUENCING_ATTACK"
+              && currentWindow.windowId === windowId && currentWindow.deadline === deadline
+              && currentWindow.requesterId === validWindow.requesterId
+              && currentWindow.targetId === validWindow.targetId && currentWindow.openedAt === validWindow.openedAt);
           },
           advanceTimers: () => {
             if (actionClock && !checkRoomDeadline(actionClock, undefined, deadline, schedule)) return Promise.resolve(false);

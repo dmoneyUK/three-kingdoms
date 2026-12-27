@@ -16,6 +16,7 @@ export type RoomSessionRoom = {
   code: string;
   meId: string;
   status: string;
+  actionRevision?: string;
   isTestController?: boolean;
   isTestRoom?: boolean;
   actionPlayerId?: string | null;
@@ -76,6 +77,9 @@ export type RoomCommandGatewayOptions<TRoom extends RoomSessionRoom> = {
   monotonicNow?: () => number;
   /** Local coherent reads require an advertised clock and never use conditional responses. */
   readCapability?: "v1" | ((room?: TRoom | null) => RoomReadCapability | undefined);
+  /** Retain the selected local DrawTwo result until its successor revision changes. */
+  retainLocalCoherentResult?: (room: TRoom) => boolean;
+  allowLegacyDrawTwoRead?: (room: TRoom | null | undefined) => boolean;
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
   timeoutMs?: number;
@@ -139,6 +143,8 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
   private readonly now: () => number;
   private readonly monotonicNow: () => number;
   private readonly readCapability: RoomCommandGatewayOptions<TRoom>["readCapability"];
+  private readonly retainLocalCoherentResult: RoomCommandGatewayOptions<TRoom>["retainLocalCoherentResult"];
+  private readonly allowLegacyDrawTwoRead: RoomCommandGatewayOptions<TRoom>["allowLegacyDrawTwoRead"];
   private readonly setTimer: typeof setTimeout;
   private readonly clearTimer: typeof clearTimeout;
   private readonly timeoutMs: number;
@@ -156,6 +162,8 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
   private needsFreshSync = false;
   private testController = false;
   private validator: AcceptedRoomReadBody | null = null;
+  private coherentResult: { epoch: number; instance: string; revision: string } | null = null;
+  private legacyDrawTwoEpoch: number | null = null;
   private visible = true;
   private visibilityGeneration = 0;
 
@@ -167,6 +175,8 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.now = options.now ?? Date.now;
     this.monotonicNow = options.monotonicNow ?? (() => globalThis.performance.now());
     this.readCapability = options.readCapability;
+    this.retainLocalCoherentResult = options.retainLocalCoherentResult;
+    this.allowLegacyDrawTwoRead = options.allowLegacyDrawTwoRead;
     this.setTimer = options.setTimer ?? ((handler, timeout, ...args) => globalThis.setTimeout(handler, timeout, ...args));
     this.clearTimer = options.clearTimer ?? ((timer) => globalThis.clearTimeout(timer));
     this.timeoutMs = options.timeoutMs ?? 15_000;
@@ -177,7 +187,19 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
   }
 
   private readMode(room?: TRoom | null): RoomReadCapability | undefined {
-    return typeof this.readCapability === "function" ? this.readCapability(room) : this.readCapability;
+    const mode = typeof this.readCapability === "function" ? this.readCapability(room) : this.readCapability;
+    if (mode === "local-coherent" && this.legacyDrawTwoEpoch === this.session?.epoch) return undefined;
+    if (mode) return mode;
+    const result = this.coherentResult;
+    if (result && this.session?.epoch === result.epoch && this.session.instance === result.instance
+      && (!room || room.status === "playing" && room.code === this.session.code
+        && room.meId === this.session.viewerId && room.actionRevision === result.revision)) return "local-coherent";
+    return undefined;
+  }
+
+  get hasLocalCoherentResult(): boolean {
+    return Boolean(this.coherentResult && this.session?.epoch === this.coherentResult.epoch
+      && this.session.instance === this.coherentResult.instance);
   }
 
   setReadVisibility(visible: boolean): void {
@@ -292,6 +314,8 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.epoch += 1;
     this.generation = 0;
     this.session = { code: capture.code, token: capture.token, viewerId: capture.viewerId, epoch: this.epoch, instance };
+    this.coherentResult = null;
+    this.legacyDrawTwoEpoch = null;
     const current = { ...this.session, generation: this.generation, dispatchedAt: capture.dispatchedAt };
     // Synchronous session and Store listeners can reenter refresh under the new epoch.
     flight.transitionKey = this.requestKey(current);
@@ -323,6 +347,8 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.epoch += 1;
     this.generation = 0;
     this.session = { code, token, viewerId, epoch: this.epoch, instance: null };
+    this.coherentResult = null;
+    this.legacyDrawTwoEpoch = null;
     this.validator = null;
     this.needsFreshSync = Boolean(token);
     this.pollRecovery.reset();
@@ -535,8 +561,16 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
             if (!scope) return false;
             const { instance, tag, serverNow } = interpreted;
             const room = interpreted.body as TRoom;
+            if (this.coherentResult && instance !== this.coherentResult.instance) {
+              this.activateSession(capture.code, capture.token, capture.viewerId, true);
+              return await this.refresh({ forceFresh: true, reason: "read-instance-changed" });
+            }
             const roomMode = this.readMode(room);
-            if (mode === "local-coherent" && !roomMode) {
+            const retainResult = mode === "local-coherent" && !roomMode && interpreted.kind === "candidate-body"
+              && capture.instance === instance
+              && room.status === "playing" && typeof room.actionRevision === "string" && Boolean(room.actionRevision)
+              && Boolean(this.retainLocalCoherentResult?.(room));
+            if (mode === "local-coherent" && !roomMode && !retainResult) {
               this.activateSession(capture.code, capture.token, capture.viewerId, true);
               return await this.refresh({ forceFresh: true, reason: "read-mode-retired" });
             }
@@ -551,10 +585,15 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
             let acceptedCapture = capture;
             if (interpreted.kind === "candidate-body") {
               if (instance !== capture.instance) acceptedCapture = this.bindInstance(capture, instance, flight);
+              const result = retainResult
+                ? { epoch: acceptedCapture.epoch, instance, revision: room.actionRevision! } : null;
+              if (result) this.coherentResult = result;
+              else if (this.coherentResult && room.actionRevision !== this.coherentResult.revision) this.coherentResult = null;
               const canPublish = () => this.isCurrent(acceptedCapture)
                 && visibilityGeneration === this.visibilityGeneration && !controller.signal.aborted;
               if (!canPublish()) return false;
               if (!this.callbacks.onRoom?.(room, "poll", this.view)) {
+                if (result && this.coherentResult === result) this.coherentResult = null;
                 if (canPublish()) {
                   this.needsFreshSync = true;
                   this.clearReadValidation();
@@ -587,6 +626,14 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
               }
             }
             const room = this.normalize(payload);
+            // An unbound local DrawTwo probe can reach a legacy room. Its
+            // authenticated body remains usable without a negotiated clock.
+            if (scope && mode === "local-coherent" && !capture.instance && response.status === 200
+              && room?.code === capture.code && room.meId === capture.viewerId
+              && this.allowLegacyDrawTwoRead?.(room)) {
+              this.legacyDrawTwoEpoch = capture.epoch;
+              return await this.publishLegacyRead(capture, room, response.status, diagnostic);
+            }
             if (scope && mode === "local-coherent" && this.readMode(room) === "local-coherent") {
               this.validator = null;
               throw new RoomGetError("temporary", response.status);
@@ -904,7 +951,15 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
 
         const nextToken = typeof raw.token === "string" && raw.token ? raw.token : capture.token;
         if (bootstrap && !nextToken) throw new Error("The game server returned an invalid session. Please try again.");
-        const retireInstance = Boolean(capture.instance && this.readMode(room) !== "v1");
+        const deferResult = hadLocalCoherentRead && !this.readMode(room) && room.status === "playing"
+          && room.code === capture.code && room.meId === capture.viewerId && targetViewer === capture.viewerId
+          && nextToken === capture.token && Boolean(this.retainLocalCoherentResult?.(room));
+        if (deferResult) {
+          // Only the authorized fresh GET may publish the successor and its clock.
+          publishRoom = false;
+          shouldRefresh = true;
+        }
+        const retireInstance = Boolean(capture.instance && this.readMode(room) !== "v1" && !deferResult);
         if (targetViewer !== capture.viewerId || nextToken !== capture.token || bootstrap || retireInstance) {
           const changed = this.activateSession(room.code, nextToken, targetViewer ?? (bootstrap ? room.meId : capture.viewerId), retireInstance);
           capture = { ...changed, generation: this.generation, dispatchedAt: this.now() };
@@ -981,6 +1036,8 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     const previous = this.view;
     this.abortReads();
     this.session = null;
+    this.coherentResult = null;
+    this.legacyDrawTwoEpoch = null;
     this.validator = null;
     this.epoch += 1;
     this.generation = 0;
@@ -999,6 +1056,8 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
   dispose(): void {
     this.abortReads();
     this.session = null;
+    this.coherentResult = null;
+    this.legacyDrawTwoEpoch = null;
     this.clearReadValidation();
     this.epoch += 1;
     this.generation = 0;
