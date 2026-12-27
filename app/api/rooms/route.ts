@@ -5786,7 +5786,6 @@ export function buildCanonicalKirin(snapshot: CanonicalSnapshot,
     || !Number.isSafeInteger(command.observedAtMs) || command.observedAtMs < 0
     || Object.values(command.ids).some(id => !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id))
     || new Set(Object.values(command.ids)).size !== 4) return null;
-  const players = snapshot.players as PlayerRow[];
   const gameRoom: RoomRow = { ...room, last_activity_at: null };
   const sourceRow = source as PlayerRow, targetRow = target as PlayerRow;
   if (command.stage !== "resume") {
@@ -5802,7 +5801,7 @@ export function buildCanonicalKirin(snapshot: CanonicalSnapshot,
   let log = originalLog, pendingJson: string | null = null, causalEnvelopeJson = room.causal_envelope_json;
   let phase: CanonicalKirinInput["phase"] = "response";
   let equipmentJson: string | null = null, nextHp: number | null = null;
-  let nextDiscard = [...discard];
+  const nextDiscard = [...discard];
   if (command.stage === "open") {
     if (command.mountId !== null) return null;
     if (!attackHitSettlementProofFor(gameRoom, sourceRow, targetRow, continuation.sequenceStartCardId,

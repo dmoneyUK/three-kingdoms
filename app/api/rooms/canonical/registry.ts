@@ -44,7 +44,6 @@ import {
   type CanonicalW09WindowSettleInput,
   type CanonicalW05PlayInput,
   type CanonicalJijiangDamageInput,
-  type CanonicalKirinInput,
   type CanonicalW05StratagemContinueInput,
   type CanonicalW05StratagemRootInput,
   type CanonicalW04TransitionInput,
