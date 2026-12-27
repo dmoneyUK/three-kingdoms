@@ -5,6 +5,7 @@ import { resolveTestControllerHeroViewer, RoomCommandGateway } from "../app/room
 import { RoomSessionStore } from "../app/room-session/room-session-store.ts";
 import { estimateRoomClock } from "../app/room-session/room-clock.ts";
 import { isLocalDrawTwoPostHint, isLocalDrawTwoSuccessor, isLocalEightTrigramsPostHint, isLocalEightTrigramsResponsePostHint, isLocalEightTrigramsResponseSuccessor, isLocalEightTrigramsSuccessor, isLocalJijiangDamagePostHint, isLocalJijiangDamageSuccessor, isLocalJijiangDodgeSuccessor, isLocalLightningPostHint, isLocalLightningSuccessor, localRoomReadCapability, isLocalKirinPending, isLocalKirinPostHint, isLocalKirinSuccessor } from "../app/room-session/local-room-read-capability.ts";
+import { isLocalAxePending, isLocalAxePostHint, isLocalAxeSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { projectPublicJudgementPresentations } from "../game/public-judgement-presentation.ts";
 import { reducePublicGameHistory } from "../app/room-session/public-game-history.ts";
 import {
@@ -1076,7 +1077,7 @@ function v1Response({ status = 200, value = room(), headers = {}, onJson } = {})
   return response;
 }
 
-function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherentResult, allowLegacyDrawTwoRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalKirinFromPost, canWaitForLocalKirinRead } = {}) {
+function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherentResult, retainLocalAxeResult, allowLegacyDrawTwoRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalKirinFromPost, canWaitForLocalKirinRead, canRefreshLocalAxeFromPost, canWaitForLocalAxeRead } = {}) {
   const steps = [];
   const requests = [];
   const roomCalls = [];
@@ -1095,6 +1096,7 @@ function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherent
   const gateway = new RoomCommandGateway({
     readCapability,
     retainLocalCoherentResult,
+    retainLocalAxeResult,
     allowLegacyDrawTwoRead,
     canRefreshLocalJijiangDamageFromPost,
     canRefreshLocalDrawTwoFromPost,
@@ -1102,6 +1104,8 @@ function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherent
     canRefreshLocalEightTrigramsFromPost,
     canRefreshLocalKirinFromPost,
     canWaitForLocalKirinRead,
+    canRefreshLocalAxeFromPost,
+    canWaitForLocalAxeRead,
     storage: () => storage,
     now: () => wall,
     monotonicNow: () => monotonic,
@@ -2139,6 +2143,81 @@ test("local Kirin choice waits for the scoped physical discard and original Atta
       assert.equal(h.roomCalls.length, before + 1);
       assert.equal(h.store.getSnapshot().actionRevision, "resumed");
       assert.equal(h.requests.at(-1).mode, "v1");
+      assert.equal(h.requests.at(-1).url.searchParams.get("testViewerId"), "source");
+      assert.ok(h.store.getClockSnapshot());
+    }
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else delete globalThis.document;
+  }
+});
+
+test("local Axe choice waits for the clocked original Attack result or declined Dodge", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { body: { dataset: { wtkLocalRoomRead: "v1" } } } });
+  try {
+    const axe = { id: "axe", kind: "RockCleavingAxe", suit: "♥", rank: "5" };
+    const cost = { id: "cost", kind: "Peach", suit: "♠", rank: "A" };
+    const players = [{ id: "source", name: "Source", seat: 0, alive: true, isBot: false, isTestPlayer: false, equipmentCards: [axe] },
+      { id: "target", name: "Target", seat: 1, alive: true, isBot: false, isTestPlayer: false, equipmentCards: [] }];
+    const identity = { interactionId: "interaction", rootFrameId: "frame", checkpointId: "checkpoint", presentationRevision: 1 };
+    const dodge = { semantics: "PROVEN", counterRelation: "BLOCKS_TARGET_EFFECT", interactionId: "interaction", rootFrameId: "frame",
+      rootEventId: "attack", rootResolutionId: "resolution", rootSourceId: "source", targetId: "target", responseActorId: "target",
+      rootCardKind: "Attack", responseCardKind: "Dodge", responseEventId: "dodge", responseResolutionId: "resolution", turnSeatAtCommit: 0 };
+    const timeline = [{ id: "attack", type: "card", action: "play", resolutionId: "resolution", card: { id: "attack-card", kind: "Attack", suit: "♣", rank: "7" } },
+      { id: "dodge", type: "card", action: "play", actorId: "target", resolutionId: "resolution", card: { id: "dodge-card", kind: "Dodge", suit: "♦", rank: "2" } }];
+    const current = room("ABCDE", "source", { isTestRoom: false, players, myHand: [cost], timeline, turnSeat: 0, phase: "response",
+      actionRevision: "choice", currentAction: { version: 3, kind: "trigger", actorId: "source", triggerEvent: "attack_dodged",
+        legalActions: ["trigger", "decline_trigger"], triggerOptions: [{ effectId: "rock_cleaving_axe_attack_dodged", label: "Use Rock Cleaving Axe",
+          selection: { type: "cards", min: 2, max: 2, eligibleCardIds: ["cost", "axe"] } }] },
+      presentationSnapshot: { identity: null, interaction: null, attackDodgeResponses: [dodge] } });
+    const pending = { ...current, phase: "resolving", actionRevision: "pending", currentAction: { version: 3, kind: "none" } };
+    const effect = { semantics: "PROVEN", effectId: "rock_cleaving_axe_attack_dodged", effectClass: "COST", eventId: "payment",
+      rootEventId: "attack", rootResolutionId: "resolution", activationOwnerId: "source", targetId: "target",
+      source: { kind: "equipment", providerId: "rock_cleaving_axe_attack_dodged" }, outcome: "FORCED_HIT", cards: [cost, axe],
+      materials: [{ cardId: "cost", ownerId: "source", fromZone: "HAND", toZone: "DISCARD" },
+        { cardId: "axe", ownerId: "source", fromZone: "EQUIPMENT", toZone: "DISCARD" }] };
+    const hit = { semantics: "PROVEN", eventId: "damage", rootEventId: "attack", rootResolutionId: "resolution",
+      sourceId: "source", targetId: "target", outcome: "ATTACK_DAMAGE_APPLIED" };
+    const damage = { semantics: "PROVEN", visibility: "PUBLIC", eventId: "damage", rootEventId: "attack", resolutionId: "resolution",
+      identity, category: "DAMAGE_APPLIED", actorId: "source", affectedPlayerIds: ["target"], committedOutcome: {
+        semantics: "PROVEN", visibility: "PUBLIC", source: { kind: "damage", cardKind: "Attack" },
+        changes: [{ kind: "DAMAGE_APPLIED", playerId: "target", amount: 1 }] } };
+    assert.equal(localRoomReadCapability(current), "local-coherent");
+    assert.equal(localRoomReadCapability({ ...current, presentationSnapshot: { ...current.presentationSnapshot,
+      attackDodgeResponses: [{ ...dodge, responsePhysicalCardKind: "Attack" }] } }), undefined);
+    for (const apply of [true, false]) {
+      const intent = apply ? { kind: "apply", cardIds: ["cost", "axe"] } : { kind: "decline" };
+      const successor = { ...current, phase: "play", actionRevision: "resumed", currentAction: { version: 3, kind: "turn", actorId: "source" },
+        presentationSnapshot: { attackDodgeResponses: [dodge], publicCardEffects: apply ? [effect] : [],
+          attackHitSettlements: apply ? [hit] : [], publicEventFacts: apply ? [damage] : [] } };
+      assert.equal(isLocalAxeSuccessor(current, successor, intent), true);
+      assert.equal(isLocalAxeSuccessor(current, successor, apply ? { kind: "decline" } : { kind: "apply", cardIds: ["cost", "axe"] }), false);
+      if (apply) assert.equal(isLocalAxeSuccessor(current, { ...successor, presentationSnapshot: {
+        ...successor.presentationSnapshot, publicCardEffects: [{ ...effect, materials: [effect.materials[0], effect.materials[0]] }] } }, intent), false);
+      if (apply) assert.equal(isLocalAxeSuccessor(current, successor, { kind: "apply", cardIds: ["cost", "other"] }), false);
+      const h = v1Harness({ readCapability: (candidate) => localRoomReadCapability(candidate ?? h.store.getSnapshot()),
+        canRefreshLocalAxeFromPost: (previousRoom, candidate) => isLocalAxePostHint(previousRoom, candidate),
+        canWaitForLocalAxeRead: (candidate) => isLocalAxePending(h.store.getSnapshot(), candidate),
+        retainLocalAxeResult: (candidate, _view, submitted, revision) => h.store.getSnapshot()?.actionRevision === revision
+          && isLocalAxeSuccessor(h.store.getSnapshot(), candidate, submitted) });
+      h.queue(json(current));
+      assert.ok(await h.gateway.restoreSavedSession());
+      h.queue(v1Response({ value: current }));
+      assert.ok(await h.gateway.refresh());
+      const before = h.roomCalls.length, currentRoom = h.store.getSnapshot();
+      assert.equal(localRoomReadCapability(currentRoom), "local-coherent", "the normalized current choice remains eligible");
+      h.queue(json({ room: pending }), v1Response({ value: pending }));
+      assert.equal(await h.gateway.command({ action: apply ? "trigger" : "decline_trigger", name: "Player One", code: "ABCDE",
+        room: currentRoom, extra: apply ? { providerId: "rock_cleaving_axe_attack_dodged", cardKeys: ["cost", "axe"] } : {} }), true);
+      assert.equal(h.roomCalls.length, before);
+      assert.equal(h.store.getSnapshot(), currentRoom);
+      assert.equal(h.store.getClockSnapshot(), null);
+      h.queue(v1Response({ value: successor }));
+      await h.gateway.refresh({ forceFresh: true });
+      assert.equal(h.store.getSnapshot().actionRevision, "resumed");
+      assert.equal(h.requests.at(-1).mode, "v1");
+      assert.equal(h.requests.at(-1).tag, null);
       assert.equal(h.requests.at(-1).url.searchParams.get("testViewerId"), "source");
       assert.ok(h.store.getClockSnapshot());
     }
