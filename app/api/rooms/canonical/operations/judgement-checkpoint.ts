@@ -334,10 +334,11 @@ export function readCanonicalDelayedJudgementWindow(snapshot: CanonicalSnapshot,
     || continuation.effectTargetId !== continuation.sourceId || !continuation.resumePhase.startsWith("draw")
     || typeof continuation.negated !== "boolean" || !continuation.causal || !continuation.rootEventId) return null;
   const target = players.find(player => player.id === continuation.sourceId && player.alive === 1
-    && player.seat === room.turn_seat && player.hero === "guo-jia");
+    && player.seat === room.turn_seat);
   const delayed = target ? cardsInArray(target.judgement_json) : null;
   const card = delayed?.[0];
   if (!target || !delayed || delayed.length !== 1 || !card || card.id !== continuation.effect.cardId
+    || target.hero !== "guo-jia" && (card.kind !== "Lightning" || continuation.resumePhase !== "draw")
     || !["Overindulgence", "RationsDepleted", "Lightning"].includes(card.kind)
     || continuation.cardName !== cardDefinition(card.kind).name) return null;
   const envelope = parseCausalEnvelope(room.causal_envelope_json);
@@ -373,14 +374,15 @@ export function readCanonicalJudgementRevealedWait(snapshot: CanonicalSnapshot):
     || snapshot.submissions.length !== 0 || !judgementRosterIsHumanOrControlledTest(snapshot)) return null;
   const pending = record(parse<unknown>(room.pending_json, null));
   const continuation = record(pending?.continuation);
-  const target = players.find(player => player.seat === room.turn_seat && player.alive === 1 && player.hero === "guo-jia");
+  const target = players.find(player => player.seat === room.turn_seat && player.alive === 1);
   if (!pending || pending.kind !== "trigger" || pending.event !== "judgement_revealed" || !target
     || !continuation || continuation.kind !== "judgement_revealed_event"
     || !checkpointOnlyKeys(continuation, ["kind", "judgement"])
     || pending.resolvedEffectIds !== undefined && (!Array.isArray(pending.resolvedEffectIds) || pending.resolvedEffectIds.length !== 0)
     || !checkpointJudgementHeader(continuation.judgement, target.id)) return null;
   const judgement = continuation.judgement;
-  if (!checkpointDelayedJudgement(judgement, target.id, judgement.revealedCard)
+  if (target.hero !== "guo-jia" && judgement.purpose !== "lightning"
+    || !checkpointDelayedJudgement(judgement, target.id, judgement.revealedCard)
     || judgement.resume.kind !== "delayed" || judgement.resume.remainingDelayedCards.length !== 0
     || pending.readyAfterEventId !== judgement.revealedEventId || pending.resolutionId !== judgement.resolutionId
     || !checkpointCausal(judgement.causal) || !sameJson(pending.causal, judgement.causal)) return null;
@@ -409,6 +411,47 @@ export function readCanonicalJudgementRevealedWait(snapshot: CanonicalSnapshot):
     || root.resolutionId !== judgement.resolutionId || !checkpointCard(root.card) || !sameJudgementCard(root.card, delayed)
     || locations.some(location => location.card.id === judgement.revealedCard.id || location.card.id === delayed.id)) return null;
   return actor;
+}
+
+/** Verify the single Lightning result before acknowledging its protected write. */
+export function readCanonicalLightningResolution(snapshot: CanonicalSnapshot): boolean {
+  const { room, protocol, players } = snapshot;
+  if (protocol.kind !== "protected" || !isCanonicalControl(protocol.control) || protocol.control.lifecycle !== "active"
+    || protocol.control.scheduler_initialized !== 1 || protocol.control.room_uuid !== room.id
+    || room.write_protocol !== 1 || room.status !== "playing" || room.phase !== "draw" || room.pending_json !== null
+    || room.causal_envelope_json !== null || !Number.isSafeInteger(room.turn_epoch) || room.turn_epoch < 1
+    || snapshot.scratchCount || snapshot.work.length || snapshot.scheduler !== null || snapshot.submissions.length
+    || !judgementRosterIsHumanOrControlledTest(snapshot)) return false;
+  const target = players.find(player => player.seat === room.turn_seat && player.alive === 1 && player.hero !== "guo-jia");
+  const events = judgementLogRecords(room.log_json);
+  const locations = judgementCardLocations(snapshot);
+  const transitionEvent = events?.at(-1);
+  const transition = record(transitionEvent?.publicZoneTransition);
+  const from = record(transition?.from);
+  const to = record(transition?.to);
+  const source = events?.find(event => event.id === transition?.sourceEventId);
+  const root = events?.find(event => event.id === transition?.rootEventId);
+  if (!target || !events || !locations || !transitionEvent || !transition || !from || !to || !source || !root
+    || transition.semantics !== "PROVEN" || transition.visibility !== "PUBLIC" || transition.eventId !== transitionEvent.id
+    || from.zone !== "JUDGEMENT" || from.ownerId !== target.id || !checkpointCard(source.card)
+    || source.card.kind !== "Lightning" || source.card.id !== transition.physicalCardId
+    || !checkpointCard(root.card) || !sameJudgementCard(root.card, source.card)) return false;
+  const location = locations.find(item => sameJudgementCard(item.card, source.card as Card));
+  const reveal = events.findLast(event => event.judgement === true && event.action === "reveal"
+    && event.resolutionId === transitionEvent.resolutionId && checkpointCard(event.card));
+  if (!location || !reveal || !checkpointCard(reveal.card)) return false;
+  const hit = resolveJudgement(reveal.card, judgementResolutionFor("lightning"), reveal.card).status === "satisfied";
+  if (!hit) return to.zone === "DISCARD" && to.ownerId === null && location.zone === "DISCARD"
+    || to.zone === "JUDGEMENT" && typeof to.ownerId === "string" && to.ownerId !== target.id
+      && location.zone === "JUDGEMENT" && location.ownerId === to.ownerId;
+  const damage = record(events.at(-2)?.publicFact);
+  const outcome = record(damage?.committedOutcome);
+  const changes = outcome?.changes;
+  return to.zone === "DISCARD" && to.ownerId === null && location.zone === "DISCARD"
+    && damage?.category === "DAMAGE_APPLIED" && damage.label === "Lightning" && damage.amount === 3
+    && sameJson(damage.affectedPlayerIds, [target.id]) && damage.rootEventId === reveal.id
+    && Array.isArray(changes) && changes.length === 1 && record(changes[0])?.kind === "DAMAGE_APPLIED"
+    && record(changes[0])?.playerId === target.id && record(changes[0])?.amount === 3;
 }
 
 /** Read the existing Guo Jia choice without creating a private checkpoint. */

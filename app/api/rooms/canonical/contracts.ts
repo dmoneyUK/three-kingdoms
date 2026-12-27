@@ -173,7 +173,7 @@ export type CanonicalJudgementStepInput = {
   discardJson: string | null;
   logJson: string;
   causalEnvelopeJson: string | null;
-  playerChanges: readonly { playerId: string; handJson?: string; judgementJson?: string }[];
+  playerChanges: readonly { playerId: string; handJson?: string; judgementJson?: string; hp?: number }[];
 };
 
 export type CanonicalJudgementDestinationInput = {
@@ -385,7 +385,7 @@ export type CanonicalW09WindowSettleInput = {
   logJson: string;
   skillStateJson: string | null;
   causalEnvelopeJson: string | null;
-  playerChanges: readonly { playerId: string; handJson?: string; judgementJson?: string }[];
+  playerChanges: readonly { playerId: string; handJson?: string; judgementJson?: string; hp?: number }[];
 };
 
 export type CanonicalW05StratagemEffectKind =

@@ -1247,9 +1247,9 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
     for (const [index, change] of input.playerChanges.entries()) {
       const player = snapshot.players.find(candidate => candidate.id === change.playerId);
       if (!player) throw new TypeError("The canonical Judgement player is unavailable.");
-      const column = change.handJson !== undefined ? "hand_json" : "judgement_json";
-      const value = change.handJson ?? change.judgementJson;
-      if (value === undefined || change.handJson !== undefined && change.judgementJson !== undefined) throw new TypeError("Invalid Judgement player change.");
+      const column = change.hp !== undefined ? "hp" : change.handJson !== undefined ? "hand_json" : "judgement_json";
+      const value = change.hp ?? change.handJson ?? change.judgementJson;
+      if (value === undefined || [change.hp, change.handJson, change.judgementJson].filter(item => item !== undefined).length !== 1) throw new TypeError("Invalid Judgement player change.");
       statements.push(spec(`UPDATE players SET ${column} = ?3 WHERE room_id = ?1 AND id = ?4 AND ${column} IS ?5
         AND EXISTS(SELECT 1 FROM canonical_tx_step scope WHERE scope.room_uuid = ?1
           AND scope.sequence = ?2 AND scope.step_id = 0 AND scope.value = 1 AND scope.ok = 1)`,
@@ -1528,9 +1528,9 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
       if (!player) throw new TypeError("The canonical W09 player is unavailable.");
       const playerSnapshotStep = 10 + snapshot.players.findIndex((candidate) => candidate.id === player.id);
       const playerStep = 31 + index;
-      const column = change.handJson !== undefined ? "hand_json" : "judgement_json";
-      const value = change.handJson ?? change.judgementJson;
-      if (value === undefined || change.handJson !== undefined && change.judgementJson !== undefined) throw new TypeError("Invalid W09 player change.");
+      const column = change.hp !== undefined ? "hp" : change.handJson !== undefined ? "hand_json" : "judgement_json";
+      const value = change.hp ?? change.handJson ?? change.judgementJson;
+      if (value === undefined || [change.hp, change.handJson, change.judgementJson].filter(item => item !== undefined).length !== 1) throw new TypeError("Invalid W09 player change.");
       statements.push(spec(`UPDATE players SET ${column} = ?1 WHERE id = ?2 AND room_id = ?3
         AND alive = 1 AND ${column} IS ?4
         AND EXISTS(SELECT 1 FROM canonical_tx_step room_changed WHERE room_changed.room_uuid = ?3
@@ -1547,7 +1547,7 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
       const playerStep = 31 + index;
       return `AND EXISTS(SELECT 1 FROM players changed_player_${index}
           WHERE changed_player_${index}.room_id = ?4 AND changed_player_${index}.id = ?${18 + index * 2}
-            AND changed_player_${index}.${change.handJson !== undefined ? "hand_json" : "judgement_json"} IS ?${19 + index * 2})
+            AND changed_player_${index}.${change.hp !== undefined ? "hp" : change.handJson !== undefined ? "hand_json" : "judgement_json"} IS ?${19 + index * 2})
         AND EXISTS(SELECT 1 FROM canonical_tx_step player_changed_${index}
           WHERE player_changed_${index}.room_uuid = ?4 AND player_changed_${index}.sequence = ?16
             AND player_changed_${index}.step_id = ${playerStep} AND player_changed_${index}.value = 1 AND player_changed_${index}.ok = 1)`;
@@ -1555,7 +1555,7 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
     const postValues: (string | number | null)[] = [snapshot.room.id, snapshot.room.code, snapshot.room.turn_seat,
       snapshot.room.turn_epoch, input.phase, input.pendingJson, input.deckJson, input.discardJson, input.logJson,
       input.skillStateJson, input.causalEnvelopeJson, input.windowId, permit.sequence, exactRows.length];
-    input.playerChanges.forEach((change) => postValues.push(change.playerId, change.handJson ?? change.judgementJson ?? null));
+    input.playerChanges.forEach((change) => postValues.push(change.playerId, change.hp ?? change.handJson ?? change.judgementJson ?? null));
     statements.push(guardStep(snapshot.room.id, permit.sequence, postStep,
       `EXISTS(SELECT 1 FROM rooms r WHERE r.id = ?4 AND r.code = ?5 AND r.write_protocol = 1
         AND r.status = 'playing' AND r.turn_seat IS ?6 AND r.turn_epoch IS ?7
