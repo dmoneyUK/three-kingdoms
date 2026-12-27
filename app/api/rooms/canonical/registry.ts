@@ -51,7 +51,7 @@ import {
 } from "./contracts";
 
 import { paidCheckpointHeldCardIds, readPaidCheckpoint, readPaidHandLossResume, type PaidCheckpoint } from "./paid-checkpoint";
-import { canonicalJudgementRecordAllowed, canonicalJudgementDestinationAllowed, canonicalJudgementResumeAllowed, readCanonicalDelayedJudgementWindow, readCanonicalDelayedPlacementWindow } from "./operations/judgement-checkpoint";
+import { canonicalJudgementRecordAllowed, canonicalJudgementDestinationAllowed, canonicalJudgementResumeAllowed, readCanonicalDelayedJudgementWindow, readCanonicalDelayedPlacementWindow, readCanonicalEightTrigramsResolution } from "./operations/judgement-checkpoint";
 export { readPaidCheckpoint, suspendPaidCheckpoint } from "./paid-checkpoint";
 
 const OPERATION_KIND: Record<CanonicalOperationInput["kind"], CanonicalOperationKind> = {
@@ -759,9 +759,93 @@ function jijiangDamageAllowed(snapshot: CanonicalSnapshot, input: CanonicalJijia
     && canonicalJson(changes ?? null) === canonicalJson([{ kind: "DAMAGE_APPLIED", playerId: actor.id, amount }]);
 }
 
+function w05OrdinaryDodgeAllowed(snapshot: CanonicalSnapshot, input: CanonicalW05PlayInput): boolean {
+  const { room, players, work, scheduler } = snapshot;
+  const actor = players.find(player => player.id === input.actorId);
+  if (!actor || room.status !== "playing" || room.write_protocol !== 1 || room.phase !== "response"
+    || input.expectedPhase !== room.phase || !room.pending_json || input.expectedPendingJson !== room.pending_json
+    || room.turn_seat !== input.expectedTurnSeat || room.turn_epoch !== input.expectedTurnEpoch
+    || !Number.isSafeInteger(input.expectedTurnEpoch) || input.expectedTurnEpoch < 0
+    || actor.alive !== 1 || actor.token_hash !== input.tokenHash || !/^[0-9a-f]{64}$/.test(input.tokenHash)
+    || !["human", "test"].includes(actor.controller_type)
+    || actor.is_test_player !== (actor.controller_type === "test" ? 1 : 0)
+    || actor.controller_type === "test" && room.test_room !== 1
+    || !Number.isSafeInteger(input.observedAtMs) || input.observedAtMs < 0
+    || typeof input.actionRevision !== "string" || !input.actionRevision.length || input.actionRevision.length > 512
+    || input.runtimeFence !== null || input.targetId !== null || input.attackProviderId !== null
+    || work.some(row => row.status === "claimed") || scheduler && scheduler.lease_until > input.observedAtMs
+    || snapshot.submissions.length || snapshot.scratchCount) return false;
+  const pending = parsePending(room.pending_json);
+  const continuation = pending?.continuation as Record<string, unknown> | undefined;
+  const requirement = pending?.requirement as Record<string, unknown> | undefined;
+  const source = players.find(player => player.id === continuation?.sourceId);
+  const causal = pending?.causal as Record<string, unknown> | undefined;
+  const continuationCausal = continuation?.causal as Record<string, unknown> | undefined;
+  const envelope = parseCausalEnvelope(room.causal_envelope_json);
+  const frame = envelope?.frames.find(item => item.frameId === envelope.activeFrameId);
+  if (!source || source.id === actor.id || source.seat !== room.turn_seat || source.alive !== 1
+    || pending?.kind !== "response" || pending.actorId !== actor.id
+    || !readCanonicalEightTrigramsResolution(snapshot)
+    || pending.delegation !== undefined || !Array.isArray(pending.disabledProviderIds)
+    || pending.disabledProviderIds.length !== 1 || pending.disabledProviderIds[0] !== "eight_trigrams_dodge"
+    || requirement?.kind !== "dodge" || requirement.sourceId !== source.id
+    || requirement.targetId !== actor.id || (requirement.count ?? 1) !== 1 || continuation?.kind !== "attack"
+    || continuation.origin !== "card" || continuation.sourceId !== source.id || continuation.targetId !== actor.id
+    || continuation.resumePlayerId !== source.id || continuation.requiredDodgeCount !== 1
+    || typeof continuation.rootEventId !== "string" || !continuation.rootEventId
+    || typeof continuation.sequenceStartCardId !== "string" || continuation.physicalCardId !== continuation.sequenceStartCardId
+    || !Array.isArray(continuation.damageCards) || continuation.damageCards.length !== 1
+    || continuation.damageCards[0]?.id !== continuation.sequenceStartCardId || continuation.damageCards[0]?.kind !== "Attack"
+    || !envelope || !frame || envelope.frames.length !== 1 || frame.stage !== "ATTACK_RESPONSE"
+    || frame.origin.originEffect !== "card" || frame.origin.originSourceId !== source.id
+    || canonicalJson(frame.origin.originalTargetIds) !== canonicalJson([actor.id])
+    || frame.current.currentSourceId !== source.id || frame.current.resolvingPlayerId !== actor.id
+    || causal?.interactionId !== envelope.interactionId || causal?.frameId !== frame.frameId
+    || continuationCausal?.interactionId !== envelope.interactionId || continuationCausal?.frameId !== frame.frameId) return false;
+  const hand = cardsFromJson(actor.hand_json), discard = cardsFromJson(room.discard_json);
+  const nextHand = cardsFromJson(input.handJson), nextDiscard = cardsFromJson(input.discardJson);
+  const equipment = equipmentZoneFor(actor), nextEquipment = equipmentZoneFor({ ...actor, equipment_json: input.equipmentJson });
+  if (!hand || !discard || !nextHand || !nextDiscard || !equipment || !nextEquipment
+    || !sameOrderedCards([hand.find(card => card.id === input.cardId)!].filter(Boolean),
+      hand.filter(card => card.id === input.cardId))) return false;
+  const matches = hand.filter(card => card.id === input.cardId);
+  const rootCard = continuation.damageCards[0] as Card;
+  if (matches.length !== 1 || matches[0].kind !== "Dodge" || input.hp !== actor.hp
+    || canonicalJson(equipment) !== canonicalJson(nextEquipment)
+    || !sameOrderedCards(nextHand, hand.filter(card => card.id !== input.cardId))
+    || !sameOrderedCards(nextDiscard, [...discard, matches[0]])
+    || !discard.some(card => canonicalJson(card) === canonicalJson(rootCard))
+    || input.phase !== continuation.resumePhase || !["play", "play-struck"].includes(input.phase)
+    || input.pendingJson !== null || input.causalEnvelopeJson !== null || input.skillStateJson !== room.skill_state_json) return false;
+  let oldLog: unknown, nextLog: unknown;
+  try { oldLog = room.log_json === null ? [] : JSON.parse(room.log_json); nextLog = JSON.parse(input.logJson); }
+  catch { return false; }
+  if (!Array.isArray(oldLog) || !Array.isArray(nextLog) || nextLog.length !== Math.min(oldLog.length + 2, 200)
+    || canonicalJson(nextLog.slice(0, -2)) !== canonicalJson(oldLog.slice(-198))) return false;
+  const records = (entries: unknown[]) => entries.flatMap(entry => {
+    if (typeof entry !== "string" || !entry.startsWith("@card:")) return [];
+    try { return [JSON.parse(entry.slice(6)) as Record<string, unknown>]; } catch { return []; }
+  });
+  const roots = records(oldLog).filter(event => event.id === continuation.rootEventId);
+  const root = roots[0];
+  const dodge = records(nextLog.slice(-2));
+  const responseProof = dodge[0]?.attackDodgeResponse as Record<string, unknown> | undefined;
+  return roots.length === 1 && root.action === "play" && root.presentation !== false
+    && !root.playedAs && root.privateToPlayerId === undefined
+    && canonicalJson(root.card ?? null) === canonicalJson(rootCard)
+    && dodge.length === 1 && dodge[0].action === "play" && dodge[0].player === actor.name
+    && canonicalJson(dodge[0].card ?? null) === canonicalJson(matches[0])
+    && responseProof?.semantics === "PROVEN" && responseProof.rootEventId === continuation.rootEventId
+    && responseProof.rootResolutionId === root.resolutionId && responseProof.responseActorId === actor.id
+    && responseProof.rootSourceId === source.id && responseProof.targetId === actor.id
+    && responseProof.rootCardKind === "Attack" && responseProof.responseCardKind === "Dodge"
+    && responseProof.interactionId === envelope.interactionId && responseProof.rootFrameId === frame.frameId;
+}
+
 function w05PlayAllowed(snapshot: CanonicalSnapshot,
   input: CanonicalW05PlayInput): boolean {
   if (input.mode === "jijiang_dodge") return w05JijiangDodgeAllowed(snapshot, input);
+  if (input.mode === "ordinary_dodge") return w05OrdinaryDodgeAllowed(snapshot, input);
   const { room, players, work, scheduler } = snapshot;
   const actor = players.find((player) => player.id === input.actorId);
   if (!actor || room.status !== "playing" || room.write_protocol !== 1 || !room.phase?.startsWith("play")

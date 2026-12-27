@@ -5555,6 +5555,98 @@ function buildCanonicalLightningResolution(room: RoomRow, players: PlayerRow[], 
   return { discard: nextDiscard, log: nextLog, changes };
 }
 
+/** Resolve one ordinary Attack's Eight Trigrams choice from the same protected snapshot. */
+function buildCanonicalEightTrigramsStep(snapshot: CanonicalSnapshot, command: DelayedJudgementCommand,
+  actor: PlayerRow, players: PlayerRow[], room: RoomRow, base: Pick<CanonicalJudgementStepInput,
+    "kind" | "step" | "actorId" | "tokenHash" | "seed" | "now" | "cardId" | "expectedPendingJson" | "expectedS" | "expectedP" | "deckJson" | "discardJson">): CanonicalJudgementStepInput | null {
+  const pending = parse<Pending | null>(room.pending_json, null);
+  if (command.cardId !== null || room.phase !== "response" || pending?.kind !== "response"
+    || pending.actorId !== actor.id || pending.requirement.kind !== "dodge" || pending.delegation
+    || pending.continuation.kind !== "attack" || responseAfterSemanticSuccess(pending)) return null;
+  const attack = pending.continuation;
+  const source = players.find(player => player.id === attack.sourceId && player.alive === 1);
+  const envelope = parseCausalEnvelope(room.causal_envelope_json);
+  const frame = envelope?.frames.find(item => item.frameId === pending.causal?.frameId);
+  const root = publicRootLink(parse<string[]>(room.log_json, []), attack.rootEventId);
+  const rootEvent = gameTimeline(parse<string[]>(room.log_json, [])).find(event => event.id === attack.rootEventId);
+  const material = attack.damageCards?.[0];
+  const execution = resolveResponseDecision(pending, responseContext(actor, players, room.turn_seat), "eight_trigrams_dodge", {});
+  if (!source || source.id === actor.id || source.seat !== room.turn_seat || attack.targetId !== actor.id
+    || attack.origin !== "card" || attack.ignoresArmor || attack.requiredDodgeCount !== 1
+    || attack.damageCards?.length !== 1 || !material || material.kind !== "Attack"
+    || attack.sequenceStartCardId !== material.id || !root || rootEvent?.type !== "card"
+    || rootEvent.action !== "play" || (rootEvent.card as Card | undefined)?.id !== material.id
+    || execution?.status !== "requires_resolution" || execution.resolution.purpose !== "eight_trigrams"
+    || !envelope || !pending.causal || envelope.interactionId !== pending.causal.interactionId
+    || envelope.activeFrameId !== pending.causal.frameId || frame?.stage !== "ATTACK_RESPONSE"
+    || frame.current.currentSourceId !== source.id || frame.current.resolvingPlayerId !== actor.id
+    || frame.current.currentTargetIds.length !== 1 || frame.current.currentTargetIds[0] !== actor.id) return null;
+  let deck = parse<Card[]>(room.deck_json, []);
+  let discard = parse<Card[]>(room.discard_json, []);
+  let log = parse<string[]>(room.log_json, []);
+  if (checkpointCardLocations(players, deck, discard, material.id).join() !== "DISCARD") return null;
+  // Freeze a reshuffle in the permit, just as for the delayed Judgement path.
+  if (!deck.length && discard.length) {
+    deck = [...discard]; discard = [];
+    let seed = 0x811c9dc5;
+    for (const character of command.seed) seed = Math.imul(seed ^ character.charCodeAt(0), 0x01000193) >>> 0;
+    for (let index = deck.length - 1; index > 0; index--) {
+      seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; seed >>>= 0;
+      const selected = seed % (index + 1);
+      [deck[index], deck[selected]] = [deck[selected]!, deck[index]!];
+    }
+    log = addLogWithId(log, "The discard pile is shuffled into a new draw deck.", undefined, undefined, delayedJudgementId(command.seed, 8)).log;
+  }
+  const draw = drawJudgementCard(deck, discard);
+  if (!draw.card) return null;
+  const card = draw.card;
+  // The ordinary Attack can lack a pending resolution ID. Reuse its public
+  // root ID so permit reconstruction never generates a second random ID.
+  const resolutionId = pending.resolutionId ?? root.rootResolutionId;
+  const reveal = addCardEventWithId(log, actor.name, card, actor.name, "reveal", true,
+    { judgement: true, resolutionId }, delayedJudgementId(command.seed, 1));
+  const judgement: JudgementContinuation = { targetId: actor.id, purpose: "eight_trigrams",
+    revealedCard: card, revealedEventId: reveal.eventId, actionRootEventId: root.rootEventId,
+    resolutionId, causal: pending.causal,
+    resume: { kind: "response", actorId: actor.id, requirement: pending.requirement, reason: pending.reason,
+      providerId: "eight_trigrams_dodge", resolutionId, continuation: attack } };
+  // Other heroes' judgement or post-Dodge choices need their own continuation.
+  if (judgementReplacementActor(players, judgement)
+    || getTriggeredEffects(judgementEffectiveTriggerContext(actor, judgement, card)).length
+    || getTriggeredEffects({ event: "attack_dodged", sourceEquipment: equipmentCards(source),
+      sourceHand: parse<Card[]>(source.hand_json, []), targetHand: parse<Card[]>(actor.hand_json, []),
+      targetEquipment: equipmentCards(actor) }).length) return null;
+  const result = resolveJudgement(card, judgementResolutionFor("eight_trigrams"));
+  log = attachPublicJudgementPresentation(reveal.log, judgement,
+    publicJudgementPresentationRecord(judgement, "FINAL", card, reveal.eventId, reveal.log));
+  log = attachPublicCardEffect(log, reveal.eventId, { effectId: "eight_trigrams_dodge", effectClass: "JUDGEMENT",
+    activationOwnerId: actor.id, materials: [{ cardId: card.id, ownerId: null, fromZone: "DECK", toZone: "JUDGEMENT" }],
+    targetId: actor.id, ...(result.status === "satisfied"
+      ? { resultingCardKind: "Dodge" as const, outcome: "JUDGEMENT_SUCCEEDED_AS_DODGE" as const }
+      : { outcome: "JUDGEMENT_FAILED" as const }), ...root });
+  discard = [...draw.discard, card];
+  const rule = judgementResolutionFor("eight_trigrams");
+  const resultLog = addLogWithId(log, `${actor.name} judges ${card.rank}${card.suit} with ${rule.label}. ${result.status === "satisfied" ? rule.successText : rule.failureText}`,
+    undefined, { resolutionId, importance: "essential", finalResult: true }, delayedJudgementId(command.seed, 2));
+  if (result.status === "satisfied") {
+    const next = dodgedAttackTransition(room, source, actor, resultLog.log, attack.resumePhase ?? phaseAfterAttack(source),
+      attack.sequenceStartCardId ?? "", attack.origin, attack.resumePlayerId, attack.rootEventId, pending.causal, attack.damageCards);
+    if (next.pending || !next.clearEnvelope) return null;
+    return { ...base, phase: next.phase, pendingJson: null, deckJson: JSON.stringify(draw.deck),
+      discardJson: JSON.stringify(discard), logJson: JSON.stringify(next.log), causalEnvelopeJson: null, playerChanges: [] };
+  }
+  const failure = addLogWithId(resultLog.log, `${actor.name}'s Eight Trigrams fails; the Dodge requirement remains. Choose another legal response or decline.`,
+    undefined, { resolutionId }, delayedJudgementId(command.seed, 3));
+  const retry = withPresentationBarrier({ ...pending, actorId: actor.id, resolutionId, deadline: nextResponseDeadline(actor),
+    disabledProviderIds: [...new Set([...(pending.disabledProviderIds ?? []), "eight_trigrams_dodge"])] }, failure.log, failure.eventId);
+  const resumed = advanceCausalSemanticCheckpoint(envelope, pending.causal.frameId, { stage: "ATTACK_RESPONSE",
+    current: { currentSourceId: source.id, currentEffect: attack.origin, currentTargetIds: [actor.id], resolvingPlayerId: actor.id } });
+  return { ...base, phase: "response", pendingJson: serializePending(retry), deckJson: JSON.stringify(draw.deck),
+    discardJson: JSON.stringify(discard), logJson: JSON.stringify(failure.log),
+    causalEnvelopeJson: JSON.stringify({ ...resumed, checkpoint: { ...resumed.checkpoint, checkpointId: delayedJudgementId(command.seed, 4) } }),
+    playerChanges: [] };
+}
+
 /** Pure reconstruction of an authenticated delayed-card start or Necromancy choice. */
 export function buildCanonicalDelayedJudgementStep(snapshot: CanonicalSnapshot, command: DelayedJudgementCommand): CanonicalJudgementStepInput | null {
   const { room, protocol } = snapshot;
@@ -5573,6 +5665,9 @@ export function buildCanonicalDelayedJudgementStep(snapshot: CanonicalSnapshot, 
   const base = { kind: "w10_judgement_step" as const, ...command, expectedPendingJson: room.pending_json,
     expectedS: protocol.control.scheduling_revision, expectedP: protocol.control.projection_revision,
     deckJson: room.deck_json, discardJson: room.discard_json };
+  if (command.step === "eight_trigrams") {
+    return buildCanonicalEightTrigramsStep(snapshot, command, actor, players, gameRoom, base);
+  }
   if (command.step === "open") {
     const delayed = parse<Card[]>(actor.judgement_json, []);
     const card = delayed[0];
@@ -5649,6 +5744,8 @@ export function buildCanonicalDelayedJudgementStep(snapshot: CanonicalSnapshot, 
       undefined, undefined, delayedJudgementId(command.seed, 2)).log;
   }
   if (target.hero !== "guo-jia" && judgement.purpose === "lightning") {
+    nextLog = attachPublicJudgementPresentation(nextLog, judgement,
+      publicJudgementPresentationRecord(judgement, "FINAL", finalCard, finalEventId, nextLog));
     const result = buildCanonicalLightningResolution(gameRoom, players, target, judgement, finalCard, finalEventId,
       nextLog, nextDiscard, envelope, command.seed);
     return result ? { ...base, phase: "draw", pendingJson: null, discardJson: JSON.stringify(result.discard),
@@ -12092,7 +12189,10 @@ async function commitCanonicalResponse(input: {
         const handLoss = handLossTriggerTransition(me, handBeforeResponse, hand, { ...next, turnSeat: liveRoom.turn_seat });
         const transition = handLoss ? { ...next, ...handLoss, phase: "response" } : next;
         if (liveRoom.write_protocol === 1) {
-          if (botContext || continuation.origin !== "triggered" || !attackDodgeEvaluation?.proof
+          const ordinaryDodge = continuation.origin === "card" && response?.delegation === undefined
+            && response?.disabledProviderIds?.length === 1 && response.disabledProviderIds[0] === "eight_trigrams_dodge"
+            && responseExecution?.providerId === "card" && responseExecution.playedAs === undefined;
+          if (botContext || continuation.origin !== "triggered" && !ordinaryDodge || !attackDodgeEvaluation?.proof
             || dodgeCards.length !== 1 || dodgeCards[0].kind !== "Dodge" || reopened || handLoss || next.pending
             || !next.clearEnvelope || liveRoom.turn_seat === null) {
             return json({ error: "That protected Dodge continuation is unavailable.", stale: true }, 409);
@@ -12101,7 +12201,7 @@ async function commitCanonicalResponse(input: {
           const actionRevision = await actionRevisionFor(liveRoom, roster.results ?? [], me.id);
           const result = await executeCanonicalPlayTransition(db as unknown as D1Database,
             (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO, liveRoom.id, liveRoom.code, {
-              kind: "w05_play", mode: "jijiang_dodge", actorId: me.id, tokenHash: me.token_hash, actionRevision,
+              kind: "w05_play", mode: ordinaryDodge ? "ordinary_dodge" : "jijiang_dodge", actorId: me.id, tokenHash: me.token_hash, actionRevision,
               expectedTurnSeat: liveRoom.turn_seat, expectedTurnEpoch: liveRoom.turn_epoch,
               expectedPhase: "response", expectedPendingJson: liveRoom.pending_json, observedAtMs: Date.now(),
               cardId: dodgeCards[0].id, targetId: null, attackProviderId: null,
@@ -16766,6 +16866,16 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     const continuationIds = [sourceId, "targetId" in pending.continuation ? pending.continuation.targetId : "", "opponentId" in pending.continuation ? pending.continuation.opponentId : ""];
     if (continuationIds.some((id) => id && !players.some((player) => player.id === id))) {
       return json({ error: "The response continuation is no longer valid.", stale: true, room: await roomState(code, token) }, 409);
+    }
+    if (liveRoom.write_protocol === 1) {
+      if (responseExecution.providerId !== "eight_trigrams_dodge" || responseExecution.resolution.purpose !== "eight_trigrams") {
+        return json({ error: "This protected Judgement response is not supported." }, 503);
+      }
+      const result = await executeCanonicalDelayedJudgement(liveRoom, {
+        step: "eight_trigrams", actorId: me.id, tokenHash: me.token_hash, cardId: null,
+      });
+      return result === 200 ? json({ room: await roomState(code, token) })
+        : json({ error: "This protected Eight Trigrams response could not be committed.", stale: result === 409 }, result);
     }
     const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
     if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That response has already been resolved.", stale: true, room: await roomState(code, token) }, 409);

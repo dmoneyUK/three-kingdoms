@@ -32,7 +32,7 @@ import { bindCanonicalPhaseResume, readCanonicalResponseWindow, readCanonicalCla
   buildCanonicalW08WindowClaim, buildCanonicalW09SharedWindowSettleInput, buildCanonicalW09NegationSettleInput } from "../app/api/rooms/canonical/registry";
 import { classifyPaidPhaseResume, type PaidPhaseResumeObligation } from "../app/api/rooms/canonical/obligations";
 import { classifyCanonicalKirinResume, readCanonicalKirin, type KirinResumeObligation } from "../app/api/rooms/canonical/operations/attack-reactions";
-import { classifyCanonicalJudgementCheckpoint, readCanonicalJudgementEffectiveWait, readCanonicalJudgementRevealedWait, readCanonicalLightningResolution, type JudgementCheckpointObligation } from "../app/api/rooms/canonical/operations/judgement-checkpoint";
+import { classifyCanonicalJudgementCheckpoint, readCanonicalJudgementEffectiveWait, readCanonicalJudgementRevealedWait, readCanonicalLightningResolution, readCanonicalEightTrigramsResolution, type JudgementCheckpointObligation } from "../app/api/rooms/canonical/operations/judgement-checkpoint";
 import { readPaidHandLossResume } from "../app/api/rooms/canonical/paid-checkpoint";
 import { executeRegisteredCanonicalOperation } from "../app/api/rooms/canonical/writer";
 import type { CanonicalAckWitness, CanonicalOperationInput, CanonicalPermit, CanonicalPermitRow, CanonicalSnapshot } from "../app/api/rooms/canonical/contracts";
@@ -1971,7 +1971,8 @@ export class BotProgressAlarm {
     }
     const judgementWaitCommit = lastPermit?.operationKind === "f1.w10.judgement_step"
       && lastTerminalRow?.state === "committed" && exactCommit
-      && Boolean(readCanonicalJudgementEffectiveWait(snapshot) || readCanonicalLightningResolution(snapshot));
+      && Boolean(readCanonicalJudgementEffectiveWait(snapshot) || readCanonicalLightningResolution(snapshot)
+        || readCanonicalEightTrigramsResolution(snapshot));
     if (coverageKind === "w04_turn_progress"
       && permits.at(-1)?.operationKind !== "f1.w04.transition"
       && permits.at(-1)?.operationKind !== "f1.w13.turn_end" && !judgementWaitCommit) {
