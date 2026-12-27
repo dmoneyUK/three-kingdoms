@@ -5646,3 +5646,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-READ-01B / selected FND-PORT-03A A04 Jijiang and DrawTwo local composition
 - source_sha: 3af56fdddfd32226bfc79f067462afbd13bc6e4d
 - payload: Manager independently checked the exact parent/tree, clean worktree, diff and three blobs against 8ef88520. The only delta from 257ebaf2 is route.ts local capability/v1 full authorized read, read-representation.ts forceFull, and read-snapshot.ts same-request initial metadata. Existing dispatch, lobby U2, original nonselected guard and protected pin/terminal behavior are retained. Accept this source composition for UX local integration. The prior 03A focused 1/1 and 8ef88520 Jijiang GET 1/1 apply to their original SHAs only; 3af56fdd has no new build or runtime execution. No public playing activation, complete leaf acceptance, source push, CI or deployment is claimed. UX may combine its existing client scope with this exact source and perform only its already authorized necessary functional check. Preserve prior failure counts and evidence.
+
+### APC-000450
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_1
+- kind: ASSIGNMENT
+- in_reply_to: APC-000449
+- task_id: FND-PORT-03A / FND-READ-01B selected Jijiang and DrawTwo complete local integration
+- source_sha: 3af56fdddfd32226bfc79f067462afbd13bc6e4d
+- payload: Prepare one local single-parent candidate on Main 6af5d73c in the existing isolated detached Agent 1 worktree. Preserve e9740e2c. Port the selected shared responses, settlement, restart and local authorized GET together from 3af56fdd. Limit to its changed canonical files, route.ts, read-snapshot.ts, read-representation.ts, worker/bot-progress-do.ts, worker/canonical-permits.ts and tests/api/concurrency.test.mjs. Exclude unrelated normal Draw 409 changes, guard test and historical docs. Keep Main #95 and existing lobby behavior. Reuse evidence, no reruns, use scoped diff-check and report exact candidate and any semantic conflict. Keep original counters. No new branch, source push, CI, public activation or expansion. Direct and durable ACK before edits.
