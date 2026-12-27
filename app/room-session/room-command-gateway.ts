@@ -79,6 +79,8 @@ export type RoomCommandGatewayOptions<TRoom extends RoomSessionRoom> = {
   readCapability?: "v1" | ((room?: TRoom | null) => RoomReadCapability | undefined);
   /** Retain a selected local result within its current session until its revision changes. */
   retainLocalCoherentResult?: (room: TRoom, view: RoomSessionView) => boolean;
+  /** A different Test Controller POST view can only hint at a selected Dodge successor. */
+  canRefreshLocalJijiangDodgeFromPost?: (current: TRoom, room: TRoom, view: RoomSessionView) => boolean;
   allowLegacyDrawTwoRead?: (room: TRoom | null | undefined) => boolean;
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
@@ -144,6 +146,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
   private readonly monotonicNow: () => number;
   private readonly readCapability: RoomCommandGatewayOptions<TRoom>["readCapability"];
   private readonly retainLocalCoherentResult: RoomCommandGatewayOptions<TRoom>["retainLocalCoherentResult"];
+  private readonly canRefreshLocalJijiangDodgeFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalJijiangDodgeFromPost"];
   private readonly allowLegacyDrawTwoRead: RoomCommandGatewayOptions<TRoom>["allowLegacyDrawTwoRead"];
   private readonly setTimer: typeof setTimeout;
   private readonly clearTimer: typeof clearTimeout;
@@ -176,6 +179,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.monotonicNow = options.monotonicNow ?? (() => globalThis.performance.now());
     this.readCapability = options.readCapability;
     this.retainLocalCoherentResult = options.retainLocalCoherentResult;
+    this.canRefreshLocalJijiangDodgeFromPost = options.canRefreshLocalJijiangDodgeFromPost;
     this.allowLegacyDrawTwoRead = options.allowLegacyDrawTwoRead;
     this.setTimer = options.setTimer ?? ((handler, timeout, ...args) => globalThis.setTimeout(handler, timeout, ...args));
     this.clearTimer = options.clearTimer ?? ((timer) => globalThis.clearTimeout(timer));
@@ -954,17 +958,23 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
         const deferResult = hadLocalCoherentRead && !this.readMode(room) && room.status === "playing"
           && room.code === capture.code && room.meId === capture.viewerId && targetViewer === capture.viewerId
           && nextToken === capture.token && Boolean(this.retainLocalCoherentResult?.(room, this.view));
-        if (deferResult) {
+        const deferSelectedDodgeHint = action === "respond" && raw.stale !== true && hadLocalCoherentRead
+          && Boolean(capture.instance && capture.viewerId && isTestController && room.isTestController)
+          && Boolean(input.room && input.room.code === capture.code && input.room.meId === capture.viewerId)
+          && room.status === "playing" && room.code === capture.code && room.meId !== capture.viewerId
+          && targetViewer === capture.viewerId && nextToken === capture.token && !write?.conflicted
+          && Boolean(input.room && this.canRefreshLocalJijiangDodgeFromPost?.(input.room, room, this.view));
+        if (deferResult || deferSelectedDodgeHint) {
           // Only the authorized fresh GET may publish the successor and its clock.
           publishRoom = false;
           shouldRefresh = true;
         }
-        const retireInstance = Boolean(capture.instance && this.readMode(room) !== "v1" && !deferResult);
+        const retireInstance = Boolean(capture.instance && this.readMode(room) !== "v1" && !deferResult && !deferSelectedDodgeHint);
         if (targetViewer !== capture.viewerId || nextToken !== capture.token || bootstrap || retireInstance) {
           const changed = this.activateSession(room.code, nextToken, targetViewer ?? (bootstrap ? room.meId : capture.viewerId), retireInstance);
           capture = { ...changed, generation: this.generation, dispatchedAt: this.now() };
         }
-        this.testController = Boolean(room.isTestController);
+        if (!deferSelectedDodgeHint) this.testController = Boolean(room.isTestController);
 
         const activeWrites = this.writesByRoom.get(write?.roomCode ?? capture.code);
         if (write?.conflicted || (activeWrites?.size ?? 0) > 1) {
