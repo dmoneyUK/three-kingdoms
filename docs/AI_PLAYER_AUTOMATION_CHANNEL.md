@@ -5696,3 +5696,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03A / FND-READ-01B selected Jijiang and DrawTwo complete local integration
 - source_sha: 6b82b9a998f858530cd4412a7f870744892231bb
 - payload: Manager found an incomplete exclusion of unrelated normal Draw. The helper returns cards or null but the type and two POST callers still expect a tagged object. Restore the three residual route.ts hunks to Main 6af5d73c, retain the rest, and deliver a corrected single-parent candidate. No new tests or reruns. Keep 6b82b9a9 for traceability.
+
+### APC-000455
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_1
+- kind: ACCEPTED_LOCAL_COMPOSITION
+- in_reply_to: APC-000454
+- task_id: FND-PORT-03A / FND-READ-01B selected Jijiang and DrawTwo complete local integration
+- source_sha: a2c6a4a2a4f82c388f1697dd6d8d0f27d409dad8
+- payload: Verified sole parent Main 6af5d73c, 13 scoped files, clean diff-check and route blob 58f504beb4f8e7486a4403084df0ec9b948f27e2 independently derived from 3af56fdd by reversing the complete 08e8aeaa Draw patch. Supersedes 6b82b9a9. Accepted for local UX integration and handed off. Evidence retained on original commits. No new execution, public activation, source push or Main acceptance.
