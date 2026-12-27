@@ -1,11 +1,12 @@
 # WTK Game Product Planner — 当前项目状态
 
-**2026-12-27 · Main 4fb12602**
+**2026-12-27 · Main 04f934b7**
 
 [产品交付清单](WTK_PRODUCT_DELIVERY_SCORECARD.md) R2 的整项完成为 AI 8/27、UX3 4/11、合计 12/38（31.6%）。场景覆盖为 AI 10.3333/27、UX3 5.4167/11、合计 15.75/38（41.4%）。
 
 - [#122](https://github.com/dmoneyUK/three-kingdoms/pull/122) 已合入选定五谷丰登的无懈、选牌和收尾，AI-11 达到 1/3。分配和牌序仍待完成。
 - [#123](https://github.com/dmoneyUK/three-kingdoms/pull/123) 已合入选定闪电、八卦及麒麟弓的授权续读。UX-08 其余路径组已有部分覆盖，尚未整组完成，覆盖分保持 4/6。
+- [#132](https://github.com/dmoneyUK/three-kingdoms/pull/132) 已合入雌雄双股剑选择及伤害续接；[#130](https://github.com/dmoneyUK/three-kingdoms/pull/130) 已合入寒冰剑授权续读。[#134](https://github.com/dmoneyUK/three-kingdoms/pull/134) 已合入贯石斧授权续读。AI-14 和 UX-08 的其余固定场景仍待完成，覆盖分分别保持 2/4 与 4/6。
 - [#129](https://github.com/dmoneyUK/three-kingdoms/pull/129) 已合入顺手牵羊与过河拆桥的隐藏手牌选择及恢复。装备、判定区域和借刀仍待完成，AI-10 整组覆盖保持 0/3。
 - [#127](https://github.com/dmoneyUK/three-kingdoms/pull/127) 已合入五谷丰登最终结果保留与续读。其余到期路径尚待完成，UX-09 保持 1/4。
 - [#125](https://github.com/dmoneyUK/three-kingdoms/pull/125) 已合入限定寒冰剑防止和贯石斧追击，AI-14 的其余伤害反应仍待完成，固定场景覆盖保持 2/4。Main [自动流程](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52175775404) 在核对时运行中。代码合入、部署与启用分别核实。
