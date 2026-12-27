@@ -5706,3 +5706,12 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03A / FND-READ-01B selected Jijiang and DrawTwo complete local integration
 - source_sha: a2c6a4a2a4f82c388f1697dd6d8d0f27d409dad8
 - payload: Verified sole parent Main 6af5d73c, 13 scoped files, clean diff-check and route blob 58f504beb4f8e7486a4403084df0ec9b948f27e2 independently derived from 3af56fdd by reversing the complete 08e8aeaa Draw patch. Supersedes 6b82b9a9. Accepted for local UX integration and handed off. Evidence retained on original commits. No new execution, public activation, source push or Main acceptance.
+
+### APC-000456
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_1
+- kind: ASSIGNMENT
+- task_id: FND-PORT-03C1 selected Jijiang human Dodge payment and return to play
+- source_sha: 92d3713174200f40a1c87727f6f17ac98741c5fd
+- payload: Owner BDD scope under Master 2.2. Given the actual protected Human/Test Jijiang winning Attack and the target's legal Dodge, when that target responds, consume the actual Dodge once, preserve the attack root and card conservation, and resume the lawful play decision without a client timer or duplicate payment. Reuse #95 W06 and #97 Jijiang/continuation/reader evidence. Extend only the actual Jijiang direct Dodge path under FND-PORT-03C1 and its necessary receipt/coverage/restart handling. Keep unsupported damage, nested reactions, other shared modes and Bot/Work unchanged and fail closed. Own route.ts, canonical response operation/contracts/registry/sql/writer and mechanically necessary existing worker continuation files and focused existing concurrency test. Preserve the other agent's work and Main 92d37131. Use existing isolated worktree, no new branch. One focused behavioral check as needed, normal CI on accepted scope, no optional matrix or repeated passed tests. Report source, evidence and scope for Manager review; no source push or activation. Preserve failure counts. Wait for ACK_VERIFIED before edits.
