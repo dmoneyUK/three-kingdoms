@@ -249,6 +249,7 @@ export type CanonicalOperationKind =
   | "f1.w08.window_claim"
   | "f1.w09.window_settle"
   | "f1.w09.harvest_step"
+  | "f1.w09.target_hand"
   | "f1.w06.paid_hand_loss_restore"
   | "f1.w10.judgement_record"
   | "f1.w10.judgement_step"
@@ -487,6 +488,28 @@ export type CanonicalHarvestStepInput = {
   handJson: string | null;
 };
 
+/** One authenticated selection from the target's current hidden hand. */
+export type CanonicalTargetHandInput = {
+  kind: "w09_target_hand";
+  actorId: string;
+  tokenHash: string;
+  targetId: string;
+  handIndex: number;
+  seed: string;
+  observedAtMs: number;
+  expectedTurnSeat: number;
+  expectedTurnEpoch: number;
+  expectedPendingJson: string;
+  phase: string;
+  deckJson: string;
+  discardJson: string;
+  logJson: string;
+  skillStateJson: string | null;
+  causalEnvelopeJson: null;
+  sourceHandJson: string;
+  targetHandJson: string;
+};
+
 export type CanonicalW05StratagemEffectKind =
   | "draw_two" | "oath" | "harvest" | "borrowed_sword" | "dismantle" | "steal"
   | "duel" | "group" | "overindulgence" | "lightning" | "rations_depleted";
@@ -591,6 +614,7 @@ export type CanonicalOperationInput =
   | CanonicalW08WindowClaimInput
   | CanonicalW09WindowSettleInput
   | CanonicalHarvestStepInput
+  | CanonicalTargetHandInput
   | CanonicalW05StratagemRootInput
   | CanonicalW05StratagemContinueInput
   | CanonicalPaidHandLossRestoreInput

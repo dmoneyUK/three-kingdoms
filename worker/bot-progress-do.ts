@@ -36,6 +36,7 @@ import { classifyCanonicalAxeResume, readCanonicalAxe, type AxeResumeObligation 
 import { classifyCanonicalFrostSwordResume, readCanonicalFrostSword, type FrostSwordResumeObligation } from "../app/api/rooms/canonical/operations/frost-sword";
 import { classifyCanonicalJudgementCheckpoint, readCanonicalJudgementEffectiveWait, readCanonicalJudgementRevealedWait, readCanonicalLightningResolution, readCanonicalEightTrigramsResolution, type JudgementCheckpointObligation } from "../app/api/rooms/canonical/operations/judgement-checkpoint";
 import { classifyCanonicalHarvestCompletion, readCanonicalHarvestChoice, type HarvestCompletionObligation } from "../app/api/rooms/canonical/operations/choices";
+import { readCanonicalTargetChoice } from "../app/api/rooms/canonical/operations/target-choice";
 import { readPaidHandLossResume } from "../app/api/rooms/canonical/paid-checkpoint";
 import { executeRegisteredCanonicalOperation } from "../app/api/rooms/canonical/writer";
 import type { CanonicalAckWitness, CanonicalOperationInput, CanonicalPermit, CanonicalPermitRow, CanonicalSnapshot } from "../app/api/rooms/canonical/contracts";
@@ -1753,6 +1754,7 @@ export class BotProgressAlarm {
     const judgementObligation = await classifyCanonicalJudgementCheckpoint(snapshot);
     const kirinObligation = await classifyCanonicalKirinResume(snapshot);
     const harvestRead = readCanonicalHarvestChoice(snapshot);
+    const targetRead = readCanonicalTargetChoice(snapshot);
     const harvestObligation = await classifyCanonicalHarvestCompletion(snapshot);
     const axeObligation = await classifyCanonicalAxeResume(snapshot);
     const frostObligation = await classifyCanonicalFrostSwordResume(snapshot);
@@ -1881,7 +1883,7 @@ export class BotProgressAlarm {
       && claimedWindow.kind === windowOwner.windowKind && exactCommit) coverageKind = "w08_window_claim";
     else if (windowOwner?.operation === "settle" && lastPermit?.operationKind === "f1.w09.window_settle" && exactCommit
       && (hasCanonicalW05Snapshot(snapshot) || windowRead
-        || windowOwner.windowKind === "negation" && (harvestRead || readCanonicalJudgementRevealedWait(snapshot)
+        || windowOwner.windowKind === "negation" && (harvestRead || targetRead || readCanonicalJudgementRevealedWait(snapshot)
           || readCanonicalLightningResolution(snapshot)))) coverageKind = "w09_window_settle";
     else if (sameSettledCoverage) coverageKind = "w09_window_settle";
     const harvestOwner = owner?.kind === "server_immediate" && owner.operation === "harvest_complete" ? owner : null;
@@ -1892,6 +1894,13 @@ export class BotProgressAlarm {
     if (!lastPermit && previous.kind === "w09_harvest_step"
       && previous.schedulingRevision === control.scheduling_revision
       && previous.projectionRevision === control.projection_revision) coverageKind = "w09_harvest_step";
+    if (!windowRead && lastPermit?.operationKind === "f1.w09.target_hand" && exactCommit
+      && hasCanonicalW05Snapshot(snapshot)) coverageKind = "w09_target_hand";
+    if (pendingWindowAck && previous.kind === "w09_target_hand"
+      && lastPermit?.operationKind === "f1.w09.target_hand" && exactCommit) coverageKind = "w09_target_hand";
+    if (!lastPermit && previous.kind === "w09_target_hand"
+      && previous.schedulingRevision === control.scheduling_revision
+      && previous.projectionRevision === control.projection_revision) coverageKind = "w09_target_hand";
     if (coverageKind === "w07_response_window" && windowRead) {
       const expected = windowRead.kind === "shared" ? "f1.test.w07.shared_submission" : "f1.test.w07.negation_submission";
       const matchingCommit = terminalRows.some(row => row.state === "committed" && row.committedS === control.scheduling_revision

@@ -814,6 +814,75 @@ registerProtectedStratagemTest("FND-PORT-02D1 PROTECTED: reveals Bumper Harvest 
     "the accepted canonical permit is covered after the Worker/D1 receipt");
 });
 
+registerProtectedStratagemTest("FND-PORT-03D2 protected Dismantle and Steal resolve a private hand choice", { timeout: 120_000 }, async () => {
+  for (const kind of ["Dismantle", "Steal"]) {
+    let game = null;
+    for (let attempt = 0; attempt < 16; attempt++) {
+      const candidate = await createProtectedStratagemFixture(`D2 ${kind} ${attempt + 1}`, {
+        handsBySeat: { 0: ["Dismantle", "Steal"], 1: ["Dismantle", "Steal"],
+          2: ["Attack", "Dodge"], 3: ["Attack", "Dodge"] },
+      });
+      const seat = Number(query(`SELECT turn_seat FROM rooms WHERE id=${quote(candidate.roomId)}`));
+      if (seat < 2) { game = candidate; break; }
+    }
+    assert.ok(game, "a real protected Lord holds the Standard roots");
+    const drawn = await drawProtectedCurrentActor(game);
+    const source = drawn.actor;
+    const target = game.view.players.find(player => player.seat === (source.seat + 1) % 4);
+    const root = drawn.myHand.find(card => card.kind === kind);
+    assert.ok(target && root, "the current player has a legal adjacent target and physical root");
+    const hand = id => JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(id)}`));
+    const targetBefore = hand(target.id);
+    const sourceBefore = hand(source.id);
+    const chosen = targetBefore[0];
+    assert.ok(chosen, "the target has a real hidden hand card");
+    const inventory = protectedRoomCardIds(game.roomId);
+    const pending = () => JSON.parse(query(`SELECT COALESCE(pending_json,'null') FROM rooms WHERE id=${quote(game.roomId)}`));
+    const control = () => JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+      'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through) FROM canonical_room_control WHERE room_uuid=${quote(game.roomId)}`));
+    const opened = await requestForViewer("play_card", { code: game.code, token: game.token, cardId: root.id, targetId: target.id }, source.id);
+    assert.equal(opened.status, 200, "the physical root opens the protected Negation window");
+    const window = pending();
+    assert.equal(window?.kind, "negation_window");
+    for (const id of window.seatOrderPlayerIds) {
+      assert.equal((await requestForViewer("decline_response", { code: game.code, token: game.token, windowId: window.windowId }, id)).status, 200,
+        "each protected seat passes its real Negation opportunity");
+    }
+    for (let attempt = 0; attempt < 200 && pending()?.kind === "negation_window"; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 75));
+    }
+    assert.equal(pending()?.kind, "target_card", "the real window opens the required target-card choice");
+    const actorView = await state(game.code, game.token, false, source.id);
+    const otherView = await state(game.code, game.token, false, target.id);
+    assert.equal(actorView.data.currentAction?.targetCardSelection?.eligibleKeys.includes("hand:0"), true,
+      "the source receives an opaque hand position");
+    assert.equal(Boolean(otherView.data.currentAction?.targetCardSelection), false, "the target cannot select for the source");
+    assert.equal(JSON.stringify(actorView.data.currentAction.targetCardSelection).includes(chosen.id), false,
+      "the selection does not reveal the target's physical hand identity");
+    const before = control();
+    const selected = await requestForViewer("choose_target_card", { code: game.code, token: game.token,
+      targetCardZone: "hand", targetCardIndex: 0 }, source.id);
+    assert.equal(selected.status, 200, "the current source commits one real hand choice");
+    assert.equal(pending(), null, "the choice restores the turn");
+    assert.equal(query(`SELECT phase FROM rooms WHERE id=${quote(game.roomId)}`), "play");
+    assert.deepEqual(hand(target.id), targetBefore.slice(1), "only the selected target card leaves the hand");
+    assert.deepEqual(hand(source.id), kind === "Steal" ? [...sourceBefore.filter(card => card.id !== root.id), chosen]
+      : sourceBefore.filter(card => card.id !== root.id), "only Steal transfers the selected card to the source");
+    const discard = JSON.parse(query(`SELECT discard_json FROM rooms WHERE id=${quote(game.roomId)}`));
+    assert.equal(discard.filter(card => card.id === root.id).length, 1, "the root is discarded once");
+    assert.equal(discard.filter(card => card.id === chosen.id).length, Number(kind === "Dismantle"), "Dismantle discards the chosen card");
+    assert.deepEqual(protectedRoomCardIds(game.roomId), inventory, "all physical cards are conserved");
+    const after = control();
+    for (const field of ["s", "p", "reserved", "sealed", "acked"]) assert.equal(after[field], before[field] + 1, `the choice advances ${field} once`);
+    const replay = await requestForViewer("choose_target_card", { code: game.code, token: game.token,
+      targetCardZone: "hand", targetCardIndex: 0 }, source.id);
+    assert.equal(replay.status, 409, "a replay cannot move a second card");
+    assert.deepEqual(control(), after, "a replay leaves the receipt unchanged");
+    assert.equal(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(game.roomId)}`), "0");
+    assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(game.roomId)}`), "0");
+  }
+});
+
 registerProtectedStratagemTest("FND-PORT-03D1 protected Bumper Harvest resolves real Negation and choices", { timeout: 120_000 }, async () => {
   let game = null;
   let actor = null;
