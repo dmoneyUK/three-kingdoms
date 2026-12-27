@@ -3,7 +3,7 @@ import type { GameplayAction } from "../../game/protocol.js";
 import { runSharedResponseExpiryAttempt } from "../../game/shared-response-expiry";
 import { shouldAcceptPublicPresentationTurn, type PublicPresentationTurnViewer } from "../../game/public-presentation-turn";
 import type { Room } from "./room-contracts";
-import { isLocalDrawTwoNegation, isLocalJijiangDodge, isLocalJijiangDodgeSuccessor, localRoomReadCapability } from "./local-room-read-capability";
+import { isLocalDrawTwoNegation, isLocalDrawTwoPostHint, isLocalDrawTwoSuccessor, isLocalJijiangDodge, isLocalJijiangDodgeSuccessor, localRoomReadCapability } from "./local-room-read-capability";
 import { resolveTestControllerHeroViewer, RoomCommandGateway, type RoomSessionView, type TestControllerHeroViewerReturn } from "./room-command-gateway";
 import { RoomSessionStore, useRoomActionClock, type RoomActionClock } from "./room-session-store";
 import { reducePublicGameHistory } from "./public-game-history";
@@ -123,12 +123,20 @@ export function useRoomEntrySession(): RoomEntrySession {
           && pair.sessionView.instance === view.instance && pair.sessionView.viewerId === view.viewerId
           && isLocalJijiangDodgePostHint(current, candidate);
       },
+      canRefreshLocalDrawTwoFromPost: (current, candidate, view) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        return pair.room === current && view.active && Boolean(view.instance) && view.roomCode === current.code
+          && view.viewerId === current.meId && pair.sessionView.epoch === view.epoch
+          && pair.sessionView.instance === view.instance && pair.sessionView.viewerId === view.viewerId
+          && isLocalDrawTwoPostHint(current, candidate);
+      },
       retainLocalCoherentResult: (candidate, view) => {
-        const current = roomSessionStore.getSnapshot();
-        return Boolean(view.instance && view.active && view.viewerId === current?.meId && view.roomCode === current?.code)
-          && isLocalJijiangDodgeSuccessor(current, candidate) || isLocalDrawTwoNegation(current)
-          && candidate.currentAction?.kind === "turn"
-          && candidate.currentAction.actorId === current?.presentationSnapshot?.reactionChain?.rootCard?.sourceId;
+        const pair = roomSessionStore.getPairedSnapshot();
+        const current = pair.room;
+        return Boolean(view.instance && view.active && view.viewerId === current?.meId && view.roomCode === current?.code
+          && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
+          && pair.sessionView.viewerId === view.viewerId)
+          && (isLocalJijiangDodgeSuccessor(current, candidate) || isLocalDrawTwoSuccessor(current, candidate));
       },
     });
   });

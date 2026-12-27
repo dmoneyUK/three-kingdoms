@@ -26,6 +26,23 @@ export function isLocalDrawTwoNegation(room: Room | null): boolean {
     && scene.activeTargetIds.length === 1 && scene.activeTargetIds[0] === rootCard.targetId;
 }
 
+/** The POST is only a hint. The scoped GET must supply the successor and clock. */
+export function isLocalDrawTwoPostHint(current: Room | null, candidate: Room): boolean {
+  return Boolean(current && isLocalDrawTwoNegation(current)
+    && current.currentAction?.legalActions.some((action) => action === "respond" || action === "decline_response")
+    && candidate.code === current.code && candidate.status === "playing"
+    && (candidate.meId === current.meId || current.isTestController && candidate.isTestController));
+}
+
+export function isLocalDrawTwoSuccessor(current: Room | null, candidate: Room): boolean {
+  if (!current || !isLocalDrawTwoNegation(current)) return false;
+  const sourceId = current.presentationSnapshot?.reactionChain?.rootCard?.sourceId;
+  return Boolean(sourceId && candidate.code === current.code && candidate.meId === current.meId
+    && candidate.status === "playing" && candidate.actionRevision
+    && candidate.actionRevision !== current.actionRevision
+    && candidate.currentAction?.kind === "turn" && candidate.currentAction.actorId === sourceId);
+}
+
 export function isLocalJijiangDodge(room: Room | null): boolean {
   if (!localReadEnabled() || room?.status !== "playing") return false;
   const snapshot = room.presentationSnapshot;
