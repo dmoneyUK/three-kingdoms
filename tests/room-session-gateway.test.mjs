@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { resolveTestControllerHeroViewer, RoomCommandGateway } from "../app/room-session/room-command-gateway.ts";
 import { RoomSessionStore } from "../app/room-session/room-session-store.ts";
 import { estimateRoomClock } from "../app/room-session/room-clock.ts";
-import { isLocalJijiangDodgeSuccessor, localRoomReadCapability } from "../app/room-session/local-room-read-capability.ts";
+import { isLocalDrawTwoPostHint, isLocalDrawTwoSuccessor, isLocalJijiangDodgeSuccessor, localRoomReadCapability } from "../app/room-session/local-room-read-capability.ts";
 import { reducePublicGameHistory } from "../app/room-session/public-game-history.ts";
 import {
   decideRoomReadResponse,
@@ -1075,7 +1075,7 @@ function v1Response({ status = 200, value = room(), headers = {}, onJson } = {})
   return response;
 }
 
-function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherentResult, allowLegacyDrawTwoRead } = {}) {
+function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherentResult, allowLegacyDrawTwoRead, canRefreshLocalDrawTwoFromPost } = {}) {
   const steps = [];
   const requests = [];
   const roomCalls = [];
@@ -1095,6 +1095,7 @@ function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherent
     readCapability,
     retainLocalCoherentResult,
     allowLegacyDrawTwoRead,
+    canRefreshLocalDrawTwoFromPost,
     storage: () => storage,
     now: () => wall,
     monotonicNow: () => monotonic,
@@ -1735,34 +1736,58 @@ test("local coherent reads require the current viewer's proven DrawTwo Negation 
 });
 
 test("local DrawTwo successor uses a fresh read until the action revision changes", async () => {
-  const h = v1Harness({
-    readCapability: (candidate) => (candidate ?? h.store.getSnapshot())?.actionRevision === "window" ? "local-coherent" : undefined,
-    retainLocalCoherentResult: (candidate) => h.store.getSnapshot()?.actionRevision === "window" && candidate.currentAction?.kind === "turn",
-  });
-  const window = room("ABCDE", "player-1", { actionRevision: "window" });
-  const successor = room("ABCDE", "player-1", { actionRevision: "successor", currentAction: { version: 3, kind: "turn", actorId: "player-1" } });
-  h.queue(json(window));
-  await h.gateway.restoreSavedSession();
-  h.queue(v1Response({ value: window }));
-  await h.gateway.refresh();
-  const before = h.roomCalls.length;
-  h.queue(json({ room: successor }), v1Response({ value: successor }));
-  assert.equal(await h.gateway.command({ action: "decline_response", name: "Player One", code: "ABCDE", room: window }), true);
-  assert.equal(h.roomCalls.length, before + 1, "the POST room waits for its authoritative fresh read");
-  assert.equal(h.roomCalls.at(-1).source, "poll");
-  assert.equal(h.store.getSnapshot().actionRevision, "successor");
-  assert.ok(h.store.getClockSnapshot());
-  assert.equal(h.gateway.hasLocalCoherentResult, true);
-  h.queue(v1Response({ value: successor }));
-  await h.gateway.refresh();
-  assert.equal(h.requests.at(-1).mode, "v1");
-  assert.equal(h.requests.at(-1).tag, null);
-  const next = room("ABCDE", "player-1", { actionRevision: "next" });
-  h.queue(v1Response({ value: next }), json(next));
-  await h.gateway.refresh();
-  assert.equal(h.store.getSnapshot().actionRevision, "next");
-  assert.equal(h.store.getClockSnapshot(), null);
-  assert.equal(h.gateway.hasLocalCoherentResult, false);
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { body: { dataset: { wtkLocalRoomRead: "v1" } } } });
+  try {
+    const identity = { interactionId: "interaction", checkpointId: "checkpoint", presentationRevision: 3 };
+    const interaction = { ...identity, semantics: "PROVEN", stage: "NEGATION", rootFrameId: "frame", activeFrameId: "frame",
+      sourceId: "player-1", activeSourceId: "player-1", targetIds: ["player-1"], activeTargetIds: ["player-1"] };
+    const rootCard = { interactionId: "interaction", frameId: "frame", sourceId: "player-1", targetId: "player-1", cardKind: "DrawTwo" };
+    const window = room("ABCDE", "player-1", { actionRevision: "window", isTestController: true,
+      currentAction: { version: 3, kind: "response", actorId: "player-1", negationWindowId: "window", legalActions: ["decline_response"] },
+      presentationSnapshot: { identity, interaction, reactionChain: { ...identity, semantics: "PROVEN", frameId: "frame", rootCard } } });
+    const h = v1Harness({
+      readCapability: (candidate) => localRoomReadCapability(candidate ?? h.store.getSnapshot()),
+      retainLocalCoherentResult: (candidate) => isLocalDrawTwoSuccessor(h.store.getSnapshot(), candidate),
+      canRefreshLocalDrawTwoFromPost: (current, candidate, view) => view.active && Boolean(view.instance)
+        && view.viewerId === current.meId && view.roomCode === current.code && isLocalDrawTwoPostHint(current, candidate),
+    });
+    const successor = room("ABCDE", "player-1", { actionRevision: "successor", currentAction: { version: 3, kind: "turn", actorId: "player-1" } });
+    const postHint = { ...successor, meId: "player-2", isTestController: true };
+    assert.equal(isLocalDrawTwoPostHint(window, postHint), true);
+    assert.equal(isLocalDrawTwoPostHint(window, { ...postHint, code: "OTHER" }), false);
+    assert.equal(isLocalDrawTwoSuccessor(window, { ...successor, meId: "player-2" }), false);
+    assert.equal(isLocalDrawTwoSuccessor(window, { ...successor, code: "OTHER" }), false);
+    h.queue(json(window));
+    await h.gateway.restoreSavedSession();
+    h.queue(v1Response({ value: window }));
+    await h.gateway.refresh();
+    const before = h.roomCalls.length;
+    h.queue(json({ room: postHint }), () => {
+      assert.equal(h.store.getSnapshot().actionRevision, "window", "the POST hint was not published");
+      assert.equal(h.store.getClockSnapshot(), null, "the write invalidated the old clock");
+      return v1Response({ value: successor });
+    });
+    assert.equal(await h.gateway.command({ action: "decline_response", name: "Player One", code: "ABCDE", room: window }), true);
+    assert.equal(h.roomCalls.length, before + 1, "the POST room waits for its authoritative fresh read");
+    assert.equal(h.roomCalls.at(-1).source, "poll");
+    assert.equal(h.store.getSnapshot().actionRevision, "successor");
+    assert.ok(h.store.getClockSnapshot());
+    assert.equal(h.gateway.hasLocalCoherentResult, true);
+    h.queue(v1Response({ value: successor }));
+    await h.gateway.refresh();
+    assert.equal(h.requests.at(-1).mode, "v1");
+    assert.equal(h.requests.at(-1).tag, null);
+    const next = room("ABCDE", "player-1", { actionRevision: "next" });
+    h.queue(v1Response({ value: next }), json(next));
+    await h.gateway.refresh();
+    assert.equal(h.store.getSnapshot().actionRevision, "next");
+    assert.equal(h.store.getClockSnapshot(), null);
+    assert.equal(h.gateway.hasLocalCoherentResult, false);
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else delete globalThis.document;
+  }
 });
 
 test("local DrawTwo legacy probe keeps the authorized legacy session usable", async () => {
