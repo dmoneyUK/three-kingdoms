@@ -99,6 +99,7 @@ export function useRoomEntrySession(): RoomEntrySession {
   const [gateway] = useState(() => {
     return new RoomCommandGateway<Room>({
       readCapability: (candidate) => localRoomReadCapability(candidate ?? roomSessionStore.getSnapshot()),
+      allowLegacyDrawTwoRead: (candidate) => isLocalDrawTwoNegation(candidate ?? null),
       retainLocalCoherentResult: (candidate) => {
         const current = roomSessionStore.getSnapshot();
         return isLocalDrawTwoNegation(current) && candidate.currentAction?.kind === "turn"
@@ -321,7 +322,8 @@ export function useRoomEntrySession(): RoomEntrySession {
 
   const refreshClock = useCallback(() => fetchRoom({ forceFresh: true, reason: "room-clock-recovery" }), [fetchRoom]);
   const { clock: actionClock } = useRoomActionClock(
-    roomSessionStore, sessionView, refreshClock, localRoomReadCapability(room) === "local-coherent",
+    roomSessionStore, sessionView, refreshClock, localRoomReadCapability(room) === "local-coherent"
+      && (!isLocalDrawTwoNegation(room) || sessionView.instance !== null),
   );
 
   const advanceTimers = useCallback(() => sharedResponseExpiryAdvanceRef.current(), []);

@@ -1053,7 +1053,7 @@ test("Gateway reuses U1 and Home gates local room capabilities", () => {
   assert.match(performRead, /interpretRoomReadResponse\(response, context\)/);
   assert.doesNotMatch(performRead, /response\.headers|response\.json|parseNegotiatedReadHeaders|parseIfNoneMatch/);
   assert.match(homeSession, /new RoomCommandGateway<Room>\(/);
-  assert.match(localCapability, /wtkLocalRoomRead !== "v1"/);
+  assert.match(localCapability, /wtkLocalRoomRead === "v1"/);
   assert.match(localCapability, /room\?\.status === "lobby" && !room\.isTestRoom && !room\.isTestController/);
   assert.doesNotMatch(homeSession, /If-None-Match|X-WTK-Read-Mode/);
   assert.doesNotMatch(responseHelper, /roomSessionStore|room-session-store|Date\.now|performance\.now|setTimeout|localStorage/);
@@ -1075,7 +1075,7 @@ function v1Response({ status = 200, value = room(), headers = {}, onJson } = {})
   return response;
 }
 
-function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherentResult } = {}) {
+function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherentResult, allowLegacyDrawTwoRead } = {}) {
   const steps = [];
   const requests = [];
   const roomCalls = [];
@@ -1094,6 +1094,7 @@ function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherent
   const gateway = new RoomCommandGateway({
     readCapability,
     retainLocalCoherentResult,
+    allowLegacyDrawTwoRead,
     storage: () => storage,
     now: () => wall,
     monotonicNow: () => monotonic,
@@ -1762,4 +1763,22 @@ test("local DrawTwo successor uses a fresh read until the action revision change
   assert.equal(h.store.getSnapshot().actionRevision, "next");
   assert.equal(h.store.getClockSnapshot(), null);
   assert.equal(h.gateway.hasLocalCoherentResult, false);
+});
+
+test("local DrawTwo legacy probe keeps the authorized legacy session usable", async () => {
+  const h = v1Harness({
+    readCapability: () => "local-coherent",
+    allowLegacyDrawTwoRead: () => true,
+  });
+  const current = room("ABCDE", "player-1");
+  h.queue(json(current));
+  await h.gateway.restoreSavedSession();
+  h.queue(json(current));
+  assert.ok(await h.gateway.refresh());
+  assert.equal(h.requests.at(-1).mode, "v1");
+  assert.equal(h.gateway.view.instance, null);
+  assert.equal(h.store.getClockSnapshot(), null);
+  h.queue(json(current));
+  assert.ok(await h.gateway.refresh());
+  assert.equal(h.requests.at(-1).mode, null);
 });

@@ -107,7 +107,7 @@ import { conciseActionLabel, entourageAttackBlockMessage, HERO_PASSIVE_SKILL_NAM
 import { publicDiscardAnnouncement, routePublicDiscardTransition, type PublicDiscardTimelineEvent, type PublicDiscardTransitionRoute } from "../../public-discard-transition";
 import { resolveCanonicalPublicDiscardPresentation } from "../../public-discard-presentation-owner";
 import { normalizePublicDiscardSettlements, publicDiscardSettlementCopyForFacts } from "../../public-discard-settlement";
-import { localRoomReadCapability } from "../../room-session/local-room-read-capability";
+import { isLocalDrawTwoNegation, localRoomReadCapability } from "../../room-session/local-room-read-capability";
 import { RoomSessionStore, useRoomActionClock, useRoomSessionHistory, useRoomSessionSelector } from "../../room-session/room-session-store";
 import { EMPTY_HISTORY, reducePublicGameHistory } from "../../room-session/public-game-history";
 import { endTurnConfirmationScopeFor, useEndTurnConfirmation } from "../../interaction/end-turn-confirmation";
@@ -441,7 +441,8 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
   const endTurnConfirmationSubmitting = endTurnConfirmation.submitting;
   const { clock: actionClock, generation: clockGeneration, sample: clockSample } = useRoomActionClock(roomSessionStore, {
     roomCode: room.code, viewerId: room.meId, epoch: sessionEpoch, instance: sessionInstance,
-  }, onRefreshRoom, localRoomReadCapability(room) === "local-coherent");
+  }, onRefreshRoom, localRoomReadCapability(room) === "local-coherent"
+    && (!isLocalDrawTwoNegation(room) || sessionInstance !== null));
   const readPrivateProofClock = useMemo<PrivateProofClock | undefined>(() => actionClock ? () => {
     const sample = actionClock.read();
     return sample && "upper" in sample && typeof sample.upper === "number"
