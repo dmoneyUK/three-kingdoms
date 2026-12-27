@@ -5217,7 +5217,7 @@ registerProtectedRuntimeTest("FND-PORT-03F2A protected Legacy distributes actual
   assert.ok(Object.keys(before).every(key => final[key] === before[key] + 3));
 });
 
-registerProtectedRuntimeTest("FND-PORT-03D1 protected Stargazing orders the actual private deck and resumes Draw", { timeout: 90_000 }, async () => {
+registerProtectedRuntimeTest("FND-PORT-03F2B protected Stargazing orders the actual private deck and resumes Draw", { timeout: 90_000 }, async () => {
   const room = await openPrivateChoiceGame("zhuge-liang", null);
   const before = privateChoiceControl(room);
   const opened = await protectedRoomActAs("trigger", room, room.lord.id, { providerId: "zhuge_liang_stargazing" });
