@@ -5494,6 +5494,65 @@ function delayedJudgementDecision(room: RoomRow, players: PlayerRow[], judgement
 
 type DelayedJudgementCommand = Pick<CanonicalJudgementStepInput, "step" | "actorId" | "tokenHash" | "seed" | "now" | "cardId">;
 
+/** Only the single-card, non-dying Lightning case without a damage reaction is supported here. */
+function canonicalLightningCanResolve(room: RoomRow, target: PlayerRow) {
+  if (target.hp === null || !Number.isSafeInteger(target.hp)) return false;
+  const skillState = parse<KingSkillState>(room.skill_state_json, {});
+  const amount = resolveDamageModifiers({ sourceId: undefined, sourceHero: undefined, cause: "other", baseAmount: 3, turnState: skillState });
+  const hp = applyDamage(target.hp, amount);
+  return amount === 3 && !isDying(hp)
+    && damageSufferedTriggerOptions(null, { ...target, hp }, amount, undefined, [], [], "other", undefined, skillState, false, []).length === 0;
+}
+
+function buildCanonicalLightningResolution(room: RoomRow, players: PlayerRow[], target: PlayerRow,
+  judgement: JudgementContinuation, finalCard: Card, finalEventId: string, log: string[], discard: Card[],
+  envelope: CausalEnvelope, seed: string) {
+  if (judgement.purpose !== "lightning" || judgement.resume.kind !== "delayed"
+    || judgement.resume.remainingDelayedCards.length || judgement.resume.resumePhase !== "draw"
+    || !judgement.causal || !judgement.actionRootEventId || !canonicalLightningCanResolve(room, target)
+    || getTriggeredEffects(judgementEffectiveTriggerContext(target, judgement, finalCard)).length) return null;
+  const nextEnvelope = delayedJudgementEnvelope(envelope, judgement, target.id, seed, 12);
+  const delayed = judgement.resume.delayedCard;
+  const sourceEventId = latestPublicCardSourceEventId(log, delayed.id);
+  if (!nextEnvelope || !sourceEventId || delayed.kind !== "Lightning") return null;
+  const hit = judgementSucceeds("lightning", finalCard);
+  const recipient = hit ? null : playersInTurnOrder(players, target.seat).slice(1)
+    .find(player => !parse<Card[]>(player.judgement_json, []).some(card => card.kind === "Lightning")) ?? null;
+  const nextDiscard = [...discard, finalCard];
+  if (!recipient) nextDiscard.push(delayed);
+  const changes: CanonicalJudgementStepInput["playerChanges"][number][] = [];
+  let nextLog: string[];
+  if (hit) {
+    const hp = applyDamage(target.hp!, 3);
+    const fact = publicFactFor(judgement.causal, "DAMAGE_APPLIED", {
+      rootEventId: finalEventId, affectedPlayerIds: [target.id], label: "Lightning", amount: 3,
+      outcomeLabel: "lost 3 HP to Lightning", effect: { kind: "damage_applied" },
+      committedOutcome: { source: { kind: "damage", label: "Lightning" },
+        changes: [{ kind: "DAMAGE_APPLIED", playerId: target.id, amount: 3 }] },
+    }, nextEnvelope);
+    if (!fact?.committedIdentity) return null;
+    nextLog = addLogWithId(log, `${target.name} takes 3 thunder damage from Lightning.`, undefined, {
+      resolutionId: judgement.resolutionId, actorId: target.id, importance: "essential", finalResult: true, publicFact: fact,
+    }, delayedJudgementId(seed, 9)).log;
+    changes.push({ playerId: target.id, hp });
+  } else {
+    nextLog = addLogWithId(log, `${target.name} judges ${finalCard.rank}${finalCard.suit} for Lightning. Lightning misses.`,
+      undefined, { resolutionId: judgement.resolutionId, importance: "essential", finalResult: true }, delayedJudgementId(seed, 9)).log;
+    if (recipient) changes.push({ playerId: recipient.id,
+      judgementJson: JSON.stringify([...parse<Card[]>(recipient.judgement_json, []), delayed]) });
+  }
+  nextLog = addPublicZoneTransitionEvent(nextLog, {
+    message: hit ? "The resolved Lightning moves from Judgement to the Discard."
+      : recipient ? "The missed Lightning moves to another Judgement Zone." : "The resolved Lightning moves to the Discard.",
+    causal: judgement.causal, envelope: nextEnvelope, rootEventId: judgement.actionRootEventId, sourceEventId,
+    actorId: target.id, affectedPlayerIds: [recipient?.id ?? target.id], card: delayed,
+    from: { zone: "JUDGEMENT", ownerId: target.id },
+    to: recipient ? { zone: "JUDGEMENT", ownerId: recipient.id } : { zone: "DISCARD", ownerId: null },
+    resolutionId: judgement.resolutionId, eventId: delayedJudgementId(seed, 10),
+  });
+  return { discard: nextDiscard, log: nextLog, changes };
+}
+
 /** Pure reconstruction of an authenticated delayed-card start or Necromancy choice. */
 export function buildCanonicalDelayedJudgementStep(snapshot: CanonicalSnapshot, command: DelayedJudgementCommand): CanonicalJudgementStepInput | null {
   const { room, protocol } = snapshot;
@@ -5516,7 +5575,8 @@ export function buildCanonicalDelayedJudgementStep(snapshot: CanonicalSnapshot, 
     const delayed = parse<Card[]>(actor.judgement_json, []);
     const card = delayed[0];
     if (command.cardId !== null || room.pending_json !== null || !room.phase?.startsWith("draw")
-      || actor.hero !== "guo-jia" || actor.seat !== room.turn_seat || delayed.length !== 1 || !card
+      || actor.seat !== room.turn_seat || delayed.length !== 1 || !card
+      || actor.hero !== "guo-jia" && (card.kind !== "Lightning" || room.phase !== "draw" || !canonicalLightningCanResolve(gameRoom, actor))
       || !["Overindulgence", "RationsDepleted", "Lightning"].includes(card.kind)) return null;
     const name = cardDefinition(card.kind).name;
     const rootId = delayedJudgementId(command.seed, 1);
@@ -5543,9 +5603,10 @@ export function buildCanonicalDelayedJudgementStep(snapshot: CanonicalSnapshot, 
   if (room.phase !== "response" || pending?.kind !== "trigger" || pending.event !== "judgement_revealed"
     || pending.actorId !== actor.id || pending.continuation.kind !== "judgement_revealed_event") return null;
   const judgement = pending.continuation.judgement;
-  const target = players.find(player => player.id === judgement.targetId && player.alive === 1 && player.hero === "guo-jia");
+  const target = players.find(player => player.id === judgement.targetId && player.alive === 1);
   const envelope = parseCausalEnvelope(room.causal_envelope_json);
   if (!target || target.seat !== room.turn_seat || !envelope || judgement.resume.kind !== "delayed"
+    || target.hero !== "guo-jia" && (judgement.purpose !== "lightning" || !canonicalLightningCanResolve(gameRoom, target))
     || judgement.resume.remainingDelayedCards.length || !judgement.revealedEventId
     || judgementReplacementActor(players, judgement)?.id !== actor.id
     || checkpointCardLocations(players, deck, discard, judgement.revealedCard.id).length
@@ -5560,7 +5621,6 @@ export function buildCanonicalDelayedJudgementStep(snapshot: CanonicalSnapshot, 
   const replacement = replacementId ? hand.find(card => card.id === replacementId) ?? null : null;
   if (command.step === "replace" && !replacement) return null;
   const finalCard = replacement ?? judgement.revealedCard;
-  if (judgement.purpose === "lightning" && judgementSucceeds("lightning", finalCard)) return null;
   const finalEventId = replacement ? delayedJudgementId(command.seed, 1) : judgement.revealedEventId;
   let nextLog = log;
   const nextDiscard = [...discard];
@@ -5586,6 +5646,13 @@ export function buildCanonicalDelayedJudgementStep(snapshot: CanonicalSnapshot, 
     nextLog = addLogWithId(log, `${judgementActorName(actor)} declines Necromancy; the revealed Judgement card remains final.`,
       undefined, undefined, delayedJudgementId(command.seed, 2)).log;
   }
+  if (target.hero !== "guo-jia" && judgement.purpose === "lightning") {
+    const result = buildCanonicalLightningResolution(gameRoom, players, target, judgement, finalCard, finalEventId,
+      nextLog, nextDiscard, envelope, command.seed);
+    return result ? { ...base, phase: "draw", pendingJson: null, discardJson: JSON.stringify(result.discard),
+      logJson: JSON.stringify(result.log), causalEnvelopeJson: null, playerChanges: [...changes, ...result.changes] } : null;
+  }
+  if (judgement.purpose === "lightning" && judgementSucceeds("lightning", finalCard)) return null;
   const decision = delayedJudgementDecision(gameRoom, players, judgement, finalCard, finalEventId, nextLog, envelope, command.seed, false);
   if (!decision) return null;
   return { ...base, phase: "response", pendingJson: JSON.stringify(decision.pending), discardJson: JSON.stringify(nextDiscard),
@@ -5684,7 +5751,15 @@ export function buildCanonicalDelayedJudgementSettlement(snapshot: CanonicalSnap
   log = addCardEventWithId(log, target.name, draw.card, target.name, "reveal", true,
     { judgement: true, resolutionId: judgement.resolutionId }, revealId).log;
   const replacement = judgementReplacementActor(players, judgement);
-  if (purpose === "lightning" && judgementSucceeds(purpose, draw.card)
+  if (purpose === "lightning" && target.hero !== "guo-jia" && !replacement) {
+    const result = buildCanonicalLightningResolution(room, players, target, judgement, draw.card, revealId,
+      log, discard, envelope, claimId);
+    return result ? { kind: "w09_window_settle", windowId, claimId, now, transitionKind: "negation_no_winner",
+      phase: "draw", pendingJson: null, deckJson: JSON.stringify(deck), discardJson: JSON.stringify(result.discard),
+      logJson: JSON.stringify(result.log), skillStateJson: room.skill_state_json, causalEnvelopeJson: null,
+      playerChanges: [...changes, ...result.changes] } : null;
+  }
+  if (target.hero === "guo-jia" && purpose === "lightning" && judgementSucceeds(purpose, draw.card)
     && (!replacement || !parse<Card[]>(replacement.hand_json, []).some(card => !judgementSucceeds(purpose, card)))) return null;
   const decision = delayedJudgementDecision(room, players, judgement, draw.card, revealId, log, envelope, claimId, true);
   if (!decision) return null;
