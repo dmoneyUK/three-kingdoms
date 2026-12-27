@@ -32,6 +32,7 @@ import { bindCanonicalPhaseResume, readCanonicalResponseWindow, readCanonicalCla
   buildCanonicalW08WindowClaim, buildCanonicalW09SharedWindowSettleInput, buildCanonicalW09NegationSettleInput } from "../app/api/rooms/canonical/registry";
 import { classifyPaidPhaseResume, type PaidPhaseResumeObligation } from "../app/api/rooms/canonical/obligations";
 import { classifyCanonicalKirinResume, readCanonicalKirin, type KirinResumeObligation } from "../app/api/rooms/canonical/operations/attack-reactions";
+import { readCanonicalYinYang } from "../app/api/rooms/canonical/operations/yin-yang-swords";
 import { classifyCanonicalAxeResume, readCanonicalAxe, type AxeResumeObligation } from "../app/api/rooms/canonical/operations/rock-cleaving-axe";
 import { classifyCanonicalFrostSwordResume, readCanonicalFrostSword, type FrostSwordResumeObligation } from "../app/api/rooms/canonical/operations/frost-sword";
 import { classifyCanonicalJudgementCheckpoint, readCanonicalJudgementEffectiveWait, readCanonicalJudgementRevealedWait, readCanonicalLightningResolution, readCanonicalEightTrigramsResolution, type JudgementCheckpointObligation } from "../app/api/rooms/canonical/operations/judgement-checkpoint";
@@ -873,6 +874,7 @@ export function hasCanonicalW05Snapshot(snapshot: CanonicalSnapshot): boolean {
     || !snapshot.players.some((player) => player.seat === room.turn_seat && player.alive === 1)) return false;
   if (room.phase?.startsWith("play")) return room.pending_json === null;
   if (room.phase !== "response" || room.pending_json === null) return false;
+  if (readCanonicalYinYang(snapshot)) return true;
   try {
     const pending: unknown = JSON.parse(room.pending_json);
     if (!pending || typeof pending !== "object" || Array.isArray(pending)) return false;
@@ -1978,7 +1980,7 @@ export class BotProgressAlarm {
       || lastPermit && (lastPermit.operationKind !== "f1.phase_resume" || lastTerminalRow?.state !== "committed"))) {
       return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
     }
-    if (!windowRead && hasCanonicalW05Snapshot(snapshot) && permits.at(-1)?.operationKind === "f1.w05.play") {
+    if (!windowRead && hasCanonicalW05Snapshot(snapshot) && ["f1.w05.play", "f1.w05.yin_yang_choice"].includes(permits.at(-1)?.operationKind ?? "")) {
       coverageKind = "w05_play";
     }
     const kirinOwner = owner?.kind === "server_immediate" && owner.operation === "kirin_resume" ? owner : null;
@@ -2049,7 +2051,7 @@ export class BotProgressAlarm {
       return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
     }
     if (coverageKind === "w05_play"
-      && (permits.at(-1)?.operationKind !== "f1.w05.play" || !hasCanonicalW05Snapshot(snapshot))) {
+      && (!["f1.w05.play", "f1.w05.yin_yang_choice"].includes(permits.at(-1)?.operationKind ?? "") || !hasCanonicalW05Snapshot(snapshot))) {
       return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
     }
 

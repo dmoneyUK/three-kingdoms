@@ -2384,3 +2384,89 @@ registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Rock Cleaving Axe forces 
       "replay does not commit again");
   }
 });
+
+registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Yin-Yang Swords resolves discard or draw", { timeout: 120_000 }, async () => {
+  for (const choice of ["discard", "draw"]) {
+    const heroes = { 0: "sun-quan", 1: "guan-yu", 2: "zhang-fei", 3: "sun-shangxiang" };
+    const hands = { 0: ["YinYangSwords", "Attack", "Dodge", "Peach"], 1: ["Attack", "Dodge", "Peach", "Duel"],
+      2: ["Attack", "Dodge", "Peach", "Duel"], 3: ["ZhugeCrossbow", "NioShield", "Shadowrunner", "Dodge"] };
+    let game, rows;
+    for (let attempt = 0; attempt < 24; attempt += 1) {
+      game = await createProtectedPlayGame("Protected Yin-Yang " + choice, hands, heroes);
+      rows = protectedRows(game.roomId);
+      if (rows.some(p => p.seat === 3 && p.role === "Lord")) break;
+    }
+    assert.equal(rows.some(p => p.seat === 3 && p.role === "Lord"), true, "a fresh lawful fixture starts with the target");
+    const source = rows.find(p => p.seat === 0), target = rows.find(p => p.seat === 3);
+    const hand = id => JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(id)}`));
+    const cardOf = (id, kind) => hand(id).find(c => c.kind === kind);
+    const send = async (action, actor, values = {}) => {
+      const token = game.tokensByPlayer.get(actor.id);
+      const view = await state(game.code, token, false, actor.id);
+      assert.equal(view.status, 200, "the controlled actor has a lawful view");
+      return requestOnce(action, { code: game.code, token, ...values, context: {
+        actionRevision: view.data.actionRevision, meId: actor.id, phase: view.data.phase,
+        pendingKind: view.data.pending?.kind ?? null, actorId: view.data.actionPlayerId } });
+    };
+    const ok = (r, message) => assert.equal(r.status, 200, protectedDiagnostic(message, r));
+    await enterProtectedPlayPhase(game, target.id);
+    for (const kind of ["ZhugeCrossbow", "NioShield", "Shadowrunner"]) {
+      const targetEquipment = cardOf(target.id, kind);
+      assert.equal(Boolean(targetEquipment), true, "the target owns the legal equipment card");
+      ok(await send("play_card", target, { cardId: targetEquipment.id }), "equip the target's card");
+    }
+    ok(await send("end_turn", target), "end the Lord's turn");
+    const untilSource = Date.now() + 15_000;
+    while (Date.now() < untilSource && query(`SELECT phase='draw' AND turn_seat=0 FROM rooms WHERE id=${quote(game.roomId)}`) !== "1") {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.equal(query(`SELECT phase='draw' AND turn_seat=0 FROM rooms WHERE id=${quote(game.roomId)}`) === "1", true,
+      "the attacker begins the next turn");
+    await enterProtectedPlayPhase(game, source.id);
+    const sword = cardOf(source.id, "YinYangSwords"), attack = cardOf(source.id, "Attack");
+    assert.equal(Boolean(sword && attack), true, "the attacker owns the actual sword and Attack");
+    ok(await send("play_card", source, { cardId: sword.id }), "equip the sword");
+    ok(await send("play_card", source, { cardId: attack.id, targetId: target.id }), "play the original Attack");
+    const pending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(game.roomId)}`));
+    assert.equal(pending?.kind === "trigger" && pending.event === "attack_targeted" && pending.actorId === target.id
+      && pending.continuation?.declaration?.sourceId === source.id, true, "the target owns the sword choice");
+    const before = protectedCounters(game.roomId).split(":").map(Number);
+    const oldSource = hand(source.id), oldTarget = hand(target.id), discarded = oldTarget[0];
+    const deck = JSON.parse(query(`SELECT deck_json FROM rooms WHERE id=${quote(game.roomId)}`));
+    assert.equal(Boolean(discarded && deck[0]), true, "the lawful fixture has a target card and a draw card");
+    const hp = Number(query(`SELECT hp FROM players WHERE id=${quote(target.id)}`));
+    ok(await send("trigger", target, { providerId: "yin_yang_swords_attack_targeted", choice,
+      ...(choice === "discard" ? { cardKeys: ["hand:0"] } : {}) }), "resolve the sword choice");
+    const response = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(game.roomId)}`));
+    assert.equal(response?.kind === "response" && response.requirement?.kind === "dodge" && response.actorId === target.id
+      && response.continuation?.sourceId === source.id, true, "the original Dodge response opens");
+    const newSource = hand(source.id), newTarget = hand(target.id);
+    assert.equal(JSON.stringify(newSource) === JSON.stringify(choice === "draw" ? [...oldSource, deck[0]] : oldSource)
+      && JSON.stringify(newTarget) === JSON.stringify(choice === "discard" ? oldTarget.slice(1) : oldTarget), true,
+      "only the chosen physical hand changes");
+    assert.equal(protectedCardCount(game.roomId, discarded.id, choice === "discard" ? "discard" : "hand") === 1
+      && protectedCardCount(game.roomId, attack.id, "discard") === 1 && protectedCardCount(game.roomId, sword.id, "equipment") === 1, true,
+      "the physical cards retain their expected zones");
+    const dodge = cardOf(target.id, "Dodge");
+    const playedDodge = choice === "discard" && Boolean(dodge);
+    if (playedDodge) ok(await send("respond", target, { providerId: "card", cardId: dodge.id }), "play the real Dodge");
+    else ok(await send("decline_response", target), "decline the Dodge");
+    const until = Date.now() + 15_000;
+    let after = [], finished = false;
+    while (Date.now() < until) {
+      finished = query(`SELECT phase IN ('play','play-struck') AND pending_json IS NULL AND turn_seat=0 FROM rooms WHERE id=${quote(game.roomId)}`) === "1";
+      if (finished) {
+        after = protectedCounters(game.roomId).split(":").map(Number);
+        if (after.length === 5 && after.every((v, i) => v - before[i] === 2)) break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.equal(finished, true, "the original attacker resumes without a client nudge");
+    assert.equal(Number(query(`SELECT hp FROM players WHERE id=${quote(target.id)}`)) === hp - (playedDodge ? 0 : 1), true,
+      "only the declined Dodge applies the original damage");
+    assert.equal(after.length === 5 && after.every((v, i) => v - before[i] === 2), true, "both commits are sealed and acknowledged");
+    const replay = await send("trigger", target, { providerId: "yin_yang_swords_attack_targeted", choice: "draw" });
+    assert.equal([400, 409].includes(replay.status), true, "the completed choice cannot be replayed");
+    assert.equal(protectedCounters(game.roomId).split(":").map(Number).every((v, i) => v === after[i]), true, "replay does not commit");
+  }
+});

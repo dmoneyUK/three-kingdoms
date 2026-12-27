@@ -29,6 +29,7 @@ const CANONICAL_OPERATION_KINDS: ReadonlySet<CanonicalPermit["operationKind"]> =
   "f1.test.w07.shared_submission", "f1.test.w07.negation_submission", "f1.w03.start_heroes",
   "f1.w11.kirin", "f1.w11.kirin_resume", "f1.w11.frost", "f1.w11.frost_resume", "f1.w11.axe", "f1.w11.axe_resume",
   "f1.w03.choose_hero", "f1.w03.initial_deal", "f1.w04.transition", "f1.w13.turn_end", "f1.w05.play", "f1.w11.damage", "f1.w06.paid_hand_loss_restore", "f1.w10.judgement_record", "f1.w10.judgement_step", "f1.w10.judgement_destination", "f1.w10.judgement_resume", "f1.phase_resume", "f1.w08.window_claim", "f1.w09.window_settle", "f1.w09.harvest_step", "f1.w09.target_hand",
+  "f1.w05.yin_yang_choice",
 ]);
 
 export type CanonicalPermitEntry = {
@@ -364,9 +365,11 @@ export function canonicalPermitOperationKind(operation: CanonicalOperationInput)
     w04_transition: "f1.w04.transition",
     w05_play: "f1.w05.play",
     w11_jijiang_damage: "f1.w11.damage",
+    w11_yin_yang_damage: "f1.w11.damage",
     w11_kirin: "f1.w11.kirin",
     w11_frost: "f1.w11.frost",
     w11_axe: "f1.w11.axe",
+    w05_yin_yang_choice: "f1.w05.yin_yang_choice",
     w05_influencing_attack: "f1.w05.play",
     w08_window_claim: "f1.w08.window_claim",
     w09_window_settle: "f1.w09.window_settle",
@@ -580,7 +583,7 @@ function parseCanonicalW05Play(value: Record<string, unknown>): Extract<Canonica
   const nullableText = (field: string, max = 100_000) => value[field] === null
     || typeof value[field] === "string" && (value[field] as string).length <= max;
   if (!exactRecord(value, fields) || value.kind !== "w05_play"
-    || !["equipment", "peach", "attack", "jijiang_dodge", "ordinary_dodge"].includes(String(value.mode))
+    || !["equipment", "peach", "attack", "jijiang_dodge", "ordinary_dodge", "yin_yang_dodge"].includes(String(value.mode))
     || typeof value.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(value.actorId)
     || !validCredentialHash(value.tokenHash)
     || typeof value.actionRevision !== "string" || value.actionRevision.length < 1 || value.actionRevision.length > 1024
@@ -949,6 +952,27 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || new Set(Object.values(operation.ids as Record<string, unknown>)).size !== 4) return null;
     return operation as unknown as Extract<CanonicalOperationInput, { kind: "w11_frost" }>;
   }
+  if (operation.kind === "w05_yin_yang_choice") {
+    if (!exactRecord(operation, ["kind","actorId","tokenHash","actionRevision","expectedTurnSeat","expectedTurnEpoch",
+      "expectedPendingJson","observedAtMs","sourceId","choice","cardId","phase","pendingJson","deckJson","discardJson",
+      "sourceHandJson","targetHandJson","logJson","causalEnvelopeJson","ids"])
+      || typeof operation.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.actorId)
+      || typeof operation.sourceId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.sourceId) || operation.sourceId === operation.actorId
+      || !validCredentialHash(operation.tokenHash) || typeof operation.actionRevision !== "string"
+      || !operation.actionRevision.length || operation.actionRevision.length > 1024
+      || !safeCounter(operation.expectedTurnSeat) || (operation.expectedTurnSeat as number) >= 6
+      || !safeCounter(operation.expectedTurnEpoch) || !safeCounter(operation.observedAtMs)
+      || !["discard","draw"].includes(String(operation.choice))
+      || (operation.choice === "discard" ? typeof operation.cardId !== "string" || !operation.cardId.length || operation.cardId.length > 128 : operation.cardId !== null)
+      || operation.phase !== "response"
+      || ["expectedPendingJson","pendingJson","deckJson","discardJson","sourceHandJson","targetHandJson","logJson","causalEnvelopeJson"]
+        .some(key => typeof operation[key] !== "string" || !(operation[key] as string).length || (operation[key] as string).length > 200_000)
+      || !operation.ids || typeof operation.ids !== "object" || Array.isArray(operation.ids)
+      || !exactRecord(operation.ids as Record<string, unknown>, ["event","notice","finish"])
+      || Object.values(operation.ids as Record<string, unknown>).some(id => typeof id !== "string" || !/^[0-9a-f-]{36}$/i.test(id))
+      || new Set(Object.values(operation.ids as Record<string, unknown>)).size !== 3) return null;
+    return operation as unknown as Extract<CanonicalOperationInput, { kind: "w05_yin_yang_choice" }>;
+  }
   if (operation.kind === "w11_axe") {
     const nullableText = (item: unknown) => item === null || typeof item === "string";
     if (!exactRecord(operation, ["kind", "stage", "actorId", "tokenHash", "actionRevision", "expectedTurnSeat",
@@ -976,7 +1000,10 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || new Set(Object.values(operation.ids as Record<string, unknown>)).size !== 4) return null;
     return operation as unknown as Extract<CanonicalOperationInput, { kind: "w11_axe" }>;
   }
-  if (operation.kind === "w11_jijiang_damage") return parseCanonicalJijiangDamage(operation);
+  if (operation.kind === "w11_jijiang_damage" || operation.kind === "w11_yin_yang_damage") {
+    const parsed = parseCanonicalJijiangDamage({ ...operation, kind: "w11_jijiang_damage" });
+    return parsed ? { ...parsed, kind: operation.kind } : null;
+  }
   if (operation.kind === "w05_play") return parseCanonicalW05Play(operation);
   if (operation.kind === "w05_influencing_attack") return parseCanonicalW05InfluencingAttack(operation);
   if (operation.kind === "w08_window_claim") {
