@@ -78,7 +78,7 @@ import { hasPaidHandLossResume, isPaidCheckpointRecord, removePrivatePaidContinu
 import { executeCanonicalHeartbeat } from "./canonical/heartbeat";
 import { executeCanonicalInfluencingAttackTransition } from "./canonical/operations/hero-active";
 import { judgementRosterIsHumanOrControlledTest, readCanonicalDelayedJudgementWindow, readCanonicalDelayedPlacementWindow, parseJudgementEffectiveCheckpoint, readCanonicalJudgementCheckpoint, supportsCanonicalJudgementCheckpoint, type JudgementEffectiveCheckpoint } from "./canonical/operations/judgement-checkpoint";
-import type { CanonicalJudgementRecordInput, CanonicalJudgementStepInput, CanonicalJudgementDestinationInput, CanonicalJudgementResumeInput, CanonicalW09WindowSettleInput, CanonicalHarvestStepInput, CanonicalTargetHandInput } from "./canonical/contracts";
+import type { CanonicalPrivateChoiceInput, CanonicalJudgementRecordInput, CanonicalJudgementStepInput, CanonicalJudgementDestinationInput, CanonicalJudgementResumeInput, CanonicalW09WindowSettleInput, CanonicalHarvestStepInput, CanonicalTargetHandInput } from "./canonical/contracts";
 import { readCanonicalHarvestChoice, readCanonicalHarvestWindow } from "./canonical/operations/choices";
 import { readCanonicalTargetWindow, selectCanonicalTargetHand } from "./canonical/operations/target-choice";
 import { CanonicalPermitStore } from "./canonical/permit-store";
@@ -539,12 +539,12 @@ function causalRoomStateWrite(roomId: string, state: CausalRoomState, expectedPe
   if (expectedPhase !== undefined) { where += " AND phase = ?"; values.push(expectedPhase); }
   return db().prepare(`UPDATE rooms SET ${columns.join(", ")} WHERE ${where}`).bind(...values);
 }
-function causalEnvelopeAtStage(room: RoomRow, causal: CausalContext | undefined, stage: CausalEnvelope["checkpoint"]["stage"], current: { currentSourceId?: string | null; currentEffect?: string; currentTargetIds?: string[]; resolvingPlayerId?: string | null }) {
+function causalEnvelopeAtStage(room: RoomRow, causal: CausalContext | undefined, stage: CausalEnvelope["checkpoint"]["stage"], current: { currentSourceId?: string | null; currentEffect?: string; currentTargetIds?: string[]; resolvingPlayerId?: string | null }, checkpointId?: CausalEnvelope["checkpoint"]["checkpointId"]) {
   const envelope = parseCausalEnvelope(room.causal_envelope_json);
   if (!envelope || !causal || envelope.interactionId !== causal.interactionId || envelope.activeFrameId !== causal.frameId) return envelope;
   const frame = envelope.frames.find((candidate) => candidate.frameId === causal.frameId);
   if (!frame) return envelope;
-  return advanceCausalSemanticCheckpoint(envelope, frame.frameId, { stage, current });
+  return advanceCausalSemanticCheckpoint(envelope, frame.frameId, { stage, current, checkpointId });
 }
 
 async function recordAuditAction(room: RoomRow, actor: PlayerRow | null, actorName: string, action: string) {
@@ -5245,6 +5245,169 @@ async function commitTurnBoundary(room: RoomRow, actor: PlayerRow, state: {
     checkpoint ? { kind: "checkpoint", id: checkpoint.id } : { kind: "event", id: botEventIdFromCanonicalLog(state.log) ?? "" });
   if (checkpoint) await advanceTurnEndCheckpoint(room.id, pendingJson!, botContext);
   return true;
+}
+
+/** Plans only the two authorized private choices. Recomputed from the same
+ * snapshot when the permit is applied, so a stale choice cannot move cards. */
+export function buildCanonicalPrivateChoice(snapshot: CanonicalSnapshot, step: CanonicalPrivateChoiceInput["step"],
+  actorId: string, tokenHash: string, seed: string, now: number,
+  assignments: readonly { cardId: string; recipientId: string }[] = [],
+): CanonicalPrivateChoiceInput | null {
+  const { room, protocol } = snapshot;
+  const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+  if (protocol.kind !== "protected" || protocol.control.lifecycle !== "active" || protocol.control.scheduler_initialized !== 1
+    || room.write_protocol !== 1 || room.status !== "playing" || room.phase !== "response"
+    || room.turn_seat === null || !room.pending_json || snapshot.work.length || snapshot.scheduler
+    || snapshot.scratchCount || snapshot.submissions.length || room.shared_response_commit_id
+    || !judgementRosterIsHumanOrControlledTest(snapshot) || !uuid.test(seed)
+    || !Number.isSafeInteger(now) || now < 0 || !/^[0-9a-f]{64}$/i.test(tokenHash)) return null;
+  const players = snapshot.players as PlayerRow[];
+  const actor = players.find(player => player.id === actorId && player.alive && player.token_hash === tokenHash);
+  if (!actor) return null;
+  const pending = parse<Pending | null>(room.pending_json, null);
+  if (!pending || !("actorId" in pending) || pending.actorId !== actor.id) return null;
+  const deck = parse<Card[]>(room.deck_json, []);
+  const discard = parse<Card[]>(room.discard_json, []);
+  let log = parse<string[]>(room.log_json, []);
+  const held = pending.kind === "card_distribution" || pending.kind === "deck_reorder" ? pending.cards : [];
+  const allCards = [...deck, ...discard, ...held, ...players.flatMap(player => [
+    ...parse<Card[]>(player.hand_json, []), ...parse<Card[]>(player.judgement_json, []), ...equipmentCards(player),
+  ])];
+  if (allCards.some(card => !card || typeof card.id !== "string") || new Set(allCards.map(card => card.id)).size !== allCards.length)
+    return null;
+  if (!harvestStepIdsAvailable(log, seed, step === "attack_damage" ? 15 : undefined)) return null;
+  const changes: { playerId: string; handJson: string; hp: number | null }[] = [];
+  let nextDeck = [...deck], nextDiscard = [...discard];
+  let nextPending: Pending | null = null, phase = "response", envelope = room.causal_envelope_json;
+  let eventIndex = 0;
+  const eventId = () => harvestStepId(seed, ++eventIndex);
+  const note = (message: string) => { log = addLogWithId(log, message, undefined, undefined, eventId()).log; };
+  // The same server-generated seed is used for the plan and its verification.
+  let randomState = Number.parseInt(seed.slice(0, 8), 16) >>> 0;
+  const random = () => { randomState = (Math.imul(randomState, 1664525) + 1013904223) >>> 0; return randomState / 4294967296; };
+  const take = (count: number) => {
+    const drawn: Card[] = [];
+    while (drawn.length < count) {
+      if (!nextDeck.length) {
+        if (!nextDiscard.length) break;
+        nextDeck = shuffle(nextDiscard, random); nextDiscard = [];
+        note("The discard pile is shuffled into a new draw deck.");
+      }
+      drawn.push(nextDeck.shift()!);
+    }
+    return drawn;
+  };
+  if (step !== "legacy_assign" && assignments.length) return null;
+  if (step === "attack_damage") {
+    const attack = attackResponse(pending.kind === "response" ? pending : null);
+    if (!attack || attack.response.actorId !== actor.id || attack.response.delegation
+      || attack.continuation.origin !== "card" || attack.continuation.targetId !== actor.id
+      || attack.continuation.requiredDodgeCount !== 1 || attack.continuation.damageCards?.length !== 1
+      || !["play", "play-struck"].includes(attack.continuation.resumePhase ?? "")) return null;
+    const c = attack.continuation;
+    const source = players.find(player => player.id === c.sourceId && player.alive && player.seat === room.turn_seat);
+    const card = c.damageCards![0]!;
+    if (!source || c.resumePlayerId !== source.id || actor.hero !== "guo-jia") return null;
+    if (card.kind !== "Attack" || discard.filter(item => item.id === card.id && sameOrderedCards([item], [card])).length !== 1)
+      return null;
+    if (damageTriggerOptions(source, actor).length) return null;
+    const amount = resolveDamageModifiers({ sourceId: source.id, sourceHero: source.hero, cause: "attack", baseAmount: 1,
+      turnState: parse<KingSkillState>(room.skill_state_json, {}) });
+    const hp = applyDamage(actor.hp ?? 1, amount);
+    const options = damageSufferedTriggerOptions(source, { ...actor, hp }, amount, undefined, [], [card], [],
+      "attack", c.physicalSuit, parse<KingSkillState>(room.skill_state_json, {}), true, [card.id]);
+    if (amount !== 1 || isDying(hp) || options.length !== 1 || options[0]?.effectId !== "guo_jia_legacy") return null;
+    const fact = publicFactFor(c.causal, "DAMAGE_APPLIED", { rootEventId: c.rootEventId, actorId: source.id,
+      affectedPlayerIds: [actor.id], label: "Attack", amount, outcomeLabel: "lost 1 HP to damage",
+      effect: { kind: "damage_applied" }, committedOutcome: { source: { kind: "damage", label: "Attack", cardKind: "Attack" },
+        changes: [{ kind: "DAMAGE_APPLIED", playerId: actor.id, amount }] } },
+      parseCausalEnvelope(room.causal_envelope_json), publicIdentityFromCommittedRoot(log, c.rootEventId, c.causal));
+    if (!fact?.committedIdentity) return null;
+    log = addLogWithId(log, `${actor.name} takes 1 damage.`, undefined, { actorId: source.id, publicFact: fact,
+      ...(c.resolutionId ? { resolutionId: c.resolutionId } : {}) }, eventId()).log;
+    const notice = addLogWithId(log, `${actor.name} may use a post-damage reaction, or skip.`, undefined, undefined, eventId());
+    log = notice.log;
+    const result = damageSufferedTriggerPending(source, { ...actor, hp }, 1, c.resumePhase!, c.sequenceStartCardId ?? "",
+      notice.eventId, "card", source.id, undefined, undefined, [card], undefined, "attack", c.physicalSuit,
+      actor.id, c.causal, c.rootEventId);
+    nextPending = result.value;
+    const causal = result.createdEnvelope ?? causalEnvelopeAtStage({ ...room, last_activity_at: null }, c.causal, "DAMAGE",
+      { currentSourceId: source.id, currentEffect: "Attack", currentTargetIds: [actor.id], resolvingPlayerId: actor.id }, harvestStepId(seed, 15));
+    if (!causal) return null;
+    envelope = JSON.stringify(causal);
+    changes.push({ playerId: actor.id, handJson: actor.hand_json ?? "[]", hp });
+  } else if (step === "legacy_open" || step === "legacy_decline" || step === "legacy_assign") {
+    if (actor.hero !== "guo-jia") return null;
+    const trigger = asTriggerPending(pending);
+    const distribution = pending.kind === "card_distribution" ? pending : null;
+    const continuation = distribution?.resumeDamageSuffered ?? (trigger?.continuation.kind === "damage_suffered_event" ? trigger.continuation : null);
+    if (!continuation || continuation.targetId !== actor.id || continuation.amount !== 1
+      || (continuation.damagePointIndex ?? 0) !== 0 || (continuation.damagePointCount ?? 1) !== 1
+      || continuation.stage !== "reaction" || continuation.resumeGroup || continuation.resumeDamageSuffered
+      || continuation.resumeTurnEnd || continuation.secondaryEffectId || !["play", "play-struck"].includes(continuation.resumePhase)) return null;
+    const source = players.find(player => player.id === continuation.sourceId && player.alive && player.seat === room.turn_seat);
+    if (!source || continuation.resumePlayerId !== source.id || continuation.damageCause !== "attack"
+      || continuation.damageCards?.length !== 1 || continuation.damageCards[0]?.kind !== "Attack") return null;
+    if (step !== "legacy_assign") {
+      if (!trigger || trigger.event !== "damage_suffered" || distribution) return null;
+      const context = triggerContextFor(trigger, players, { ...room, last_activity_at: null });
+      const options = triggerOptionsFor(trigger, players, { ...room, last_activity_at: null });
+      if (!context || options.length !== 1 || options[0]?.effectId !== "guo_jia_legacy"
+        || resolveTriggeredEffect("guo_jia_legacy", context, {})?.outcome.kind !== "legacy_distribution") return null;
+      if (step === "legacy_decline") { phase = continuation.resumePhase; envelope = null; note(`${actor.name} declines Legacy; play resumes.`); }
+      else {
+        const originalLog = log;
+        const cards = take(2);
+        if (cards.length !== 2) {
+          nextDeck = [...deck]; nextDiscard = [...discard]; log = originalLog; phase = continuation.resumePhase; envelope = null;
+          note(`${actor.name} cannot inspect two cards; Legacy ends without a distribution.`);
+        } else {
+          note(`${actor.name} activates Legacy and looks at the top 2 cards of the deck.`);
+          nextPending = { kind: "card_distribution", actorId: actor.id, cards, eligibleRecipientIds: legacyRecipients(players),
+            resumeDamageSuffered: continuation, ...(continuation.causal ? { causal: continuation.causal } : {}),
+            publicOutcomeLabel: "Legacy", reason: `${actor.name} privately assigns the 2 Legacy cards to living characters`,
+            deadline: 0, resolutionId: continuation.resolutionId };
+        }
+      }
+    } else {
+      if (!distribution || distribution.cards.length !== 2
+        || JSON.stringify(distribution.eligibleRecipientIds) !== JSON.stringify(legacyRecipients(players))
+        || assignments.length !== 2 || new Set(assignments.map(item => item.cardId)).size !== 2
+        || assignments.some(item => !distribution.cards.some(card => card.id === item.cardId)
+          || !distribution.eligibleRecipientIds.includes(item.recipientId))) return null;
+      for (const recipient of players) {
+        const gained = assignments.filter(item => item.recipientId === recipient.id)
+          .map(item => distribution.cards.find(card => card.id === item.cardId)!);
+        if (!gained.length) continue;
+        for (const card of gained) log = addPrivateHandArrivalEvent(log, recipient, card, { sourceZone: "distribution",
+          sourcePlayerId: actor.id, ...(continuation.rootEventId ? { rootEventId: continuation.rootEventId } : {}),
+          ...(continuation.resolutionId ? { rootResolutionId: continuation.resolutionId } : {}),
+          ...(continuation.causal ? { interactionId: continuation.causal.interactionId, frameId: continuation.causal.frameId } : {}) },
+          { eventId: eventId(), committedAt: now });
+        changes.push({ playerId: recipient.id, handJson: JSON.stringify([...parse<Card[]>(recipient.hand_json, []), ...gained]), hp: recipient.hp });
+      }
+      note(`${actor.name} completes a card distribution; play resumes.`);
+      phase = continuation.resumePhase; envelope = null;
+    }
+  } else return null;
+
+  return { kind: "w09_private_choice", step, actorId, tokenHash, seed, now, assignments,
+    expectedTurnSeat: room.turn_seat, expectedTurnEpoch: room.turn_epoch, expectedPhase: room.phase,
+    expectedPendingJson: room.pending_json, phase, pendingJson: nextPending ? serializePending(nextPending) : null,
+    deckJson: JSON.stringify(nextDeck), discardJson: JSON.stringify(nextDiscard), logJson: JSON.stringify(log),
+    causalEnvelopeJson: envelope, playerChanges: changes };
+}
+
+async function commitPrivateChoice(room: RoomRow, actor: PlayerRow, token: string, isTestController: boolean, step: CanonicalPrivateChoiceInput["step"],
+  assignments: readonly { cardId: string; recipientId: string }[] = []) {
+  const read = await readCanonicalSnapshot(env.DB, room.id, room.code);
+  const input = read.kind === "snapshot" ? buildCanonicalPrivateChoice(read.snapshot, step, actor.id, actor.token_hash,
+    crypto.randomUUID(), Date.now(), assignments) : null;
+  if (!input) return json({ error: "That protected choice is no longer available.", stale: true }, 409);
+  const result = await executeCanonicalPlayTransition(env.DB,
+    (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO, room.id, room.code, input);
+  if (result.kind !== "committed") return json({ error: "That protected choice could not be committed.", stale: result.status === 409 }, result.status);
+  return json({ room: await roomState(room.code, token, false, isTestController ? actor.id : undefined) });
 }
 
 /** The narrow protected turn boundary has no discard, death, or turn trigger.
@@ -11256,9 +11419,10 @@ function harvestStepId(seed: string, mask: number) {
   return seed.slice(0, -1) + (Number.parseInt(seed.at(-1)!, 16) ^ mask).toString(16);
 }
 
-function harvestStepIdsAvailable(log: string[], seed: string) {
+function harvestStepIdsAvailable(log: string[], seed: string, checkpointMask?: number) {
   if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(seed)) return false;
   const ids = new Set(Array.from({ length: 12 }, (_, index) => harvestStepId(seed, index + 1)));
+  if (checkpointMask !== undefined) ids.add(harvestStepId(seed, checkpointMask));
   return !log.some(entry => {
     if (!/^@(card|cards|event|history):/.test(entry)) return false;
     try { return ids.has(String((JSON.parse(entry.slice(entry.indexOf(":") + 1)) as { id?: unknown }).id ?? "")); }
@@ -12467,9 +12631,10 @@ async function commitCanonicalResponse(input: {
   body: { cardId?: string; cardIds?: string[]; providerId?: string }; canonicalResponseKind: string | null;
   canonicalResponseSatisfied: boolean; canonicalResponseDeclined: boolean;
   responseExecution: ResponseExecution | null; uxTraceId: string | null; botContext?: BotExecutionContext | null;
+  isTestController?: boolean;
 }): Promise<Response | null> {
   const { room, me, code, token, action, body, canonicalResponseKind, canonicalResponseSatisfied,
-    canonicalResponseDeclined, responseExecution, uxTraceId, botContext = null } = input;
+    canonicalResponseDeclined, responseExecution, uxTraceId, botContext = null, isTestController = false } = input;
   const db = botMutationGuardedDatabase(sharedResponseDatabase(env.DB));
   if (canonicalResponseKind === "borrowed_sword_attack" && (canonicalResponseSatisfied || canonicalResponseDeclined)) {
     if (!me) return json({ error: "Your player session is no longer valid." }, 403);
@@ -12907,6 +13072,11 @@ async function commitCanonicalResponse(input: {
     }
     const protectedYinYangResponse = liveRoom.write_protocol === 1 && continuation.origin === "card"
       && source && equipmentCards(source).some(card => card.kind === "YinYangSwords");
+    if (liveRoom.write_protocol === 1 && canonicalResponseDeclined && continuation.origin === "card"
+      && !protectedYinYangResponse && semanticTarget?.hero === "guo-jia") {
+      if (botContext || me.id !== semanticTarget.id) return json({ error: "That protected damage is unavailable." }, 409);
+      return commitPrivateChoice(liveRoom, me, token, isTestController, "attack_damage");
+    }
     if (liveRoom.write_protocol === 1 && canonicalResponseDeclined && (continuation.origin === "triggered" || protectedYinYangResponse)) {
       if (botContext || response.delegation || !source?.alive || !semanticTarget || semanticTarget.id !== me.id
         || continuation.requiredDodgeCount !== 1 || continuation.damageCards?.length !== 1
@@ -15617,6 +15787,12 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       return json({ room: await roomState(code, token) });
     }
 
+    if (action === "trigger" && pendingForController?.kind === "card_distribution" && room.write_protocol === 1) {
+      if (!me || internalBot || body.providerId !== "private_card_distribution" || !Array.isArray(body.assignments)
+        || body.assignments.some(item => !item || typeof item.cardId !== "string" || typeof item.recipientId !== "string"))
+        return json({ error: "That private card distribution is unavailable." }, 409);
+      return commitPrivateChoice(room, me, token, isTestController, "legacy_assign", body.assignments);
+    }
     if (action === "trigger" && pendingForController?.kind === "card_distribution") {
       if (!me || pendingForController.actorId !== me.id) return json({ error: "That private card distribution belongs to another character.", stale: true, room: await roomState(code, token) }, 409);
       const liveRoom = await db.prepare("SELECT * FROM rooms WHERE id = ?").bind(room.id).first<RoomRow>();
@@ -16993,6 +17169,14 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       }
       if (liveRoom.write_protocol === 1 && botContext) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       return json({ room: await roomState(code, token), ...(drawn.length ? { drawnCards: drawn } : {}) });
+    }
+    if (liveRoom?.write_protocol === 1 && trigger && trigger.actorId === me.id
+      && continuation?.kind === "damage_suffered_event" && me.hero === "guo-jia"
+      && (action === "apply_trigger" || action === "decline_trigger_effect")) {
+      if (internalBot || action === "apply_trigger" && triggerExecution?.effectId !== "guo_jia_legacy")
+        return json({ error: "That damage choice is unavailable." }, 409);
+      return commitPrivateChoice(liveRoom, me, token, isTestController,
+        action === "apply_trigger" ? "legacy_open" : "legacy_decline");
     }
     if (liveRoom && trigger && continuation?.kind === "turn_start_event" && trigger.actorId === me.id) {
       if (action === "apply_trigger" && triggerExecution?.outcome.kind !== "judgement" && triggerExecution?.outcome.kind !== "deck_reorder" && triggerExecution?.outcome.kind !== "discard_all_hand_recover") {
@@ -18487,7 +18671,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
   }
 
   const committedResponse = await commitCanonicalResponse({ room, me, code, token, action, body,
-    canonicalResponseKind, canonicalResponseSatisfied, canonicalResponseDeclined, responseExecution, uxTraceId, botContext });
+    canonicalResponseKind, canonicalResponseSatisfied, canonicalResponseDeclined, responseExecution, uxTraceId, botContext, isTestController });
   if (committedResponse) return committedResponse;
 
   if (action === "start_rescue_timer") {

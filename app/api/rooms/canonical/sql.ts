@@ -135,6 +135,19 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
           OR (r.test_room = 1 AND actor.controller_type = 'test' AND actor.is_test_player = 1)))
       AND NOT EXISTS(SELECT 1 FROM bot_work w WHERE w.room_id = r.id)
       AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler l WHERE l.room_id = r.id)`;
+  } else if (input.kind === "w09_private_choice") {
+    extra.push(input.actorId, input.tokenHash, input.expectedTurnSeat, input.expectedTurnEpoch, input.expectedPendingJson);
+    operation = `r.status = 'playing' AND r.write_protocol = 1 AND r.phase = 'response'
+      AND r.turn_seat IS ?${next + 2} AND r.turn_epoch = ?${next + 3} AND r.pending_json IS ?${next + 4}
+      AND r.shared_response_commit_id IS NULL
+      AND EXISTS(SELECT 1 FROM players actor WHERE actor.room_id = r.id AND actor.id = ?${next}
+        AND actor.token_hash = ?${next + 1} AND actor.alive = 1 AND actor.seat >= 0
+        AND ((actor.controller_type = 'human' AND actor.is_test_player = 0)
+          OR (r.test_room = 1 AND actor.controller_type = 'test' AND actor.is_test_player = 1)))
+      AND NOT EXISTS(SELECT 1 FROM bot_work w WHERE w.room_id = r.id)
+      AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = r.id)
+      AND NOT EXISTS(SELECT 1 FROM negation_window_submissions n JOIN players p ON p.id = n.player_id WHERE p.room_id = r.id)
+      AND NOT EXISTS(SELECT 1 FROM shared_response_window_submissions s WHERE s.room_id = r.id)`;
   } else if (input.kind === "w04_transition") {
     const actorId = next;
     const tokenHash = next + 1;
@@ -1945,6 +1958,39 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
     [snapshot.room.id, snapshot.room.code, input.expectedTurnSeat, input.expectedTurnEpoch, input.phase,
       input.deckJson, input.discardJson, input.logJson, input.skillStateJson, actor.id, input.tokenHash,
       input.sourceHandJson, target.id, input.targetHandJson, permit.sequence]));
+  } else if (input.kind === "w09_private_choice") {
+    const { room } = snapshot;
+    statements.push(spec(`UPDATE rooms SET phase = ?1, pending_json = ?2, deck_json = ?3, discard_json = ?4,
+      log_json = ?5, causal_envelope_json = ?6 WHERE id = ?7 AND code = ?8 AND write_protocol = 1
+      AND status = 'playing' AND turn_seat IS ?9 AND turn_epoch = ?10 AND phase = ?11
+      AND pending_json IS ?12 AND deck_json IS ?13 AND discard_json IS ?14 AND log_json IS ?15
+      AND causal_envelope_json IS ?16 AND EXISTS(SELECT 1 FROM canonical_tx_step s
+        WHERE s.room_uuid = ?7 AND s.sequence = ?17 AND s.step_id = 0 AND s.value = 1 AND s.ok = 1)`,
+    [input.phase, input.pendingJson, input.deckJson, input.discardJson, input.logJson, input.causalEnvelopeJson,
+      room.id, room.code, input.expectedTurnSeat, input.expectedTurnEpoch, input.expectedPhase,
+      input.expectedPendingJson, room.deck_json, room.discard_json, room.log_json, room.causal_envelope_json, permit.sequence]));
+    statements.push(guardChanges(room.id, permit.sequence, 30, 1));
+    input.playerChanges.forEach((change, index) => {
+      const prior = snapshot.players.find(player => player.id === change.playerId);
+      if (!prior) throw new TypeError("The private choice recipient is unavailable.");
+      statements.push(spec(`UPDATE players SET hand_json = ?1, hp = ?2 WHERE id = ?3 AND room_id = ?4
+        AND hand_json IS ?5 AND hp IS ?6 AND EXISTS(SELECT 1 FROM canonical_tx_step s
+          WHERE s.room_uuid = ?4 AND s.sequence = ?7 AND s.step_id = 30 AND s.value = 1 AND s.ok = 1)`,
+      [change.handJson, change.hp, change.playerId, room.id, prior.hand_json, prior.hp, permit.sequence]));
+      statements.push(guardChanges(room.id, permit.sequence, 40 + index, 1));
+    });
+    const changedPlayers = input.playerChanges.map((change, index) => ({ change, i: 15 + index * 3 }));
+    statements.push(guardStep(room.id, permit.sequence, 80,
+      `EXISTS(SELECT 1 FROM rooms r WHERE r.id = ?4 AND r.code = ?5 AND r.phase = ?6
+        AND r.pending_json IS ?7 AND r.deck_json IS ?8 AND r.discard_json IS ?9 AND r.log_json IS ?10
+        AND r.causal_envelope_json IS ?11 AND r.turn_seat IS ?12 AND r.turn_epoch = ?13)
+        AND EXISTS(SELECT 1 FROM canonical_tx_step s WHERE s.room_uuid = ?4
+          AND s.sequence = ?14 AND s.step_id = 30 AND s.value = 1 AND s.ok = 1)
+        ${changedPlayers.map(({ i }) => `AND EXISTS(SELECT 1 FROM players p WHERE p.room_id = ?4
+          AND p.id = ?${i} AND p.hand_json IS ?${i + 1} AND p.hp IS ?${i + 2})`).join(" ")}`,
+      [room.id, room.code, input.phase, input.pendingJson, input.deckJson, input.discardJson, input.logJson,
+        input.causalEnvelopeJson, input.expectedTurnSeat, input.expectedTurnEpoch, permit.sequence,
+        ...changedPlayers.flatMap(({ change }) => [change.playerId, change.handJson, change.hp])]));
   } else if (input.kind === "w09_harvest_step") {
     const actor = snapshot.players.find(player => player.id === input.actorId);
     if (!actor) throw new TypeError("The Harvest actor is unavailable.");

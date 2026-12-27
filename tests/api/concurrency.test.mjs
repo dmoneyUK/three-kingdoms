@@ -5141,3 +5141,78 @@ registerProtectedRuntimeTest("FND-PORT-03D4B protected Eight Trigrams resolves r
   }
   assert.equal(seen.size, 2, "both real Judgement colors were exercised");
 });
+
+async function openPrivateChoiceGame(lordHero, otherHero) {
+  const created = await protectedRoomPost("create-protected-lobby", { hostName: "Private choices" }, { localCanonical: true });
+  assert.equal(created.status, 201);
+  const room = { code: created.data.room.code, token: created.data.token,
+    roomUuid: query(`SELECT id FROM rooms WHERE code=${quote(created.data.room.code)}`) };
+  assert.equal((await protectedRoomPost("add_test_players", { code: room.code, token: room.token, count: 3, name: "Private choices" })).status, 200);
+  assert.equal((await protectedRoomPost("enable_test_room", { code: room.code, token: room.token })).status, 200);
+  if (otherHero) {
+    const handsBySeat = Object.fromEntries(Array.from({ length: 4 }, (_, seat) => [seat, ["Attack", "Dodge", "Peach"]]));
+    assert.equal((await protectedRoomPost("configure_test_hands", { code: room.code, token: room.token,
+      presetId: "custom", handsBySeat, expectedRevision: 0 })).status, 200);
+  }
+  assert.equal((await protectedRoomPost("start", { code: room.code, token: room.token })).status, 200);
+  const roster = JSON.parse(query(`SELECT json_group_array(json_object('id',id,'seat',seat,'role',role))
+    FROM (SELECT * FROM players WHERE room_id=${quote(room.roomUuid)} AND seat >= 0 ORDER BY seat)`));
+  room.lord = roster.find(player => player.role === "Lord");
+  const ordered = [...roster.filter(player => player.seat >= room.lord.seat), ...roster.filter(player => player.seat < room.lord.seat)];
+  room.other = otherHero ? ordered[1] : null;
+  const otherHeroes = ["guan-yu", "zhao-yun", "zhang-liao"];
+  const heroes = new Map([[room.lord.id, lordHero]]);
+  if (room.other) heroes.set(room.other.id, otherHero);
+  for (const player of roster) if (!heroes.has(player.id)) heroes.set(player.id, otherHeroes.shift());
+  while (query(`SELECT status FROM rooms WHERE id=${quote(room.roomUuid)}`) === "heroes") {
+    const selector = JSON.parse(query(`SELECT json_object('id',id) FROM players WHERE room_id=${quote(room.roomUuid)}
+      AND seat >= 0 AND hero IS NULL ORDER BY CASE WHEN role='Lord' THEN 0 ELSE 1 END,seat LIMIT 1`));
+    assert.equal((await protectedRoomActAs("choose_hero", room, selector.id, { heroId: heroes.get(selector.id) })).status, 200);
+  }
+  return room;
+}
+
+function privateChoiceControl(room) {
+  return JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+    'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through)
+    FROM canonical_room_control WHERE room_uuid=${quote(room.roomUuid)}`));
+}
+
+registerProtectedRuntimeTest("FND-PORT-03F2A protected Legacy distributes actual cards after damage and resumes Play", { timeout: 90_000 }, async () => {
+  const room = await openPrivateChoiceGame("cao-cao", "guo-jia");
+  const readPlayer = id => JSON.parse(query(`SELECT json_object('hp',hp,'hand',json(hand_json)) FROM players WHERE id=${quote(id)}`));
+  const readRoom = () => JSON.parse(query(`SELECT json_object('phase',phase,'pending',pending_json,'deck',json(deck_json))
+    FROM rooms WHERE id=${quote(room.roomUuid)}`));
+  assert.equal((await protectedRoomActAs("draw", room, room.lord.id)).status, 200);
+  const attack = readPlayer(room.lord.id).hand.find(card => card.kind === "Attack");
+  assert.ok(attack);
+  assert.equal((await protectedRoomActAs("play_card", room, room.lord.id, { cardId: attack.id, targetId: room.other.id })).status, 200);
+  const hp = readPlayer(room.other.id).hp;
+  const before = privateChoiceControl(room);
+  assert.equal((await protectedRoomActAs("decline_response", room, room.other.id)).status, 200);
+  assert.equal(readPlayer(room.other.id).hp, hp - 1);
+  const damaged = privateChoiceControl(room);
+  assert.ok(Object.keys(before).every(key => damaged[key] === before[key] + 1));
+  const top = readRoom().deck.slice(0, 2).map(card => card.id);
+  assert.equal((await protectedRoomActAs("trigger", room, room.other.id, { providerId: "guo_jia_legacy" })).status, 200);
+  const view = (await state(room.code, room.token, false, room.other.id)).data;
+  const pending = JSON.parse(readRoom().pending);
+  assert.equal(pending.kind, "card_distribution");
+  assert.deepEqual(pending.cards.map(card => card.id), top);
+  assert.equal((await state(room.code, room.token, false, room.lord.id)).data.currentAction?.cardDistribution?.cards?.length ?? 0, 0);
+  const bad = await protectedRoomActAs("trigger", room, room.other.id, { providerId: "private_card_distribution",
+    assignments: [{ cardId: top[0], recipientId: room.lord.id }, { cardId: top[0], recipientId: room.other.id }] });
+  assert.equal(bad.status, 409);
+  const hands = [readPlayer(room.lord.id).hand.length, readPlayer(room.other.id).hand.length];
+  const result = await protectedRoomActAs("trigger", room, room.other.id, { providerId: "private_card_distribution",
+    assignments: [{ cardId: top[0], recipientId: room.lord.id }, { cardId: top[1], recipientId: room.other.id }] });
+  assert.equal(result.status, 200);
+  assert.ok(view.currentAction);
+  assert.ok(readRoom().phase.startsWith("play"));
+  assert.equal(readPlayer(room.other.id).hp, hp - 1);
+  assert.deepEqual([readPlayer(room.lord.id).hand.length, readPlayer(room.other.id).hand.length], hands.map(n => n + 1));
+  assert.equal(readPlayer(room.lord.id).hand.filter(card => card.id === top[0]).length, 1);
+  assert.equal(readPlayer(room.other.id).hand.filter(card => card.id === top[1]).length, 1);
+  const final = privateChoiceControl(room);
+  assert.ok(Object.keys(before).every(key => final[key] === before[key] + 3));
+});

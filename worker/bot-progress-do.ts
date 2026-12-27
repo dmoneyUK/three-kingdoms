@@ -2060,13 +2060,17 @@ export class BotProgressAlarm {
       && permits.at(-1)?.operationKind !== "f1.w03.initial_deal") {
       return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
     }
+    const privateChoiceCommit = lastPermit?.operationKind === "f1.w09.private_choice"
+      && lastTerminalRow?.state === "committed" && exactCommit;
+    if (privateChoiceCommit && hasCanonicalW04Snapshot(snapshot)) coverageKind = "w04_turn_progress";
+    else if (privateChoiceCommit && hasCanonicalW05Snapshot(snapshot)) coverageKind = "w11_damage";
     const judgementWaitCommit = lastPermit?.operationKind === "f1.w10.judgement_step"
       && lastTerminalRow?.state === "committed" && exactCommit
       && Boolean(readCanonicalJudgementEffectiveWait(snapshot) || readCanonicalLightningResolution(snapshot)
         || readCanonicalEightTrigramsResolution(snapshot));
     if (coverageKind === "w04_turn_progress"
       && permits.at(-1)?.operationKind !== "f1.w04.transition"
-      && permits.at(-1)?.operationKind !== "f1.w13.turn_end" && !judgementWaitCommit) {
+      && permits.at(-1)?.operationKind !== "f1.w13.turn_end" && !judgementWaitCommit && !privateChoiceCommit) {
       return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
     }
     if (coverageKind === "w05_play"

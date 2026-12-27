@@ -252,6 +252,7 @@ export type CanonicalOperationKind =
   | "f1.w09.window_settle"
   | "f1.w09.harvest_step"
   | "f1.w09.target_hand"
+  | "f1.w09.private_choice"
   | "f1.w06.paid_hand_loss_restore"
   | "f1.w10.judgement_record"
   | "f1.w10.judgement_step"
@@ -486,6 +487,28 @@ export type CanonicalW09WindowSettleInput = {
   playerChanges: readonly { playerId: string; handJson?: string; judgementJson?: string; hp?: number }[];
 };
 
+/** A protected Guo Jia damage or Legacy choice. */
+export type CanonicalPrivateChoiceInput = {
+  kind: "w09_private_choice";
+  step: "attack_damage" | "legacy_open" | "legacy_decline" | "legacy_assign";
+  actorId: string;
+  tokenHash: string;
+  seed: string;
+  now: number;
+  assignments: readonly { cardId: string; recipientId: string }[];
+  expectedTurnSeat: number;
+  expectedTurnEpoch: number;
+  expectedPhase: string;
+  expectedPendingJson: string;
+  phase: string;
+  pendingJson: string | null;
+  deckJson: string;
+  discardJson: string;
+  logJson: string;
+  causalEnvelopeJson: string | null;
+  playerChanges: readonly { playerId: string; handJson: string; hp: number | null }[];
+};
+
 /** One actual Harvest selection or its due, server-owned completion. */
 export type CanonicalHarvestStepInput = {
   kind: "w09_harvest_step";
@@ -637,6 +660,7 @@ export type CanonicalOperationInput =
   | CanonicalW09WindowSettleInput
   | CanonicalHarvestStepInput
   | CanonicalTargetHandInput
+  | CanonicalPrivateChoiceInput
   | CanonicalW05StratagemRootInput
   | CanonicalW05StratagemContinueInput
   | CanonicalPaidHandLossRestoreInput
