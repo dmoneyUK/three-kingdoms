@@ -454,6 +454,55 @@ export function readCanonicalLightningResolution(snapshot: CanonicalSnapshot): b
     && record(changes[0])?.playerId === target.id && record(changes[0])?.amount === 3;
 }
 
+/** Verify the committed ordinary Eight Trigrams result before covering its permit. */
+export function readCanonicalEightTrigramsResolution(snapshot: CanonicalSnapshot): boolean {
+  const { room, protocol, players } = snapshot;
+  if (protocol.kind !== "protected" || !isCanonicalControl(protocol.control)
+    || protocol.control.lifecycle !== "active" || protocol.control.scheduler_initialized !== 1
+    || protocol.control.room_uuid !== room.id || room.write_protocol !== 1 || room.status !== "playing"
+    || room.turn_seat === null || !Number.isSafeInteger(room.turn_epoch) || room.turn_epoch < 1
+    || snapshot.scratchCount || snapshot.work.length || snapshot.scheduler !== null || snapshot.submissions.length
+    || !judgementRosterIsHumanOrControlledTest(snapshot)) return false;
+  const events = judgementLogRecords(room.log_json);
+  const locations = judgementCardLocations(snapshot);
+  if (!events || !locations) return false;
+  const reveal = events.findLast(event => event.judgement === true && event.action === "reveal");
+  if (!reveal || !checkpointCard(reveal.card) || reveal.presentation === false || reveal.privateToPlayerId) return false;
+  const presentation = record(reveal.publicJudgementPresentation);
+  const effects = Array.isArray(reveal.publicCardEffects) ? reveal.publicCardEffects : [];
+  const proof = effects.map(record).find(effect => effect?.effectId === "eight_trigrams_dodge");
+  const target = players.find(player => player.id === proof?.targetId && player.alive === 1);
+  const root = events.find(event => event.id === proof?.rootEventId);
+  const material = Array.isArray(proof?.materials) && proof.materials.length === 1 ? record(proof.materials[0]) : null;
+  if (!presentation || presentation.stage !== "FINAL" || presentation.purpose !== "eight_trigrams"
+    || presentation.judgementId !== reveal.id || presentation.targetId !== target?.id
+    || !proof || proof.semantics !== "PROVEN" || proof.eventId !== reveal.id || proof.activationOwnerId !== target?.id
+    || !target || !root || root.action !== "play" || !checkpointCard(root.card) || root.card.kind !== "Attack"
+    || root.resolutionId !== proof.rootResolutionId || !material || material.cardId !== reveal.card.id
+    || material.fromZone !== "DECK" || material.toZone !== "JUDGEMENT"
+    || !locations.some(location => location.zone === "DISCARD" && sameJudgementCard(location.card, reveal.card as Card))) return false;
+  const success = resolveJudgement(reveal.card, judgementResolutionFor("eight_trigrams")).status === "satisfied";
+  const last = events.at(-1);
+  if (!last || !players.some(player => player.seat === room.turn_seat && player.alive === 1)) return false;
+  if (success) return proof.outcome === "JUDGEMENT_SUCCEEDED_AS_DODGE" && proof.resultingCardKind === "Dodge"
+    && presentation.finalStatus === "satisfied" && ["play", "play-struck"].includes(room.phase ?? "")
+    && room.pending_json === null && room.causal_envelope_json === null && last.finalResult === true;
+  const pending = record(parse<unknown>(room.pending_json, null));
+  const attack = record(pending?.continuation);
+  const causal = record(pending?.causal);
+  const envelope = parseCausalEnvelope(room.causal_envelope_json);
+  const frame = envelope?.frames.find(item => item.frameId === causal?.frameId);
+  return proof.outcome === "JUDGEMENT_FAILED" && presentation.finalStatus === "unsatisfied"
+    && room.phase === "response" && pending?.kind === "response" && pending.actorId === target.id
+    && record(pending.requirement)?.kind === "dodge" && Array.isArray(pending.disabledProviderIds)
+    && pending.disabledProviderIds.includes("eight_trigrams_dodge") && pending.readyAfterEventId === last.id
+    && attack?.kind === "attack" && attack.targetId === target.id && attack.rootEventId === root.id
+    && players.some(player => player.id === attack.sourceId && player.seat === room.turn_seat && player.alive === 1)
+    && Boolean(envelope && causal && envelope.interactionId === causal.interactionId
+      && envelope.activeFrameId === causal.frameId && frame?.stage === "ATTACK_RESPONSE"
+      && frame.current.resolvingPlayerId === target.id);
+}
+
 /** Read the existing Guo Jia choice without creating a private checkpoint. */
 export function readCanonicalJudgementEffectiveWait(snapshot: CanonicalSnapshot): CanonicalPlayerRow | null {
   const { room, protocol, players } = snapshot;
