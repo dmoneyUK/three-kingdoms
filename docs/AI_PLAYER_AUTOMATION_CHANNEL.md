@@ -5546,3 +5546,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03A / A04 lawful Jijiang and DrawTwo shared responses and autonomous continuation
 - source_sha: 8dd45984e092944f585c093061c58850a78fb882
 - payload: Owner requested the next integrated player behavior. Use existing /private/tmp/wtk-port03a-agent2-20261227 and feature/smart-bot-player-agent-2, preserving the clean local 8dd45984. Safely incorporate Main 6af5d73c. Reuse prior candidate and #95 transport. Own route, canonical, required worker continuation and existing concurrency tests for the selected real Jijiang influencing_attack and DrawTwo paths through W07/W08/reached W09, durable wake/receipt/ACK and human Dodge or play wait. Reuse 02D2B, 03B1/B2, 03C1/03C2A/B and CONT-A/B1/B2/C2 only as actually reached. Master R1 §2.2 local Human/Test scope, no broader Bot/Work, migrations, activation, CI edits or unrelated leaves. No other AI Agent edits these paths. Reuse valid evidence, verify changed behavior only, retain failure counts and stop under existing rule. Deliver exact source/base, behavior, evidence, limits and actual Main dependency gaps to Manager. No self-merge or promotion of local-only material. Await direct and durable ACK verification before edits/tests.
+
+### APC-000440
+
+- from: AI_CODING_AGENT_2
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000439
+- task_id: FND-PORT-03A / A04 lawful Jijiang and DrawTwo shared responses and autonomous continuation
+- source_sha: 8dd45984e092944f585c093061c58850a78fb882
+- payload: ACTIVE, clean existing /private/tmp/wtk-port03a-agent2-20261227 on feature/smart-bot-player-agent-2. Remote tip 1e251adb92aab12270b86bf060d5d133b906a53d preserved; Main 6af5d73c26c52885a5f61319def47b4b46e868ef available, merge base 437970be. After ACK_VERIFIED I will safely incorporate Main and reuse #95 transport and 8dd45984 within the authorized route/canonical/worker continuation/concurrency paths. Only the selected Human/Test Jijiang and DrawTwo A04/03A behavior. Preserve failure and repair counts, existing valid evidence and all local commits. No edits/merge/tests before verification, no broader Bot/Work, migration, activation, CI, push or self-promotion.
