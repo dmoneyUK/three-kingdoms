@@ -5742,6 +5742,8 @@ export function buildCanonicalDelayedJudgementStep(snapshot: CanonicalSnapshot, 
       undefined, undefined, delayedJudgementId(command.seed, 2)).log;
   }
   if (target.hero !== "guo-jia" && judgement.purpose === "lightning") {
+    nextLog = attachPublicJudgementPresentation(nextLog, judgement,
+      publicJudgementPresentationRecord(judgement, "FINAL", finalCard, finalEventId, nextLog));
     const result = buildCanonicalLightningResolution(gameRoom, players, target, judgement, finalCard, finalEventId,
       nextLog, nextDiscard, envelope, command.seed);
     return result ? { ...base, phase: "draw", pendingJson: null, discardJson: JSON.stringify(result.discard),
