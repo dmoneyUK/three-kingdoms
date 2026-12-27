@@ -246,6 +246,7 @@ export type CanonicalOperationKind =
   | "f1.w11.frost_resume"
   | "f1.w11.axe"
   | "f1.w11.axe_resume"
+  | "f1.w05.yin_yang_choice"
   | "f1.w08.window_claim"
   | "f1.w09.window_settle"
   | "f1.w09.harvest_step"
@@ -315,7 +316,7 @@ export type CanonicalW04TransitionInput = {
 
 export type CanonicalW05PlayInput = {
   kind: "w05_play";
-  mode: "equipment" | "peach" | "attack" | "jijiang_dodge" | "ordinary_dodge";
+  mode: "equipment" | "peach" | "attack" | "jijiang_dodge" | "ordinary_dodge" | "yin_yang_dodge";
   actorId: string;
   tokenHash: string;
   actionRevision: string;
@@ -340,7 +341,7 @@ export type CanonicalW05PlayInput = {
 };
 
 export type CanonicalJijiangDamageInput = {
-  kind: "w11_jijiang_damage";
+  kind: "w11_jijiang_damage" | "w11_yin_yang_damage";
   actorId: string;
   tokenHash: string;
   actionRevision: string;
@@ -421,6 +422,16 @@ export type CanonicalAxeInput = {
   hp: number | null;
   logJson: string;
   causalEnvelopeJson: string | null;
+};
+
+export type CanonicalYinYangInput = {
+  kind: "w05_yin_yang_choice";
+  actorId: string; tokenHash: string; actionRevision: string;
+  expectedTurnSeat: number; expectedTurnEpoch: number; expectedPendingJson: string; observedAtMs: number;
+  sourceId: string; choice: "discard" | "draw"; cardId: string | null;
+  phase: "response"; pendingJson: string; deckJson: string; discardJson: string;
+  sourceHandJson: string; targetHandJson: string; logJson: string; causalEnvelopeJson: string;
+  ids: { event: string; notice: string; finish: string };
 };
 
 export type CanonicalW05InfluencingAttackInput = {
@@ -610,6 +621,7 @@ export type CanonicalOperationInput =
   | CanonicalKirinInput
   | CanonicalFrostSwordInput
   | CanonicalAxeInput
+  | CanonicalYinYangInput
   | CanonicalW05InfluencingAttackInput
   | CanonicalW08WindowClaimInput
   | CanonicalW09WindowSettleInput

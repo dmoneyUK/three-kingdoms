@@ -66,7 +66,8 @@ import { executeCanonicalDrawTransition } from "./canonical/draw";
 import { executeCanonicalPlayTransition } from "./canonical/play";
 import { readCanonicalKirin } from "./canonical/operations/attack-reactions";
 import { readCanonicalFrostSword, selectCanonicalFrostSwordHandCards, FROST_SWORD_PROVIDER } from "./canonical/operations/frost-sword";
-import type { CanonicalFrostSwordInput, CanonicalAxeInput } from "./canonical/contracts";
+import { YIN_YANG_PROVIDER, readCanonicalYinYang } from "./canonical/operations/yin-yang-swords";
+import type { CanonicalYinYangInput, CanonicalFrostSwordInput, CanonicalAxeInput } from "./canonical/contracts";
 import { AXE_PROVIDER, readCanonicalAxe, selectCanonicalAxeCards } from "./canonical/operations/rock-cleaving-axe";
 import type { CanonicalKirinInput } from "./canonical/contracts";
 import { executeCanonicalStratagemContinueTransition, executeCanonicalStratagemRootTransition } from "./canonical/operations/play-root";
@@ -6159,6 +6160,75 @@ async function commitCanonicalFrostSword(room: RoomRow, actor: PlayerRow, stage:
 
 /** Rebuild the selected physical Kirin transition from its exact protected snapshot.
  * The IDs are allocated once by the caller and are part of the registered intent. */
+export function buildCanonicalYinYang(snapshot: CanonicalSnapshot,
+  command: Pick<CanonicalYinYangInput, "actorId" | "tokenHash" | "actionRevision" | "observedAtMs" | "choice" | "cardId" | "ids">): CanonicalYinYangInput | null {
+  const bound = readCanonicalYinYang(snapshot);
+  const { room } = snapshot;
+  if (!bound || room.turn_seat === null || !room.pending_json || !room.causal_envelope_json) return null;
+  const { source, target, sourceHand, targetHand, deck, discard, pending, attack } = bound;
+  if (target.id !== command.actorId || target.token_hash !== command.tokenHash || !/^[0-9a-f]{64}$/.test(command.tokenHash)
+    || !command.actionRevision || command.actionRevision.length > 1024 || !Number.isSafeInteger(command.observedAtMs)
+    || command.observedAtMs < 0 || Object.values(command.ids).some(id => !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id))
+    || new Set(Object.values(command.ids)).size !== 3) return null;
+  const sourceRow = source as PlayerRow, targetRow = target as PlayerRow;
+  const players = snapshot.players as PlayerRow[];
+  const context = attackTargetedContext(sourceRow, targetRow, players);
+  const options = getTriggeredEffects(context);
+  if (options.length !== 1 || options[0]?.effectId !== YIN_YANG_PROVIDER) return null;
+  const index = targetHand.findIndex(c => c.id === command.cardId);
+  if (command.choice === "discard" ? index < 0 : command.cardId !== null) return null;
+  const execution = resolveTriggeredEffect(YIN_YANG_PROVIDER, context, {
+    choice: command.choice, cardKeys: command.choice === "discard" ? [`hand:${index}`] : [],
+  });
+  if (!execution || command.choice === "discard" && (execution.outcome.kind !== "target_discard"
+    || execution.outcome.targetCardId !== command.cardId) || command.choice === "draw" && execution.outcome.kind !== "attacker_draw") return null;
+  const root = publicRootLink(parse<string[]>(room.log_json, []), attack.rootEventId);
+  if (!root) return null;
+  let log = parse<string[]>(room.log_json, []);
+  const nextSource = [...sourceHand], nextDeck = [...deck], nextDiscard = [...discard];
+  let nextTarget = [...targetHand];
+  if (command.choice === "discard") {
+    const card = targetHand[index];
+    if (handLossTriggerTransition({ ...targetRow, hand_json: JSON.stringify(targetHand.filter(c => c.id !== card.id)) },
+      targetHand, targetHand.filter(c => c.id !== card.id),
+      { phase: "response", turnSeat: room.turn_seat, pending: null, log })) return null;
+    const materials = publicCardMaterials([card], [{ playerId: target.id, hand: targetHand, equipment: equipmentCards(targetRow) }], "DISCARD");
+    if (!materials) return null;
+    log = addCardEventWithPublicEffect(log, target.name, card, target.name, "discard", {
+      effectId: YIN_YANG_PROVIDER, effectClass: "EFFECT", activationOwnerId: source.id, materials,
+      source: { kind: "equipment", label: "Yin-Yang Swords", providerId: YIN_YANG_PROVIDER },
+      targetId: target.id, outcome: "TARGET_DISCARDED", ...root,
+    }, { actorId: target.id, publicZoneTransitions: publicDiscardTransitions(command.ids.event, targetRow, [card], root.rootEventId) }, command.ids.event).log;
+    nextTarget = targetHand.filter(c => c.id !== card.id); nextDiscard.push(card);
+  } else {
+    // The existing protected Attack proof requires its physical root in discard.
+    // A reshuffle could move that root, so keep that unproved boundary closed.
+    if (!nextDeck.length) return null;
+    const card = nextDeck.shift()!;
+    nextSource.push(card);
+    log = addPrivateHandArrivalEvent(log, sourceRow, card, { sourceZone: "deck", rootEventId: root.rootEventId,
+      rootResolutionId: root.rootResolutionId, interactionId: attack.causal?.interactionId, frameId: attack.causal?.frameId },
+      { action: "draw", eventId: command.ids.event, committedAt: command.observedAtMs });
+    const triggerFact = publicTriggerFactFor(pending, players, YIN_YANG_PROVIDER,
+      { kind: "attacker_draw" }, bound.envelope, room as RoomRow);
+    if (!triggerFact) return null;
+    const fact = withCommittedPublicTriggerOutcome({ ...triggerFact, rootEventId: root.rootEventId }, { outcomeLabel: "drew 1 card",
+      changes: [{ kind: "CARD_DRAWN", playerId: source.id, amount: 1, fromZone: "DECK", toZone: "HAND" }] });
+    log = addTriggeredEffectNotice(log, target.name, "Yin-Yang Swords", fact, command.ids.notice).log;
+  }
+  const notice = addLogWithId(log, `${source.name} plays Attack on ${target.name}. Action passes to ${target.name} for Dodge response.`,
+    undefined, undefined, command.ids.finish);
+  log = notice.log;
+  const nextPending = withPresentationBarrier(attackResponseDecision(attack, targetRow), log, notice.eventId);
+  return { kind: "w05_yin_yang_choice", actorId: target.id, tokenHash: command.tokenHash,
+    actionRevision: command.actionRevision, expectedTurnSeat: room.turn_seat, expectedTurnEpoch: room.turn_epoch,
+    expectedPendingJson: room.pending_json, observedAtMs: command.observedAtMs, sourceId: source.id,
+    choice: command.choice, cardId: command.cardId, phase: "response", pendingJson: serializePending(nextPending),
+    deckJson: JSON.stringify(nextDeck), discardJson: JSON.stringify(nextDiscard), sourceHandJson: JSON.stringify(nextSource),
+    targetHandJson: JSON.stringify(nextTarget), logJson: JSON.stringify(log), causalEnvelopeJson: room.causal_envelope_json,
+    ids: command.ids };
+}
+
 export function buildCanonicalKirin(snapshot: CanonicalSnapshot,
   command: Pick<CanonicalKirinInput, "stage" | "actorId" | "tokenHash" | "actionRevision" | "observedAtMs" | "mountId" | "ids">): CanonicalKirinInput | null {
   const stage = command.stage === "apply" || command.stage === "decline" ? "choice" : command.stage;
@@ -12676,7 +12746,9 @@ async function commitCanonicalResponse(input: {
       if (result.kind !== "committed") return json({ error: "That protected Kirin response could not be committed." }, result.status);
       return json({ room: await roomState(code, token) });
     }
-    if (liveRoom.write_protocol === 1 && canonicalResponseDeclined && continuation.origin === "triggered") {
+    const protectedYinYangResponse = liveRoom.write_protocol === 1 && continuation.origin === "card"
+      && source && equipmentCards(source).some(card => card.kind === "YinYangSwords");
+    if (liveRoom.write_protocol === 1 && canonicalResponseDeclined && (continuation.origin === "triggered" || protectedYinYangResponse)) {
       if (botContext || response.delegation || !source?.alive || !semanticTarget || semanticTarget.id !== me.id
         || continuation.requiredDodgeCount !== 1 || continuation.damageCards?.length !== 1
         || continuation.resumePlayerId !== source.id || !["play", "play-struck"].includes(continuation.resumePhase ?? "")) {
@@ -12706,7 +12778,7 @@ async function commitCanonicalResponse(input: {
       const roster = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(liveRoom.id).all<PlayerRow>();
       const result = await executeCanonicalPlayTransition(db as unknown as D1Database,
         (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO, liveRoom.id, liveRoom.code, {
-          kind: "w11_jijiang_damage", actorId: me.id, tokenHash: me.token_hash,
+          kind: protectedYinYangResponse ? "w11_yin_yang_damage" : "w11_jijiang_damage", actorId: me.id, tokenHash: me.token_hash,
           actionRevision: await actionRevisionFor(liveRoom, roster.results ?? [], me.id),
           expectedTurnSeat: liveRoom.turn_seat!, expectedTurnEpoch: liveRoom.turn_epoch,
           expectedPendingJson: liveRoom.pending_json!, observedAtMs: Date.now(),
@@ -12770,7 +12842,10 @@ async function commitCanonicalResponse(input: {
           const ordinaryDodge = continuation.origin === "card" && response?.delegation === undefined
             && response?.disabledProviderIds?.length === 1 && response.disabledProviderIds[0] === "eight_trigrams_dodge"
             && responseExecution?.providerId === "card" && responseExecution.playedAs === undefined;
-          if (botContext || continuation.origin !== "triggered" && !ordinaryDodge || !attackDodgeEvaluation?.proof
+          const yinYangDodge = protectedYinYangResponse && response?.delegation === undefined
+            && !response?.disabledProviderIds?.length && responseExecution?.providerId === "card"
+            && responseExecution.playedAs === undefined;
+          if (botContext || continuation.origin !== "triggered" && !ordinaryDodge && !yinYangDodge || !attackDodgeEvaluation?.proof
             || dodgeCards.length !== 1 || dodgeCards[0].kind !== "Dodge" || reopened || handLoss || next.pending
             || !next.clearEnvelope || liveRoom.turn_seat === null) {
             return json({ error: "That protected Dodge continuation is unavailable.", stale: true }, 409);
@@ -12779,7 +12854,7 @@ async function commitCanonicalResponse(input: {
           const actionRevision = await actionRevisionFor(liveRoom, roster.results ?? [], me.id);
           const result = await executeCanonicalPlayTransition(db as unknown as D1Database,
             (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO, liveRoom.id, liveRoom.code, {
-              kind: "w05_play", mode: ordinaryDodge ? "ordinary_dodge" : "jijiang_dodge", actorId: me.id, tokenHash: me.token_hash, actionRevision,
+              kind: "w05_play", mode: yinYangDodge ? "yin_yang_dodge" : ordinaryDodge ? "ordinary_dodge" : "jijiang_dodge", actorId: me.id, tokenHash: me.token_hash, actionRevision,
               expectedTurnSeat: liveRoom.turn_seat, expectedTurnEpoch: liveRoom.turn_epoch,
               expectedPhase: "response", expectedPendingJson: liveRoom.pending_json, observedAtMs: Date.now(),
               cardId: dodgeCards[0].id, targetId: null, attackProviderId: null,
@@ -16847,6 +16922,24 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       if (redirect && (!redirectOption || !redirectTarget || redirectTarget.id === source.id || redirectTarget.id === target.id || !redirectTargetIds.includes(redirectTarget.id) || !redirectCost)) {
         return json({ error: "The Deflection card or replacement target is no longer legal.", stale: true, room: await roomState(code, token) }, 409);
       }
+      if (liveRoom.write_protocol === 1) {
+        if (botContext || action !== "apply_trigger" || execution?.effectId !== YIN_YANG_PROVIDER
+          || (execution.outcome.kind !== "target_discard" && execution.outcome.kind !== "attacker_draw") || !liveRoom.pending_json) {
+          return json({ error: "That protected Attack-targeted choice is unavailable." }, 409);
+        }
+        const read = await readCanonicalSnapshot(env.DB, room.id, room.code);
+        if (read.kind !== "snapshot" || read.snapshot.protocol.kind !== "protected") return json({ error: "The protected choice could not be read." }, 503);
+        const revision = await actionRevisionFor(liveRoom, players, me.id);
+        const input = buildCanonicalYinYang(read.snapshot, { actorId: me.id, tokenHash, actionRevision: revision,
+          observedAtMs: Date.now(), choice: execution.outcome.kind === "target_discard" ? "discard" : "draw",
+          cardId: execution.outcome.kind === "target_discard" ? execution.outcome.targetCardId : null,
+          ids: { event: crypto.randomUUID(), notice: crypto.randomUUID(), finish: crypto.randomUUID() } });
+        if (!input) return json({ error: "That protected choice is no longer available." }, 409);
+        const result = await executeCanonicalPlayTransition(env.DB, (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO,
+          room.id, room.code, input);
+        return result.kind === "committed" ? json({ room: await roomState(code, token) })
+          : json({ error: "The protected choice could not be safely confirmed." }, result.status);
+      }
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That target decision has already moved on.", stale: true, room: await roomState(code, token) }, 409);
       recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
@@ -18663,7 +18756,10 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         }
         const target = targets[0];
         const protectedPlay = liveRoom.write_protocol === 1;
-        if (protectedPlay && (targets.length !== 1 || attackTargetedOptions(me, target, [], players).length > 0)) {
+        const protectedTargetOptions = protectedPlay ? attackTargetedOptions(me, target, [], players) : [];
+        const protectedYinYang = protectedTargetOptions.length === 1 && protectedTargetOptions[0]?.effectId === YIN_YANG_PROVIDER
+          && card.kind === "Attack" && !attackCardProvider && attackDodgeCount(me) === 1 && !hasBlueSteelSword(me);
+        if (protectedPlay && (targets.length !== 1 || protectedTargetOptions.length > 0 && !protectedYinYang)) {
           return json({ error: "This Attack continuation is held until its optional target effect is supported." }, 503);
         }
         if (!protectedPlay && !await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
@@ -18701,7 +18797,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         const targetedActor = attackTargetedActor(me, target, [], players);
         let attackState: CausalRoomState & { discard: Card[] };
         if (targetedActor) {
-          if (protectedPlay) return json({ error: "This Attack-targeted response is held until its optional effect is supported." }, 503);
+          if (protectedPlay && (!protectedYinYang || targetedActor.id !== target.id)) return json({ error: "This Attack-targeted response is held until its optional effect is supported." }, 503);
           const targeted = addLogWithId(log, `${me.name}'s Attack-targeted abilities open for ${target.name}.`);
           const pending = attackTargetedPending(declaration, targetedActor, targeted.log, targeted.eventId);
           attackState = { phase: "response", pending, discard, log: targeted.log, causalEnvelope: envelope };
