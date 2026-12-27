@@ -85,7 +85,9 @@ export type RoomCommandGatewayOptions<TRoom extends RoomSessionRoom> = {
   /** A selected DrawTwo response must be followed by the current viewer's clocked GET. */
   canRefreshLocalDrawTwoFromPost?: (current: TRoom, room: TRoom, view: RoomSessionView) => boolean;
   canRefreshLocalGuoJiaFromPost?: (current: TRoom, room: TRoom, view: RoomSessionView) => boolean;
+  canRefreshLocalEightTrigramsFromPost?: (current: TRoom, room: TRoom, view: RoomSessionView, action: string, providerId: unknown) => boolean;
   allowLegacyDrawTwoRead?: (room: TRoom | null | undefined) => boolean;
+  allowLegacyEightTrigramsRead?: (room: TRoom | null | undefined) => boolean;
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
   timeoutMs?: number;
@@ -154,7 +156,9 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
   private readonly canRefreshLocalJijiangDamageFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalJijiangDamageFromPost"];
   private readonly canRefreshLocalDrawTwoFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalDrawTwoFromPost"];
   private readonly canRefreshLocalGuoJiaFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalGuoJiaFromPost"];
+  private readonly canRefreshLocalEightTrigramsFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalEightTrigramsFromPost"];
   private readonly allowLegacyDrawTwoRead: RoomCommandGatewayOptions<TRoom>["allowLegacyDrawTwoRead"];
+  private readonly allowLegacyEightTrigramsRead: RoomCommandGatewayOptions<TRoom>["allowLegacyEightTrigramsRead"];
   private readonly setTimer: typeof setTimeout;
   private readonly clearTimer: typeof clearTimeout;
   private readonly timeoutMs: number;
@@ -173,7 +177,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
   private testController = false;
   private validator: AcceptedRoomReadBody | null = null;
   private coherentResult: { epoch: number; instance: string; revision: string } | null = null;
-  private legacyDrawTwoEpoch: number | null = null;
+  private legacyLocalReadEpoch: number | null = null;
   private visible = true;
   private visibilityGeneration = 0;
 
@@ -190,7 +194,9 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.canRefreshLocalJijiangDamageFromPost = options.canRefreshLocalJijiangDamageFromPost;
     this.canRefreshLocalDrawTwoFromPost = options.canRefreshLocalDrawTwoFromPost;
     this.canRefreshLocalGuoJiaFromPost = options.canRefreshLocalGuoJiaFromPost;
+    this.canRefreshLocalEightTrigramsFromPost = options.canRefreshLocalEightTrigramsFromPost;
     this.allowLegacyDrawTwoRead = options.allowLegacyDrawTwoRead;
+    this.allowLegacyEightTrigramsRead = options.allowLegacyEightTrigramsRead;
     this.setTimer = options.setTimer ?? ((handler, timeout, ...args) => globalThis.setTimeout(handler, timeout, ...args));
     this.clearTimer = options.clearTimer ?? ((timer) => globalThis.clearTimeout(timer));
     this.timeoutMs = options.timeoutMs ?? 15_000;
@@ -202,7 +208,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
 
   private readMode(room?: TRoom | null): RoomReadCapability | undefined {
     const mode = typeof this.readCapability === "function" ? this.readCapability(room) : this.readCapability;
-    if (mode === "local-coherent" && this.legacyDrawTwoEpoch === this.session?.epoch) return undefined;
+    if (mode === "local-coherent" && this.legacyLocalReadEpoch === this.session?.epoch) return undefined;
     if (mode) return mode;
     const result = this.coherentResult;
     if (result && this.session?.epoch === result.epoch && this.session.instance === result.instance
@@ -329,7 +335,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.generation = 0;
     this.session = { code: capture.code, token: capture.token, viewerId: capture.viewerId, epoch: this.epoch, instance };
     this.coherentResult = null;
-    this.legacyDrawTwoEpoch = null;
+    this.legacyLocalReadEpoch = null;
     const current = { ...this.session, generation: this.generation, dispatchedAt: capture.dispatchedAt };
     // Synchronous session and Store listeners can reenter refresh under the new epoch.
     flight.transitionKey = this.requestKey(current);
@@ -362,7 +368,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.generation = 0;
     this.session = { code, token, viewerId, epoch: this.epoch, instance: null };
     this.coherentResult = null;
-    this.legacyDrawTwoEpoch = null;
+    this.legacyLocalReadEpoch = null;
     this.validator = null;
     this.needsFreshSync = Boolean(token);
     this.pollRecovery.reset();
@@ -640,12 +646,12 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
               }
             }
             const room = this.normalize(payload);
-            // An unbound local DrawTwo probe can reach a legacy room. Its
+            // An unbound local probe can reach a legacy room. Its
             // authenticated body remains usable without a negotiated clock.
             if (scope && mode === "local-coherent" && !capture.instance && response.status === 200
               && room?.code === capture.code && room.meId === capture.viewerId
-              && this.allowLegacyDrawTwoRead?.(room)) {
-              this.legacyDrawTwoEpoch = capture.epoch;
+              && (this.allowLegacyDrawTwoRead?.(room) || this.allowLegacyEightTrigramsRead?.(room))) {
+              this.legacyLocalReadEpoch = capture.epoch;
               return await this.publishLegacyRead(capture, room, response.status, diagnostic);
             }
             if (scope && mode === "local-coherent" && this.readMode(room) === "local-coherent") {
@@ -994,18 +1000,26 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
           && (room.meId === capture.viewerId || Boolean(isTestController && room.isTestController))
           && targetViewer === capture.viewerId && nextToken === capture.token && !write?.conflicted
           && Boolean(input.room && this.canRefreshLocalGuoJiaFromPost?.(input.room, room, this.view));
-        if (deferResult || deferSelectedDodgeHint || deferSelectedDrawTwo || deferSelectedJijiangDamage || deferSelectedGuoJia) {
+        const deferSelectedEightTrigrams = (action === "decline_response" || action === "respond"
+          && (input.extra?.providerId === "eight_trigrams_dodge" || input.extra?.providerId === "card"))
+          && raw.stale !== true && hadLocalCoherentRead && Boolean(capture.instance && capture.viewerId)
+          && Boolean(input.room && input.room.code === capture.code && input.room.meId === capture.viewerId)
+          && room.status === "playing" && room.code === capture.code
+          && (room.meId === capture.viewerId || Boolean(isTestController && room.isTestController))
+          && targetViewer === capture.viewerId && nextToken === capture.token && !write?.conflicted
+          && Boolean(input.room && this.canRefreshLocalEightTrigramsFromPost?.(input.room, room, this.view, action, input.extra?.providerId));
+        if (deferResult || deferSelectedDodgeHint || deferSelectedDrawTwo || deferSelectedJijiangDamage || deferSelectedGuoJia || deferSelectedEightTrigrams) {
           // Only the authorized fresh GET may publish the successor and its clock.
           publishRoom = false;
           shouldRefresh = true;
         }
         const retireInstance = Boolean(capture.instance && this.readMode(room) !== "v1"
-          && !deferResult && !deferSelectedDodgeHint && !deferSelectedDrawTwo && !deferSelectedJijiangDamage && !deferSelectedGuoJia);
+          && !deferResult && !deferSelectedDodgeHint && !deferSelectedDrawTwo && !deferSelectedJijiangDamage && !deferSelectedGuoJia && !deferSelectedEightTrigrams);
         if (targetViewer !== capture.viewerId || nextToken !== capture.token || bootstrap || retireInstance) {
           const changed = this.activateSession(room.code, nextToken, targetViewer ?? (bootstrap ? room.meId : capture.viewerId), retireInstance);
           capture = { ...changed, generation: this.generation, dispatchedAt: this.now() };
         }
-        if (!deferSelectedDodgeHint && !deferSelectedDrawTwo && !deferSelectedJijiangDamage && !deferSelectedGuoJia) this.testController = Boolean(room.isTestController);
+        if (!deferSelectedDodgeHint && !deferSelectedDrawTwo && !deferSelectedJijiangDamage && !deferSelectedGuoJia && !deferSelectedEightTrigrams) this.testController = Boolean(room.isTestController);
 
         const activeWrites = this.writesByRoom.get(write?.roomCode ?? capture.code);
         if (write?.conflicted || (activeWrites?.size ?? 0) > 1) {
@@ -1078,7 +1092,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.abortReads();
     this.session = null;
     this.coherentResult = null;
-    this.legacyDrawTwoEpoch = null;
+    this.legacyLocalReadEpoch = null;
     this.validator = null;
     this.epoch += 1;
     this.generation = 0;
@@ -1098,7 +1112,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.abortReads();
     this.session = null;
     this.coherentResult = null;
-    this.legacyDrawTwoEpoch = null;
+    this.legacyLocalReadEpoch = null;
     this.clearReadValidation();
     this.epoch += 1;
     this.generation = 0;

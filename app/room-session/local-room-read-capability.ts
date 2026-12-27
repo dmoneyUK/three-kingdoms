@@ -182,11 +182,120 @@ export function isLocalJijiangDodgeSuccessor(current: Room | null, candidate: Ro
     && Boolean(proof.rootResolutionId) && proof.responseResolutionId === proof.rootResolutionId;
 }
 
+/** Only an ordinary, publicly proven Attack against this viewer can select the local armor flow. */
+function localEightTrigramsRoot(room: Room | null) {
+  if (!localReadEnabled() || room?.status !== "playing"
+    || !room.players.some((player) => player.id === room.meId && !player.isBot)) return null;
+  const action = room.currentAction;
+  const snapshot = room.presentationSnapshot;
+  const root = snapshot?.rootAction;
+  if (action?.kind !== "response" || action.requirement !== "dodge" || action.actorId !== room.meId
+    || !action.legalActions.some((value) => value === "respond" || value === "decline_response")
+    || root?.semantics !== "PROVEN" || root.action !== "ATTACK" || !("physicalCardKind" in root)
+    || root.physicalCardKind !== "Attack" || root.playedAs !== undefined || root.targetId !== room.meId
+    || !root.sourceId || root.sourceId === root.targetId || root.physicalActorId && root.physicalActorId !== root.sourceId
+    || !root.rootEventId || !root.interactionId || !root.rootFrameId
+    || root.interactionId !== snapshot?.identity?.interactionId || root.checkpointId !== snapshot?.identity?.checkpointId) return null;
+  const events = room.timeline.filter((event) => event.id === root.rootEventId);
+  const event = events[0];
+  if (events.length !== 1 || event.type !== "card" || event.action !== "play" || event.presentation === false
+    || event.privateToPlayerId || event.playedAs !== undefined || event.card.kind !== "Attack" || !event.resolutionId) return null;
+  return { root, resolutionId: event.resolutionId };
+}
+
+function localEightTrigramsJudgement(room: Room, attack: NonNullable<ReturnType<typeof localEightTrigramsRoot>>) {
+  const { root, resolutionId } = attack;
+  const snapshot = room.presentationSnapshot;
+  const judgements = snapshot?.publicJudgementPresentations?.filter((fact) => fact.semantics === "PROVEN"
+    && fact.visibility === "PUBLIC" && fact.status === "FINAL" && fact.purpose === "eight_trigrams"
+    && fact.continuationKind === "response" && fact.targetId === root.targetId && fact.judgingPlayerId === root.targetId
+    && fact.originatingAction?.eventId === root.rootEventId && fact.originatingAction.resolutionId === resolutionId
+    && fact.causal?.interactionId === root.interactionId && fact.causal.frameId === root.rootFrameId
+    && Boolean(fact.eventId && fact.effectiveCard?.id)) ?? [];
+  if (judgements.length !== 1) return null;
+  const judgement = judgements[0];
+  const effects = snapshot?.publicCardEffects.filter((effect) => effect.semantics === "PROVEN"
+    && effect.effectId === "eight_trigrams_dodge" && effect.effectClass === "JUDGEMENT"
+    && effect.eventId === judgement.eventId && effect.activationOwnerId === root.targetId && effect.targetId === root.targetId
+    && effect.rootEventId === root.rootEventId && effect.rootResolutionId === resolutionId
+    && effect.materials.length === 1 && effect.materials[0].cardId === judgement.effectiveCard.id
+    && effect.cards.length === 1 && effect.cards[0].id === judgement.effectiveCard.id
+    && effect.cards[0].kind === judgement.effectiveCard.kind && effect.cards[0].suit === judgement.effectiveCard.suit
+    && effect.cards[0].rank === judgement.effectiveCard.rank) ?? [];
+  if (effects.length !== 1) return null;
+  const effect = effects[0];
+  if (judgement.judgementStatus === "satisfied" && effect.resultingCardKind === "Dodge"
+    && effect.outcome === "JUDGEMENT_SUCCEEDED_AS_DODGE") return "satisfied" as const;
+  if (judgement.judgementStatus === "unsatisfied" && effect.resultingCardKind === undefined
+    && effect.outcome === "JUDGEMENT_FAILED") return "unsatisfied" as const;
+  return null;
+}
+
+export function isLocalEightTrigramsWindow(room: Room | null): boolean {
+  const attack = localEightTrigramsRoot(room);
+  if (!room || !attack) return false;
+  const action = room.currentAction;
+  return Boolean(action?.legalActions.includes("respond") && action.options?.some((option) =>
+    option.providerId === "eight_trigrams_dodge" && option.satisfies === "dodge"))
+    || localEightTrigramsJudgement(room, attack) === "unsatisfied";
+}
+
+/** The POST is a hint; only the current viewer's authorized clocked GET can publish the judgement. */
+export function isLocalEightTrigramsPostHint(current: Room | null, candidate: Room): boolean {
+  return Boolean(current && isLocalEightTrigramsWindow(current)
+    && current.currentAction?.options?.some((option) => option.providerId === "eight_trigrams_dodge")
+    && candidate.code === current.code && candidate.status === "playing"
+    && (candidate.meId === current.meId || current.isTestController && candidate.isTestController));
+}
+
+export function isLocalEightTrigramsResponsePostHint(current: Room | null, candidate: Room): boolean {
+  const attack = localEightTrigramsRoot(current);
+  return Boolean(current && attack && localEightTrigramsJudgement(current, attack) === "unsatisfied"
+    && candidate.code === current.code && candidate.status === "playing"
+    && (candidate.meId === current.meId || current.isTestController && candidate.isTestController));
+}
+
+export function isLocalEightTrigramsSuccessor(current: Room | null, candidate: Room): boolean {
+  const attack = localEightTrigramsRoot(current);
+  if (!current || !attack || !isLocalEightTrigramsPostHint(current, candidate) || candidate.meId !== current.meId
+    || !current.currentAction?.options?.some((option) => option.providerId === "eight_trigrams_dodge")
+    || !candidate.actionRevision || candidate.actionRevision === current.actionRevision) return false;
+  const outcome = localEightTrigramsJudgement(candidate, attack);
+  if (outcome === "satisfied") return candidate.currentAction?.kind === "turn" && candidate.currentAction.actorId === attack.root.sourceId;
+  const next = localEightTrigramsRoot(candidate);
+  return outcome === "unsatisfied" && Boolean(next && next.root.rootEventId === attack.root.rootEventId
+    && next.root.interactionId === attack.root.interactionId && next.root.rootFrameId === attack.root.rootFrameId
+    && next.root.sourceId === attack.root.sourceId && next.root.targetId === attack.root.targetId
+    && next.resolutionId === attack.resolutionId);
+}
+
+/** After a failed judgement, a physical Dodge or a proven hit uses the same clocked read barrier. */
+export function isLocalEightTrigramsResponseSuccessor(current: Room | null, candidate: Room): boolean {
+  const attack = localEightTrigramsRoot(current);
+  if (!current || !attack || localEightTrigramsJudgement(current, attack) !== "unsatisfied"
+    || candidate.code !== current.code || candidate.meId !== current.meId || candidate.status !== "playing"
+    || !candidate.actionRevision || candidate.actionRevision === current.actionRevision
+    || candidate.currentAction?.kind !== "turn" || candidate.currentAction.actorId !== attack.root.sourceId) return false;
+  const { root, resolutionId } = attack;
+  const dodges = candidate.presentationSnapshot?.attackDodgeResponses?.filter((proof) => proof.rootEventId === root.rootEventId) ?? [];
+  const dodge = dodges[0];
+  if (dodges.length === 1 && dodge.semantics === "PROVEN" && dodge.counterRelation === "BLOCKS_TARGET_EFFECT"
+    && dodge.interactionId === root.interactionId && dodge.rootFrameId === root.rootFrameId && dodge.rootResolutionId === resolutionId
+    && dodge.rootSourceId === root.sourceId && dodge.targetId === root.targetId && dodge.responseActorId === root.targetId
+    && dodge.rootCardKind === "Attack" && dodge.responseCardKind === "Dodge" && !dodge.entourage
+    && dodge.responsePhysicalCardKind === undefined && dodge.responsePlayedAs === undefined && dodge.responseConversionEffectId === undefined
+    && Boolean(dodge.responseEventId) && dodge.responseResolutionId === resolutionId) return true;
+  const hits = candidate.presentationSnapshot?.attackHitSettlements.filter((proof) => proof.rootEventId === root.rootEventId) ?? [];
+  const hit = hits[0];
+  return hits.length === 1 && hit.semantics === "PROVEN" && hit.outcome === "ATTACK_DAMAGE_APPLIED"
+    && Boolean(hit.eventId) && hit.rootResolutionId === resolutionId && hit.sourceId === root.sourceId && hit.targetId === root.targetId;
+}
+
 export function localRoomReadCapability(room: Room | null): "v1" | "local-coherent" | undefined {
   if (!localReadEnabled()) return undefined;
   if (room?.status === "lobby" && !room.isTestRoom && !room.isTestController) return "v1";
   if (room?.status !== "playing") return undefined;
-  if (localGuoJiaJudgement(room) || localGuoJiaArrival(room)) return "local-coherent";
+  if (localGuoJiaJudgement(room) || localGuoJiaArrival(room) || isLocalEightTrigramsWindow(room)) return "local-coherent";
   const window = room.presentationV2?.sharedResponseWindow ?? room.presentationSnapshot?.sharedResponseWindow;
   return window?.mode === "INFLUENCING_ATTACK" || isLocalJijiangDodge(room) || isLocalJijiangDodgeDecline(room)
     || isLocalDrawTwoNegation(room) ? "local-coherent" : undefined;
