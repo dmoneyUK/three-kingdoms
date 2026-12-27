@@ -919,7 +919,12 @@ registerProtectedStratagemTest("FND-PORT-03D1 protected Bumper Harvest resolves 
   assert.equal(choices, 3, "the remaining seats each chose once");
   assert.equal(JSON.stringify(protectedRoomCardIds(game.roomId)) === JSON.stringify(inventory), true,
     "the root, Negation and all revealed cards remain in exactly one physical zone");
-  const after = control();
+  // Completion is visible before the server-owned receipt is acknowledged.
+  let after = control();
+  for (let attempt = 0; (after.reserved !== after.sealed || after.sealed !== after.acked) && attempt < 200; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 75));
+    after = control();
+  }
   assert.ok(after.s > before.s && after.p > before.p);
   assert.equal(after.reserved === after.sealed && after.sealed === after.acked, true, "all receipts are acknowledged");
   assert.equal(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(game.roomId)}`), "0");
