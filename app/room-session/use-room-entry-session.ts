@@ -3,7 +3,7 @@ import type { GameplayAction } from "../../game/protocol.js";
 import { runSharedResponseExpiryAttempt } from "../../game/shared-response-expiry";
 import { shouldAcceptPublicPresentationTurn, type PublicPresentationTurnViewer } from "../../game/public-presentation-turn";
 import type { Room } from "./room-contracts";
-import { localRoomReadCapability } from "./local-room-read-capability";
+import { isLocalDrawTwoNegation, localRoomReadCapability } from "./local-room-read-capability";
 import { resolveTestControllerHeroViewer, RoomCommandGateway, type RoomSessionView, type TestControllerHeroViewerReturn } from "./room-command-gateway";
 import { RoomSessionStore, useRoomActionClock, type RoomActionClock } from "./room-session-store";
 import { reducePublicGameHistory } from "./public-game-history";
@@ -99,6 +99,11 @@ export function useRoomEntrySession(): RoomEntrySession {
   const [gateway] = useState(() => {
     return new RoomCommandGateway<Room>({
       readCapability: (candidate) => localRoomReadCapability(candidate ?? roomSessionStore.getSnapshot()),
+      retainLocalCoherentResult: (candidate) => {
+        const current = roomSessionStore.getSnapshot();
+        return isLocalDrawTwoNegation(current) && candidate.currentAction?.kind === "turn"
+          && candidate.currentAction.actorId === current?.presentationSnapshot?.reactionChain?.rootCard?.sourceId;
+      },
     });
   });
   useLayoutEffect(() => {
@@ -140,7 +145,7 @@ export function useRoomEntrySession(): RoomEntrySession {
       onSavedName: (savedName) => { if (savedName) setName(savedName); },
       trace: (event, data) => recordAttackDodgeUxTrace(event, data),
       traceId: () => getAttackDodgeUxTraceId(),
-      readTraceId: () => localRoomReadCapability(roomSessionStore.getSnapshot())
+      readTraceId: () => localRoomReadCapability(roomSessionStore.getSnapshot()) || gateway.hasLocalCoherentResult
         ? null : getAttackDodgeUxTraceId(),
       onServerDiagnostic: (diagnostic, diagnosticRoom, sessionToken, source) => {
         if (!diagnosticRoom) return;
