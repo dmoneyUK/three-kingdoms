@@ -4763,3 +4763,171 @@ if (process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL) {
 
   });
 }
+
+registerProtectedRuntimeTest("FND-PORT-03D3 protected delayed Judgement resumes after real responses and card destinations", {
+  timeout: 120_000,
+}, async () => {
+  // RationsDepleted is a compatibility-only card and is absent from the Standard deck.
+  // The protected lobby can issue only physical Standard cards.
+  const equipment = [
+    ["ZhugeCrossbow", "NioShield", "HexMark"],
+    ["BlueSteelSword", "EightTrigrams", "RedHare"],
+    ["YinYangSwords", "EightTrigrams", "PurpleBay"],
+    ["FrostSword", "Shadowrunner", "FerganaSteed"],
+  ];
+  for (const kind of ["Overindulgence", "Lightning"]) {
+    const created = await protectedRoomPost("create-protected-lobby", { hostName: "FND-PORT-03D3" }, { localCanonical: true });
+    assert.equal(created.status, 201);
+    const room = { code: created.data.room.code, token: created.data.token,
+      roomUuid: query(`SELECT id FROM rooms WHERE code=${quote(created.data.room.code)}`) };
+    assert.equal((await protectedRoomPost("add_test_players", { code: room.code, token: room.token, count: 3, name: "FND-PORT-03D3" })).status, 200);
+    assert.equal((await protectedRoomPost("enable_test_room", { code: room.code, token: room.token })).status, 200);
+    const holderSeats = new Set(kind === "Lightning" ? [0, 2] : [0, 1, 2]);
+    const handsBySeat = Object.fromEntries(equipment.map((cards, seat) => [seat, [...cards, holderSeats.has(seat) ? kind : "Peach"]]));
+    assert.equal((await protectedRoomPost("configure_test_hands", { code: room.code, token: room.token,
+      presetId: "custom", handsBySeat, expectedRevision: 0 })).status, 200);
+    assert.equal((await protectedRoomPost("start", { code: room.code, token: room.token })).status, 200);
+    const roster = JSON.parse(query(`SELECT json_group_array(json_object('id',id,'seat',seat,'role',role))
+      FROM (SELECT * FROM players WHERE room_id=${quote(room.roomUuid)} AND seat >= 0 ORDER BY seat)`));
+    const lord = roster.find(player => player.role === "Lord");
+    assert.ok(lord);
+    const order = [...roster.filter(player => player.seat >= lord.seat), ...roster.filter(player => player.seat < lord.seat)];
+    const source = order.find(player => holderSeats.has(player.seat));
+    assert.ok(source);
+    const sourceIndex = order.indexOf(source);
+    const guo = kind === "Lightning" ? source : order[(sourceIndex + 1) % order.length];
+    const sima = kind === "Lightning"
+      ? [...order].reverse().find(player => !holderSeats.has(player.seat) && player.role !== "Lord" && player.id !== guo.id)
+      : [...order].reverse().find(player => player.id !== source.id && player.id !== guo.id && !holderSeats.has(player.seat))
+        ?? [...order].reverse().find(player => player.id !== source.id && player.id !== guo.id);
+    assert.ok(sima);
+    const heroes = new Map([[guo.id, "guo-jia"], [sima.id, "simayi"]]);
+    const otherHeroes = ["cao-cao", "zhao-yun"];
+    for (const player of roster) if (!heroes.has(player.id)) heroes.set(player.id, otherHeroes.shift());
+    while (query(`SELECT status FROM rooms WHERE id=${quote(room.roomUuid)}`) === "heroes") {
+      const selector = JSON.parse(query(`SELECT json_object('id',id) FROM players WHERE room_id=${quote(room.roomUuid)}
+        AND seat >= 0 AND hero IS NULL ORDER BY CASE WHEN role='Lord' THEN 0 ELSE 1 END,seat LIMIT 1`));
+      assert.equal((await protectedRoomActAs("choose_hero", room, selector.id, { heroId: heroes.get(selector.id) })).status, 200);
+    }
+    const readRoom = () => JSON.parse(query(`SELECT json_object('phase',phase,'seat',turn_seat,'epoch',turn_epoch,'pending',pending_json)
+      FROM rooms WHERE id=${quote(room.roomUuid)}`));
+    const readHand = id => JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(id)}`));
+    const control = () => JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+      'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through)
+      FROM canonical_room_control WHERE room_uuid=${quote(room.roomUuid)}`));
+    const passWindow = async () => {
+      const pending = JSON.parse(readRoom().pending ?? "null");
+      if (pending?.kind !== "negation_window") return;
+      for (const id of pending.seatOrderPlayerIds) {
+        assert.equal((await protectedRoomActAs("decline_response", room, id)).status, 200);
+      }
+      for (let i = 0; i < 400 && JSON.parse(readRoom().pending ?? "null")?.windowId === pending.windowId; i++) {
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      assert.notEqual(JSON.parse(readRoom().pending ?? "null")?.windowId, pending.windowId);
+    };
+    const waitView = async (id, predicate) => {
+      for (let i = 0; i < 400; i++) {
+        const view = await state(room.code, room.token, false, id);
+        if (view.status === 200 && predicate(view.data)) return view.data;
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      assert.fail("The protected judgement did not reach the expected action.");
+    };
+    const before = control();
+    const equippedActors = new Set();
+    let placedId;
+    // Advance through actual turns. Equipment is played through the same protected
+    // route so no turn in this bounded example requires a discard.
+    for (let turn = 0; turn <= 5; turn++) {
+      const current = readRoom();
+      const actor = roster.find(player => player.seat === current.seat);
+      assert.ok(actor);
+      if (actor.id === guo.id && placedId) {
+        assert.equal((await protectedRoomActAs("draw", room, actor.id)).status, 200);
+        await passWindow();
+        const replaceView = await state(room.code, room.token, false, sima.id);
+        assert.ok(replaceView.data.currentAction?.triggerOptions?.some(option => option.effectId === "sima_yi_guicai"));
+        const replacement = readHand(sima.id).find(card => kind !== "Lightning"
+          || !(card.suit === "♠" && Number.parseInt(card.rank, 10) >= 2 && Number.parseInt(card.rank, 10) <= 9));
+        assert.ok(replacement);
+        assert.equal((await protectedRoomActAs("trigger", room, sima.id, { providerId: "sima_yi_guicai", cardId: replacement.id })).status, 200);
+        const choice = await waitView(guo.id, view => view.currentAction?.triggerEvent === "judgement_effective");
+        assert.ok(choice);
+        const judgementResult = JSON.parse(readRoom().pending ?? "null")?.continuation?.result;
+        assert.ok(judgementResult === "satisfied" || judgementResult === "unsatisfied");
+        const handBeforeChoice = readHand(guo.id).length;
+        assert.equal((await protectedRoomActAs(kind === "Lightning" ? "decline_trigger" : "trigger", room, guo.id,
+          kind === "Lightning" ? {} : { providerId: "guo_jia_jealousy_of_god" })).status, 200);
+        const readyForTurn = view => !view.pending && (view.phase === "play" || view.phase === "play-struck" || view.phase === "discard");
+        let resumed = await waitView(guo.id, view => readyForTurn(view) || view.currentAction?.triggerEvent === "draw_phase");
+        if (resumed.currentAction?.triggerEvent === "draw_phase") {
+          assert.ok(resumed.currentAction.legalActions?.includes("decline_trigger"));
+          assert.equal((await protectedRoomActAs("decline_trigger", room, guo.id)).status, 200);
+          resumed = await waitView(guo.id, readyForTurn);
+        }
+        assert.ok(resumed);
+        assert.equal(readRoom().phase, kind === "Overindulgence" && judgementResult === "unsatisfied" ? "discard" : "play");
+        assert.equal(readHand(guo.id).length, handBeforeChoice + 2 + (kind === "Lightning" ? 0 : 1));
+        assert.equal(roomCardCount(room.code, replacement.id), 1);
+        const destinations = Number(query(`SELECT COUNT(*) FROM players,json_each(players.judgement_json)
+          WHERE players.room_id=${quote(room.roomUuid)} AND json_extract(json_each.value,'$.id')=${quote(placedId)}`));
+        assert.equal(roomCardCount(room.code, placedId) + destinations, 1);
+        const after = control();
+        assert.ok(after.s > before.s && after.p > before.p && after.acked === after.reserved && after.sealed === after.reserved);
+        assert.equal(Number(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(room.roomUuid)}`)), 0);
+        assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(room.roomUuid)}`)), 0);
+        break;
+      }
+      if (current.phase === "draw") assert.equal((await protectedRoomActAs("draw", room, actor.id)).status, 200);
+      assert.equal(readRoom().phase, "play");
+      if (!equippedActors.has(actor.id)) {
+        for (const gear of equipment[actor.seat]) {
+          const card = readHand(actor.id).find(item => item.kind === gear);
+          assert.ok(card);
+          assert.equal((await protectedRoomActAs("play_card", room, actor.id, { cardId: card.id })).status, 200);
+        }
+        equippedActors.add(actor.id);
+      }
+      if (actor.id === source.id && !placedId) {
+        const card = readHand(actor.id).find(item => item.kind === kind);
+        assert.ok(card);
+        placedId = card.id;
+        assert.equal((await protectedRoomActAs("play_card", room, actor.id, { cardId: card.id, targetId: guo.id })).status, 200);
+        await passWindow();
+      }
+      const turnEvidence = () => {
+        const row = JSON.parse(query(`SELECT json_object('phase',r.phase,'seat',r.turn_seat,
+          'pendingKind',CASE WHEN json_valid(r.pending_json) THEN json_extract(r.pending_json,'$.kind') END,
+          'handCount',CASE WHEN json_valid(p.hand_json) THEN json_array_length(p.hand_json) END,'hp',p.hp)
+          FROM rooms r JOIN players p ON p.room_id=r.id WHERE r.id=${quote(room.roomUuid)} AND p.id=${quote(actor.id)}`));
+        const phases = new Set(["draw", "draw-skip-play", "draw-skip-draw", "draw-skip-play-skip-draw",
+          "play", "play-struck", "discard", "response", "resolving", "dying", "finished"]);
+        const pendingKinds = new Set(["turn_end_checkpoint", "negation_window", "trigger", "judgement_effective_checkpoint",
+          "discard_turn_handoff", "response", "shared_response_window"]);
+        const number = value => Number.isSafeInteger(value) ? value : null;
+        return { state: { phase: row.phase === null ? null : phases.has(row.phase) ? row.phase : "other",
+          seat: number(row.seat), pendingKind: row.pendingKind === null ? null : pendingKinds.has(row.pendingKind) ? row.pendingKind : "other",
+          handCount: number(row.handCount), hp: number(row.hp) }, counters: control() };
+      };
+      const beforeTurn = turnEvidence();
+      const ended = await protectedRoomActAs("end_turn", room, actor.id);
+      const allowedErrors = new Set(["That action is stale. The table has advanced to the next actor.",
+        "That response action is stale.", "Wait for your turn.", "This protected turn ending is not supported.",
+        "The turn could not be safely ended.", "The match is not currently playing.", "Your player session is no longer valid."]);
+      let diagnostic;
+      if (ended.status !== 200) {
+        const afterTurn = turnEvidence();
+        const delta = Object.fromEntries(["s", "p", "reserved", "sealed", "acked"].map(key => [key,
+          Number.isSafeInteger(beforeTurn.counters[key]) && Number.isSafeInteger(afterTurn.counters[key])
+            ? afterTurn.counters[key] - beforeTurn.counters[key] : null]));
+        diagnostic = JSON.stringify({ kind: "end_turn", turn, status: ended.status,
+          error: allowedErrors.has(ended.data?.error) ? ended.data.error : ended.data?.error ? "other" : null,
+          stale: typeof ended.data?.stale === "boolean" ? ended.data.stale : null,
+          before: beforeTurn.state, after: afterTurn.state, delta });
+      }
+      assert.equal(ended.status, 200, diagnostic);
+      if (turn === 5) assert.fail("The protected turn did not return to the judgement player.");
+    }
+  }
+});
