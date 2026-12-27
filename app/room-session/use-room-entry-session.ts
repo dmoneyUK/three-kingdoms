@@ -3,7 +3,7 @@ import type { GameplayAction } from "../../game/protocol.js";
 import { runSharedResponseExpiryAttempt } from "../../game/shared-response-expiry";
 import { shouldAcceptPublicPresentationTurn, type PublicPresentationTurnViewer } from "../../game/public-presentation-turn";
 import type { Room } from "./room-contracts";
-import { isLocalDrawTwoNegation, isLocalJijiangDodgeSuccessor, localRoomReadCapability } from "./local-room-read-capability";
+import { isLocalDrawTwoNegation, isLocalJijiangDodge, isLocalJijiangDodgeSuccessor, localRoomReadCapability } from "./local-room-read-capability";
 import { resolveTestControllerHeroViewer, RoomCommandGateway, type RoomSessionView, type TestControllerHeroViewerReturn } from "./room-command-gateway";
 import { RoomSessionStore, useRoomActionClock, type RoomActionClock } from "./room-session-store";
 import { reducePublicGameHistory } from "./public-game-history";
@@ -11,6 +11,22 @@ import { PUBLIC_NEGATION_COUNTER_READ_MS } from "../presentation/lifecycle/use-n
 import { beginAttackDodgeUxTraceSession, getAttackDodgeUxTraceId, getAttackDodgeUxTraceServerSnapshot, hasAttackDodgeUxTrace, recordAttackDodgeUxTrace, recordPublicGameRoomSnapshot, resumeAttackDodgeUxTraceSession, sanitizeAttackDodgeUxTraceData, stopAttackDodgeUxTrace, subscribeToAttackDodgeUxTraceActive } from "../attack-dodge-ux-trace";
 
 type RoomEntryAction = "create" | "join" | "start" | "add_test_players" | "add_bot" | "remove_bot" | "enable_test_room" | "configure_test_hands" | "choose_hero" | "heartbeat" | "expire_inactive_room" | GameplayAction;
+
+function isLocalJijiangDodgePostHint(current: Room, candidate: Room): boolean {
+  if (!isLocalJijiangDodge(current) || candidate.code !== current.code || candidate.status !== "playing"
+    || !candidate.actionRevision || candidate.actionRevision === current.actionRevision) return false;
+  const root = current.presentationSnapshot?.rootAction;
+  if (!root || candidate.currentAction?.kind !== "turn" || candidate.currentAction.actorId !== root.sourceId) return false;
+  const responses = candidate.presentationSnapshot?.attackDodgeResponses?.filter((proof) => proof.rootEventId === root.rootEventId) ?? [];
+  const proof = responses[0];
+  return responses.length === 1 && proof.semantics === "PROVEN" && proof.counterRelation === "BLOCKS_TARGET_EFFECT"
+    && proof.interactionId === root.interactionId && proof.rootFrameId === root.rootFrameId
+    && proof.rootSourceId === root.sourceId && proof.targetId === root.targetId && proof.responseActorId === root.targetId
+    && proof.rootCardKind === "Attack" && proof.responseCardKind === "Dodge"
+    && !proof.entourage && proof.responsePhysicalCardKind === undefined && proof.responsePlayedAs === undefined
+    && proof.responseConversionEffectId === undefined && Boolean(proof.responseEventId)
+    && Boolean(proof.rootResolutionId) && proof.responseResolutionId === proof.rootResolutionId;
+}
 
 type RoomEntrySession = {
   name: string;
@@ -100,6 +116,13 @@ export function useRoomEntrySession(): RoomEntrySession {
     return new RoomCommandGateway<Room>({
       readCapability: (candidate) => localRoomReadCapability(candidate ?? roomSessionStore.getSnapshot()),
       allowLegacyDrawTwoRead: (candidate) => isLocalDrawTwoNegation(candidate ?? null),
+      canRefreshLocalJijiangDodgeFromPost: (current, candidate, view) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        return pair.room === current && view.active && Boolean(view.instance) && view.roomCode === current.code
+          && view.viewerId === current.meId && pair.sessionView.epoch === view.epoch
+          && pair.sessionView.instance === view.instance && pair.sessionView.viewerId === view.viewerId
+          && isLocalJijiangDodgePostHint(current, candidate);
+      },
       retainLocalCoherentResult: (candidate, view) => {
         const current = roomSessionStore.getSnapshot();
         return Boolean(view.instance && view.active && view.viewerId === current?.meId && view.roomCode === current?.code)
