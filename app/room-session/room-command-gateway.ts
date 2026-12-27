@@ -81,6 +81,7 @@ export type RoomCommandGatewayOptions<TRoom extends RoomSessionRoom> = {
   retainLocalCoherentResult?: (room: TRoom, view: RoomSessionView) => boolean;
   /** A different Test Controller POST view can only hint at a selected Dodge successor. */
   canRefreshLocalJijiangDodgeFromPost?: (current: TRoom, room: TRoom, view: RoomSessionView) => boolean;
+  canRefreshLocalJijiangDamageFromPost?: (current: TRoom, room: TRoom, view: RoomSessionView) => boolean;
   /** A selected DrawTwo response must be followed by the current viewer's clocked GET. */
   canRefreshLocalDrawTwoFromPost?: (current: TRoom, room: TRoom, view: RoomSessionView) => boolean;
   allowLegacyDrawTwoRead?: (room: TRoom | null | undefined) => boolean;
@@ -149,6 +150,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
   private readonly readCapability: RoomCommandGatewayOptions<TRoom>["readCapability"];
   private readonly retainLocalCoherentResult: RoomCommandGatewayOptions<TRoom>["retainLocalCoherentResult"];
   private readonly canRefreshLocalJijiangDodgeFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalJijiangDodgeFromPost"];
+  private readonly canRefreshLocalJijiangDamageFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalJijiangDamageFromPost"];
   private readonly canRefreshLocalDrawTwoFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalDrawTwoFromPost"];
   private readonly allowLegacyDrawTwoRead: RoomCommandGatewayOptions<TRoom>["allowLegacyDrawTwoRead"];
   private readonly setTimer: typeof setTimeout;
@@ -183,6 +185,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.readCapability = options.readCapability;
     this.retainLocalCoherentResult = options.retainLocalCoherentResult;
     this.canRefreshLocalJijiangDodgeFromPost = options.canRefreshLocalJijiangDodgeFromPost;
+    this.canRefreshLocalJijiangDamageFromPost = options.canRefreshLocalJijiangDamageFromPost;
     this.canRefreshLocalDrawTwoFromPost = options.canRefreshLocalDrawTwoFromPost;
     this.allowLegacyDrawTwoRead = options.allowLegacyDrawTwoRead;
     this.setTimer = options.setTimer ?? ((handler, timeout, ...args) => globalThis.setTimeout(handler, timeout, ...args));
@@ -975,18 +978,24 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
           && (room.meId === capture.viewerId || Boolean(isTestController && room.isTestController))
           && targetViewer === capture.viewerId && nextToken === capture.token && !write?.conflicted
           && Boolean(input.room && this.canRefreshLocalDrawTwoFromPost?.(input.room, room, this.view));
-        if (deferResult || deferSelectedDodgeHint || deferSelectedDrawTwo) {
+        const deferSelectedJijiangDamage = action === "decline_response" && raw.stale !== true && hadLocalCoherentRead
+          && Boolean(capture.instance && capture.viewerId && isTestController && room.isTestController)
+          && Boolean(input.room && input.room.code === capture.code && input.room.meId === capture.viewerId)
+          && room.status === "playing" && room.code === capture.code && targetViewer === capture.viewerId
+          && nextToken === capture.token && !write?.conflicted
+          && Boolean(input.room && this.canRefreshLocalJijiangDamageFromPost?.(input.room, room, this.view));
+        if (deferResult || deferSelectedDodgeHint || deferSelectedDrawTwo || deferSelectedJijiangDamage) {
           // Only the authorized fresh GET may publish the successor and its clock.
           publishRoom = false;
           shouldRefresh = true;
         }
         const retireInstance = Boolean(capture.instance && this.readMode(room) !== "v1"
-          && !deferResult && !deferSelectedDodgeHint && !deferSelectedDrawTwo);
+          && !deferResult && !deferSelectedDodgeHint && !deferSelectedDrawTwo && !deferSelectedJijiangDamage);
         if (targetViewer !== capture.viewerId || nextToken !== capture.token || bootstrap || retireInstance) {
           const changed = this.activateSession(room.code, nextToken, targetViewer ?? (bootstrap ? room.meId : capture.viewerId), retireInstance);
           capture = { ...changed, generation: this.generation, dispatchedAt: this.now() };
         }
-        if (!deferSelectedDodgeHint && !deferSelectedDrawTwo) this.testController = Boolean(room.isTestController);
+        if (!deferSelectedDodgeHint && !deferSelectedDrawTwo && !deferSelectedJijiangDamage) this.testController = Boolean(room.isTestController);
 
         const activeWrites = this.writesByRoom.get(write?.roomCode ?? capture.code);
         if (write?.conflicted || (activeWrites?.size ?? 0) > 1) {

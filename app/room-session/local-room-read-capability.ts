@@ -43,14 +43,12 @@ export function isLocalDrawTwoSuccessor(current: Room | null, candidate: Room): 
     && candidate.currentAction?.kind === "turn" && candidate.currentAction.actorId === sourceId);
 }
 
-export function isLocalJijiangDodge(room: Room | null): boolean {
+function isLocalJijiangDodgeWindow(room: Room | null): room is Room {
   if (!localReadEnabled() || room?.status !== "playing") return false;
   const snapshot = room.presentationSnapshot;
   const root = snapshot?.rootAction;
   const action = room.currentAction;
   if (action?.kind !== "response" || action.requirement !== "dodge" || action.actorId !== room.meId
-    || !action.legalActions.includes("respond") || !action.options?.some((option) => option.providerId === "card"
-      && option.satisfies === "dodge" && !option.playedAs && option.selection?.eligibleCardIds.length)
     || root?.semantics !== "PROVEN" || root.action !== "ATTACK" || root.targetId !== room.meId
     || !root.sourceId || root.sourceId === root.targetId || !root.physicalActorId
     || !root.rootEventId || !root.interactionId || !root.rootFrameId
@@ -61,6 +59,49 @@ export function isLocalJijiangDodge(room: Room | null): boolean {
   return contributions.length === 1 && proof.semantics === "PROVEN" && proof.mode === "INFLUENCING_ATTACK"
     && proof.effectiveKind === "Attack" && Boolean(proof.windowId) && proof.actorId === root.physicalActorId
     && proof.requesterId === root.sourceId && proof.targetId === root.targetId && proof.cardIds.length === 1;
+}
+
+export function isLocalJijiangDodge(room: Room | null): boolean {
+  const action = room?.currentAction;
+  return isLocalJijiangDodgeWindow(room) && action?.kind === "response" && action.legalActions.includes("respond")
+    && Boolean(action.options?.some((option) => option.providerId === "card" && option.satisfies === "dodge"
+      && !option.playedAs && option.selection?.eligibleCardIds.length));
+}
+
+function isLocalJijiangDodgeDecline(room: Room | null): room is Room {
+  return isLocalJijiangDodgeWindow(room) && Boolean(room.currentAction?.legalActions.includes("decline_response"));
+}
+
+function isLocalJijiangDamageResult(current: Room, candidate: Room): boolean {
+  const root = current.presentationSnapshot?.rootAction;
+  const fact = candidate.presentationSnapshot?.retainedPublicEvent;
+  const outcome = fact?.committedOutcome;
+  if (!root || !current.actionRevision || candidate.code !== current.code || candidate.status !== "playing"
+    || !candidate.actionRevision || candidate.actionRevision === current.actionRevision
+    || candidate.currentAction?.kind !== "turn" || candidate.currentAction.actorId !== root.sourceId
+    || !fact || fact.semantics !== "PROVEN" || fact.visibility !== "PUBLIC" || fact.category !== "DAMAGE_APPLIED"
+    || !fact.eventId || fact.eventId === root.rootEventId || fact.rootEventId !== root.rootEventId
+    || fact.actorId !== root.sourceId || !Array.isArray(fact.affectedPlayerIds) || fact.affectedPlayerIds.length !== 1 || fact.affectedPlayerIds[0] !== root.targetId
+    || fact.identity?.interactionId !== root.interactionId || fact.identity?.rootFrameId !== root.rootFrameId
+    || fact.frameId !== root.rootFrameId || !outcome || outcome.semantics !== "PROVEN" || outcome.visibility !== "PUBLIC"
+    || outcome.eventId !== fact.eventId || outcome.rootEventId !== root.rootEventId
+    || outcome.identity?.interactionId !== root.interactionId || outcome.identity?.rootFrameId !== root.rootFrameId
+    || outcome.source?.kind !== "damage" || outcome.source.cardKind !== "Attack" || outcome.source.label !== "Attack"
+    || !Array.isArray(outcome.changes) || outcome.changes.length !== 1) return false;
+  const change = outcome.changes[0];
+  return change.kind === "DAMAGE_APPLIED" && change.playerId === root.targetId && change.amount === 1;
+}
+
+/** The POST only hints at a committed result. The target's fresh GET owns publication. */
+export function isLocalJijiangDamagePostHint(current: Room | null, candidate: Room): boolean {
+  return isLocalJijiangDodgeDecline(current)
+    && (candidate.meId === current.meId || Boolean(current.isTestController && candidate.isTestController))
+    && isLocalJijiangDamageResult(current, candidate);
+}
+
+export function isLocalJijiangDamageSuccessor(current: Room | null, candidate: Room): boolean {
+  return isLocalJijiangDodgeDecline(current) && candidate.meId === current.meId
+    && isLocalJijiangDamageResult(current, candidate);
 }
 
 export function isLocalJijiangDodgeSuccessor(current: Room | null, candidate: Room): boolean {
@@ -85,5 +126,6 @@ export function localRoomReadCapability(room: Room | null): "v1" | "local-cohere
   if (room?.status === "lobby" && !room.isTestRoom && !room.isTestController) return "v1";
   if (room?.status !== "playing") return undefined;
   const window = room.presentationV2?.sharedResponseWindow ?? room.presentationSnapshot?.sharedResponseWindow;
-  return window?.mode === "INFLUENCING_ATTACK" || isLocalJijiangDodge(room) || isLocalDrawTwoNegation(room) ? "local-coherent" : undefined;
+  return window?.mode === "INFLUENCING_ATTACK" || isLocalJijiangDodge(room) || isLocalJijiangDodgeDecline(room)
+    || isLocalDrawTwoNegation(room) ? "local-coherent" : undefined;
 }
