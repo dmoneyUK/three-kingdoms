@@ -11872,6 +11872,45 @@ async function commitCanonicalResponse(input: {
     const semanticTarget = (await db.prepare("SELECT * FROM players WHERE id = ? AND alive = 1").bind(semanticTargetId).first<PlayerRow>()) ?? null;
     const costActorId = responseCostActor(response!);
     let hand = parse<Card[]>(me.hand_json, []); const handBeforeResponse = [...hand]; const discard = parse<Card[]>(liveRoom.discard_json, []); let log = parse<string[]>(liveRoom.log_json, []); const source = await db.prepare("SELECT * FROM players WHERE id = ?").bind(continuation.sourceId).first<PlayerRow>();
+    if (liveRoom.write_protocol === 1 && canonicalResponseDeclined && continuation.origin === "triggered") {
+      if (botContext || response.delegation || !source?.alive || !semanticTarget || semanticTarget.id !== me.id
+        || continuation.requiredDodgeCount !== 1 || continuation.damageCards?.length !== 1
+        || continuation.resumePlayerId !== source.id || !["play", "play-struck"].includes(continuation.resumePhase ?? "")) {
+        return json({ error: "That protected damage continuation is unavailable.", stale: true }, 409);
+      }
+      const skillState = parse<KingSkillState>(liveRoom.skill_state_json, {});
+      const amount = resolveDamageModifiers({ sourceId: source.id, sourceHero: source.hero, cause: "attack", baseAmount: 1, turnState: skillState });
+      const hp = applyDamage(semanticTarget.hp ?? 1, amount);
+      const rootCard = continuation.damageCards[0];
+      const recoverable = discard.filter(card => card.id === rootCard.id).length === 1 ? [rootCard.id] : [];
+      if (amount !== 1 || isDying(hp) || damageTriggerOptions(source, semanticTarget).length
+        || damageSufferedTriggerOptions(source, { ...semanticTarget, hp }, amount, undefined, [], [rootCard], [], "attack",
+          continuation.physicalSuit, skillState, true, recoverable).length) {
+        return json({ error: "That protected damage continuation requires an unsupported outcome.", stale: true }, 409);
+      }
+      const fact = publicFactFor(continuation.causal, "DAMAGE_APPLIED", {
+        rootEventId: continuation.rootEventId, actorId: source.id, affectedPlayerIds: [semanticTarget.id],
+        label: "Attack", amount, outcomeLabel: `lost ${amount} HP to damage`, effect: { kind: "damage_applied" },
+        committedOutcome: { source: { kind: "damage", label: "Attack", cardKind: "Attack" },
+          changes: [{ kind: "DAMAGE_APPLIED", playerId: semanticTarget.id, amount }] },
+      }, parseCausalEnvelope(liveRoom.causal_envelope_json), publicIdentityFromCommittedRoot(log, continuation.rootEventId, continuation.causal));
+      if (!fact?.committedIdentity) return json({ error: "That protected damage has no proven public root.", stale: true }, 409);
+      const damageLog = addLogWithId(log, `${semanticTarget.name} takes ${amount} damage.`, undefined, {
+        ...(response.resolutionId ?? continuation.resolutionId ? { resolutionId: response.resolutionId ?? continuation.resolutionId } : {}),
+        actorId: source.id, publicFact: fact,
+      }).log;
+      const roster = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(liveRoom.id).all<PlayerRow>();
+      const result = await executeCanonicalPlayTransition(db as unknown as D1Database,
+        (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO, liveRoom.id, liveRoom.code, {
+          kind: "w11_jijiang_damage", actorId: me.id, tokenHash: me.token_hash,
+          actionRevision: await actionRevisionFor(liveRoom, roster.results ?? [], me.id),
+          expectedTurnSeat: liveRoom.turn_seat!, expectedTurnEpoch: liveRoom.turn_epoch,
+          expectedPendingJson: liveRoom.pending_json!, observedAtMs: Date.now(),
+          phase: continuation.resumePhase as "play" | "play-struck", hp, logJson: JSON.stringify(damageLog),
+        });
+      if (result.kind !== "committed") return json({ error: "That protected damage could not be committed.", stale: result.status === 409 }, result.status);
+      return json({ room: await roomState(code, token) });
+    }
     if (!semanticTarget) {
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Attack response has already resolved.", stale: true, room: await roomState(code, token) }, 409);

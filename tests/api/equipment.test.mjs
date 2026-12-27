@@ -1488,7 +1488,7 @@ async function createProtectedPlayGame(name, handsBySeat = {
   1: ["YinYangSwords", "FrostSword", "Peach", "Dodge"],
   2: ["GreenDragonBlade", "SerpentSpear", "Attack", "Dodge"],
   3: ["RockCleavingAxe", "SkyPiercingHalberd", "Attack", "Dodge"],
-}) {
+}, heroBySeat = {}) {
   const create = await fetch(`${baseUrl}/__test/canonical`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ action: "create-protected-lobby", hostName: name }),
@@ -1512,16 +1512,17 @@ async function createProtectedPlayGame(name, handsBySeat = {
   assert.equal(started.status, 200, protectedDiagnostic("start protected Play room", started));
   const selected = new Set();
   for (let index = 0; index < 4; index += 1) {
-    const actor = JSON.parse(query(`SELECT json_object('id',id,'role',role,'options',hero_options_json) FROM players
+    const actor = JSON.parse(query(`SELECT json_object('id',id,'seat',seat,'role',role,'options',hero_options_json) FROM players
       WHERE room_id=${quote(roomId)} AND seat >= 0 AND hero IS NULL
       ORDER BY CASE WHEN role='Lord' THEN 0 ELSE 1 END, seat, id LIMIT 1`));
     assert.ok(actor, "the protected game has a legal current Hero selector");
     const options = JSON.parse(actor.options);
     const preferredHeroes = actor.role === "Lord" ? ["cao-cao", "zhang-liao", "liu-bei", "guan-yu"]
       : ["zhang-liao", "liu-bei", "guan-yu", "zhang-fei", "zhao-yun", "gan-ning", "lü-meng", "huang-gai", "zhou-yu"];
-    const heroId = preferredHeroes.find((candidate) => options.some((hero) => hero.id === candidate) && !selected.has(candidate))
+    const requestedHero = typeof heroBySeat === "function" ? heroBySeat(actor, selected) : heroBySeat[actor.seat];
+    const heroId = requestedHero ?? preferredHeroes.find((candidate) => options.some((hero) => hero.id === candidate) && !selected.has(candidate))
       ?? options.map((hero) => hero.id).find((candidate) => !selected.has(candidate));
-    assert.ok(heroId, "the selected Hero is legal and unique");
+    assert.equal(Boolean(heroId && options.some((hero) => hero.id === heroId) && !selected.has(heroId)), true, "the selected Hero is legal and unique");
     const chosen = await request("choose_hero", { code, token: tokensByPlayer.get(actor.id), heroId });
     assert.equal(chosen.status, 200, protectedDiagnostic("select protected Play Hero", chosen));
     selected.add(heroId);
@@ -2051,4 +2052,80 @@ registerProtectedRuntimeTest("FND-PORT-02C PROTECTED: one legal Attack commits a
   "the Attack is committed once while the exact Dodge remains with its owner until response execution");
   assert.equal(protectedCounters(game.roomId) === beforeResponseRead, true,
     "the genuine response projection does not reserve or commit another canonical write");
+});
+
+registerProtectedRuntimeTest("FND-PORT-03E1 PROTECTED: Jijiang declined Dodge commits one ordinary damage and resumes", { timeout: 60_000 }, async () => {
+  let lordSeat;
+  const heroes = (actor, selected) => {
+    if (actor.role === "Lord") { lordSeat = actor.seat; return "liu-bei"; }
+    if (actor.seat === (lordSeat + 1) % 4) return "sun-quan";
+    return ["guan-yu", "zhang-fei"].find((id) => !selected.has(id));
+  };
+  const hands = Object.fromEntries(Array.from({ length: 4 }, (_, seat) => [seat, ["Attack", "Dodge", "Peach"]]));
+  const game = await createProtectedPlayGame("Protected Jijiang damage", hands, heroes);
+  const rows = protectedRows(game.roomId);
+  const lord = rows.find((player) => player.role === "Lord");
+  const target = rows.find((player) => player.seat === (lord.seat + 1) % 4);
+  const act = async (action, actorId, values = {}) => {
+    const view = await state(game.code, game.tokensByPlayer.get(actorId), false, actorId);
+    assert.equal(view.status, 200, "the current controlled seat has a lawful view");
+    const windowId = view.data.currentAction?.sharedWindow?.windowId;
+    return requestOnce(action, { code: game.code, token: game.tokensByPlayer.get(actorId), ...values,
+      context: { actionRevision: view.data.actionRevision, meId: actorId, phase: view.data.phase,
+        pendingKind: view.data.pending?.kind ?? null, actorId: view.data.actionPlayerId, ...(windowId ? { windowId } : {}) } });
+  };
+  await enterProtectedPlayPhase(game, lord.id);
+  const opened = await act("trigger", lord.id, { providerId: "liu_bei_jijiang", targetId: target.id });
+  assert.equal(opened.status, 200, "the real Jijiang trigger opens");
+  const window = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(game.roomId)}`));
+  assert.equal(window?.continuation?.mode, "INFLUENCING_ATTACK", "the real shared Attack window opens");
+  const helpers = window.eligiblePlayerIds.filter((id) => id !== lord.id);
+  assert.equal(helpers.length, 2, "the two lawful Shu helpers are eligible");
+  const helperView = await state(game.code, game.tokensByPlayer.get(helpers[0]), false, helpers[0]);
+  const option = helperView.data.currentAction?.options?.find((item) => item.providerId === "card" && item.satisfies === "attack");
+  const cardId = option?.selection?.eligibleCardIds?.[0];
+  assert.equal(typeof cardId === "string", true, "the first helper has a legal physical Attack");
+  const submitted = await act("respond", helpers[0], { windowId: window.windowId, providerId: "card", cardId, cardIds: [cardId] });
+  assert.equal(submitted.status, 200, "the real helper submits its Attack");
+  const passed = await act("decline_response", helpers[1], { windowId: window.windowId });
+  assert.equal(passed.status, 200, "the other helper passes");
+  const until = Date.now() + 20_000;
+  let ready = false;
+  while (Date.now() < until) {
+    ready = query(`SELECT phase='response' FROM rooms WHERE id=${quote(game.roomId)}`) === "1"
+      && query(`SELECT COALESCE(json_extract(pending_json,'$.kind')='response',0) FROM rooms WHERE id=${quote(game.roomId)}`) === "1";
+    if (ready) {
+      const [, , reserved, sealed, acked] = protectedCounters(game.roomId).split(":").map(Number);
+      // The response is visible before the preceding window's ACK necessarily finishes.
+      ready = reserved === sealed && sealed === acked;
+    }
+    if (ready) break;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.equal(ready, true, "the durable shared winner opens the actual target Dodge decision");
+  const before = protectedCounters(game.roomId).split(":").map(Number);
+  const targetBefore = JSON.parse(query(`SELECT json_object('hp',hp,'hand',hand_json,'equipment',equipment_json) FROM players WHERE id=${quote(target.id)}`));
+  const discardBefore = query(`SELECT discard_json FROM rooms WHERE id=${quote(game.roomId)}`);
+  assert.equal(protectedCardCount(game.roomId, cardId, "discard"), 1, "the helper's Attack was already paid once");
+  const declined = await act("decline_response", target.id);
+  assert.equal(declined.status, 200, "the target legally declines Dodge and commits damage");
+  const after = protectedCounters(game.roomId).split(":").map(Number);
+  const targetAfter = JSON.parse(query(`SELECT json_object('hp',hp,'hand',hand_json,'equipment',equipment_json) FROM players WHERE id=${quote(target.id)}`));
+  assert.equal(targetAfter.hp === targetBefore.hp - 1 && targetAfter.hp > 0, true, "exactly one non-dying HP is lost");
+  assert.equal(targetAfter.hand === targetBefore.hand && targetAfter.equipment === targetBefore.equipment
+    && query(`SELECT discard_json FROM rooms WHERE id=${quote(game.roomId)}`) === discardBefore, true, "damage does not move or repay cards");
+  assert.equal(query(`SELECT pending_json IS NULL AND phase IN ('play','play-struck') AND turn_seat=${lord.seat} FROM rooms WHERE id=${quote(game.roomId)}`) === "1", true,
+    "the original Lord's Play phase resumes");
+  const countersMatch = after.every((value, index) => value === before[index] + 1);
+  if (!countersMatch) {
+    const receipts = query(`SELECT COALESCE(json_group_array(json_object('sequence',sequence,'state',state,
+      'committedS',committed_s,'committedP',committed_p)), '[]') FROM canonical_write_permit
+      WHERE room_uuid=${quote(game.roomId)} AND operation_kind='f1.w11.damage'`);
+    assert.fail(`one protected damage receipt is committed, sealed and ACKed: ${JSON.stringify({
+      before, after, delta: after.map((value, index) => value - before[index]), receipts: JSON.parse(receipts),
+    })}`);
+  }
+  const replay = await act("decline_response", target.id);
+  assert.equal(replay.status === 409 || replay.status === 400, true, "the completed response cannot be replayed");
+  assert.equal(protectedCounters(game.roomId).split(":").map(Number).every((value, index) => value === after[index]), true, "replay does not commit again");
 });

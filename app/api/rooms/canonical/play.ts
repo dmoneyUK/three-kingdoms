@@ -9,7 +9,7 @@ export type CanonicalPlayOperationResult =
   | { kind: "committed"; snapshot: CanonicalSnapshot }
   | { kind: "blocked"; status: 409 | 503 };
 
-type CanonicalPlayMutation = Extract<CanonicalOperationInput, { kind: "w05_play" }>;
+type CanonicalPlayMutation = Extract<CanonicalOperationInput, { kind: "w05_play" | "w11_jijiang_damage" }>;
 
 /** Commits one complete ordinary Play action and its physical effect atomically. */
 export async function executeCanonicalPlayTransition(database: D1Database,

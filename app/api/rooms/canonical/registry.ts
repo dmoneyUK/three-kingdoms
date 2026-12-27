@@ -7,6 +7,8 @@ import { SHARED_RESPONSE_SETTLEMENT_LEASE_MS, SHARED_RESPONSE_WINDOW_MS, parsePr
 import { responseDecisionFor, resolveResponseDecision } from "../../../../game/response-decision";
 import { cardDefinition, isAttackCard } from "../../../../game/cards";
 import { getTriggeredEffects } from "../../../../game/capabilities/triggers";
+import { resolveDamageModifiers } from "../../../../game/capabilities/damage-modifiers";
+import { applyDamage, isDying } from "../../../../game/match/dying.js";
 import type { Card, EquipmentZone } from "../../../../game/model";
 import { evaluatePlayTarget, type PlayTargetEligibilityPlayer } from "../../../../game/capabilities/play-target-eligibility";
 import { getAttackCardProvider } from "../../../../game/responses";
@@ -41,6 +43,7 @@ import {
   type CanonicalW08WindowClaimInput,
   type CanonicalW09WindowSettleInput,
   type CanonicalW05PlayInput,
+  type CanonicalJijiangDamageInput,
   type CanonicalW05StratagemContinueInput,
   type CanonicalW05StratagemRootInput,
   type CanonicalW04TransitionInput,
@@ -67,6 +70,7 @@ const OPERATION_KIND: Record<CanonicalOperationInput["kind"], CanonicalOperation
   w03_initial_deal: "f1.w03.initial_deal",
   w04_transition: "f1.w04.transition",
   w05_play: "f1.w05.play",
+  w11_jijiang_damage: "f1.w11.damage",
   w05_influencing_attack: "f1.w05.play",
   w08_window_claim: "f1.w08.window_claim",
   w09_window_settle: "f1.w09.window_settle",
@@ -583,11 +587,14 @@ function playTargetPlayersFor(snapshot: CanonicalSnapshot): PlayTargetEligibilit
 
 /** The selected Jijiang Attack is already paid by W09. Only its original
  * target's single physical Dodge may finish this direct, non-nested response. */
-function w05JijiangDodgeAllowed(snapshot: CanonicalSnapshot, input: CanonicalW05PlayInput): boolean {
+type JijiangResponseFence = Pick<CanonicalW05PlayInput, "actorId" | "tokenHash" | "actionRevision"
+  | "expectedTurnSeat" | "expectedTurnEpoch" | "expectedPendingJson" | "observedAtMs">;
+
+function jijiangResponseOwner(snapshot: CanonicalSnapshot, input: JijiangResponseFence) {
   const { room, players, work, scheduler } = snapshot;
   const actor = players.find(player => player.id === input.actorId);
   if (!actor || room.status !== "playing" || room.write_protocol !== 1 || room.phase !== "response"
-    || input.expectedPhase !== room.phase || !room.pending_json || input.expectedPendingJson !== room.pending_json
+    || !room.pending_json || input.expectedPendingJson !== room.pending_json
     || room.turn_seat !== input.expectedTurnSeat || room.turn_epoch !== input.expectedTurnEpoch
     || !Number.isSafeInteger(input.expectedTurnEpoch) || input.expectedTurnEpoch < 0
     || actor.alive !== 1 || actor.token_hash !== input.tokenHash || !/^[0-9a-f]{64}$/.test(input.tokenHash)
@@ -596,9 +603,8 @@ function w05JijiangDodgeAllowed(snapshot: CanonicalSnapshot, input: CanonicalW05
     || actor.controller_type === "test" && room.test_room !== 1
     || !Number.isSafeInteger(input.observedAtMs) || input.observedAtMs < 0
     || typeof input.actionRevision !== "string" || !input.actionRevision.length || input.actionRevision.length > 512
-    || input.runtimeFence !== null || input.targetId !== null || input.attackProviderId !== null
     || work.some(row => row.status === "claimed") || scheduler && scheduler.lease_until > input.observedAtMs
-    || snapshot.submissions.length || snapshot.scratchCount) return false;
+    || snapshot.submissions.length || snapshot.scratchCount) return null;
   const pending = parsePending(room.pending_json);
   const continuation = pending?.continuation as Record<string, unknown> | undefined;
   const requirement = pending?.requirement as Record<string, unknown> | undefined;
@@ -609,6 +615,9 @@ function w05JijiangDodgeAllowed(snapshot: CanonicalSnapshot, input: CanonicalW05
   const frame = envelope?.frames.find(item => item.frameId === envelope.activeFrameId);
   if (!source || source.id === actor.id || source.seat !== room.turn_seat || source.alive !== 1
     || source.hero !== "liu-bei" || source.role !== "Lord" || pending?.kind !== "response" || pending.actorId !== actor.id
+    || !["human", "test"].includes(source.controller_type)
+    || source.is_test_player !== (source.controller_type === "test" ? 1 : 0)
+    || source.controller_type === "test" && room.test_room !== 1
     || pending.delegation !== undefined || requirement?.kind !== "dodge" || requirement.sourceId !== source.id
     || requirement.targetId !== actor.id || (requirement.count ?? 1) !== 1 || continuation?.kind !== "attack"
     || continuation.origin !== "triggered" || continuation.sourceId !== source.id || continuation.targetId !== actor.id
@@ -621,8 +630,21 @@ function w05JijiangDodgeAllowed(snapshot: CanonicalSnapshot, input: CanonicalW05
     || frame.origin.originEffect !== "triggered" || frame.origin.originSourceId !== source.id
     || canonicalJson(frame.origin.originalTargetIds) !== canonicalJson([actor.id])
     || frame.current.currentSourceId !== source.id || frame.current.resolvingPlayerId !== actor.id
+    || canonicalJson(frame.current.currentTargetIds) !== canonicalJson([actor.id])
     || causal?.interactionId !== envelope.interactionId || causal?.frameId !== frame.frameId
-    || continuationCausal?.interactionId !== envelope.interactionId || continuationCausal?.frameId !== frame.frameId) return false;
+    || continuationCausal?.interactionId !== envelope.interactionId || continuationCausal?.frameId !== frame.frameId) return null;
+  const rootCard = continuation.damageCards[0] as Card;
+  const discard = cardsFromJson(room.discard_json);
+  if (!discard || discard.filter(card => card.id === rootCard.id && canonicalJson(card) === canonicalJson(rootCard)).length !== 1) return null;
+  return { actor, source, continuation, envelope, frame, rootCard };
+}
+
+function w05JijiangDodgeAllowed(snapshot: CanonicalSnapshot, input: CanonicalW05PlayInput): boolean {
+  const owner = jijiangResponseOwner(snapshot, input);
+  if (!owner || input.expectedPhase !== "response" || input.runtimeFence !== null
+    || input.targetId !== null || input.attackProviderId !== null) return false;
+  const { actor, source, continuation, envelope, frame, rootCard } = owner;
+  const { room } = snapshot;
   const hand = cardsFromJson(actor.hand_json), discard = cardsFromJson(room.discard_json);
   const nextHand = cardsFromJson(input.handJson), nextDiscard = cardsFromJson(input.discardJson);
   const equipment = equipmentZoneFor(actor), nextEquipment = equipmentZoneFor({ ...actor, equipment_json: input.equipmentJson });
@@ -630,7 +652,6 @@ function w05JijiangDodgeAllowed(snapshot: CanonicalSnapshot, input: CanonicalW05
     || !sameOrderedCards([hand.find(card => card.id === input.cardId)!].filter(Boolean),
       hand.filter(card => card.id === input.cardId))) return false;
   const matches = hand.filter(card => card.id === input.cardId);
-  const rootCard = continuation.damageCards[0] as Card;
   if (matches.length !== 1 || matches[0].kind !== "Dodge" || input.hp !== actor.hp
     || canonicalJson(equipment) !== canonicalJson(nextEquipment)
     || !sameOrderedCards(nextHand, hand.filter(card => card.id !== input.cardId))
@@ -663,6 +684,77 @@ function w05JijiangDodgeAllowed(snapshot: CanonicalSnapshot, input: CanonicalW05
     && responseProof?.semantics === "PROVEN" && responseProof.rootEventId === continuation.rootEventId
     && responseProof.rootResolutionId === root.resolutionId && responseProof.responseActorId === actor.id
     && responseProof.interactionId === envelope.interactionId && responseProof.rootFrameId === frame.frameId;
+}
+
+/** Only the ordinary, non-triggering, non-dying hit of an already paid Jijiang root. */
+function jijiangDamageAllowed(snapshot: CanonicalSnapshot, input: CanonicalJijiangDamageInput): boolean {
+  const owner = jijiangResponseOwner(snapshot, input);
+  if (!owner) return false;
+  const { actor, source, continuation, envelope, frame, rootCard } = owner;
+  const { room } = snapshot;
+  const actorEquipment = equipmentZoneFor(actor), sourceEquipment = equipmentZoneFor(source);
+  const actorHand = cardsFromJson(actor.hand_json), sourceHand = cardsFromJson(source.hand_json);
+  const discard = cardsFromJson(room.discard_json);
+  if (!actorEquipment || !sourceEquipment || !actorHand || !sourceHand || !discard
+    || Object.values(actorEquipment).some(Boolean) || Object.values(sourceEquipment).some(Boolean)
+    || actor.hp === null || actor.hp <= 1 || !["play", "play-struck"].includes(input.phase)
+    || input.phase !== continuation.resumePhase || continuation.resumePlayerId !== source.id) return false;
+  let skillState: TurnHistoryState;
+  try {
+    const value: unknown = room.skill_state_json === null ? {} : JSON.parse(room.skill_state_json);
+    if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+    skillState = value as TurnHistoryState;
+  } catch { return false; }
+  const amount = resolveDamageModifiers({ sourceId: source.id, sourceHero: source.hero, cause: "attack", baseAmount: 1, turnState: skillState });
+  const hp = applyDamage(actor.hp, amount);
+  if (amount !== 1 || isDying(hp) || input.hp !== hp
+    || getTriggeredEffects({ event: "damage_about_to_apply", sourceId: source.id,
+      sourceEquipment: [], sourceHand, targetId: actor.id, targetHand: actorHand, targetEquipment: [] }).length
+    || getTriggeredEffects({ event: "damage_suffered", sourceId: source.id, sourceHero: source.hero,
+      sourceHp: source.hp ?? 0, sourceMaxHp: source.max_hp ?? source.hp ?? 0, sourceEquipment: [],
+      sourceHand, sourceJudgement: cardsFromJson(source.judgement_json) ?? [], targetId: actor.id,
+      targetHp: hp, targetHand: actorHand, targetEquipment: [], targetHero: actor.hero,
+      damageAmount: amount, damageCards: [rootCard], recoverableDamageCardIds: [rootCard.id],
+      damageCause: "attack", ...(skillState.turnPlayerId ? { turnPlayerId: skillState.turnPlayerId } : {}),
+      playPhase: true, skillState, ...(continuation.physicalSuit ? { physicalSuit: continuation.physicalSuit as Card["suit"] } : {}) }).length) return false;
+  let oldLog: unknown, nextLog: unknown;
+  try { oldLog = room.log_json === null ? [] : JSON.parse(room.log_json); nextLog = JSON.parse(input.logJson); }
+  catch { return false; }
+  if (!Array.isArray(oldLog) || !Array.isArray(nextLog) || nextLog.length !== Math.min(oldLog.length + 1, 200)
+    || canonicalJson(nextLog.slice(0, -1)) !== canonicalJson(oldLog.slice(-199))) return false;
+  const roots = oldLog.flatMap((entry: unknown): Record<string, unknown>[] => {
+    if (typeof entry !== "string" || !entry.startsWith("@card:")) return [];
+    try {
+      const event = JSON.parse(entry.slice(6)) as Record<string, unknown>;
+      return event.id === continuation.rootEventId ? [event] : [];
+    } catch { return []; }
+  });
+  const paidRoot = roots[0];
+  const contribution = paidRoot?.sharedResponseContribution as Record<string, unknown> | undefined;
+  const rootFact = paidRoot?.publicFact as Record<string, unknown> | undefined;
+  if (roots.length !== 1 || paidRoot.action !== "play" || paidRoot.presentation === false
+    || canonicalJson(paidRoot.card ?? null) !== canonicalJson(rootCard)
+    || contribution?.mode !== "INFLUENCING_ATTACK" || contribution.requesterId !== source.id
+    || contribution.targetId !== actor.id || contribution.eventId !== continuation.rootEventId
+    || rootFact?.semantics !== "PROVEN" || rootFact.interactionId !== envelope.interactionId
+    || rootFact.frameId !== frame.frameId) return false;
+  const last = nextLog.at(-1);
+  if (typeof last !== "string" || !last.startsWith("@event:")) return false;
+  let event: Record<string, unknown>;
+  try { event = JSON.parse(last.slice(7)); } catch { return false; }
+  const fact = event.publicFact as Record<string, unknown> | undefined;
+  const outcome = fact?.committedOutcome as Record<string, unknown> | undefined;
+  const root = outcome?.source as Record<string, unknown> | undefined;
+  const changes = outcome?.changes;
+  const effect = fact?.effect as Record<string, unknown> | undefined;
+  return typeof event.id === "string" && event.message === `${actor.name} takes ${amount} damage.`
+    && fact?.semantics === "PROVEN" && fact.visibility === "PUBLIC" && fact.category === "DAMAGE_APPLIED"
+    && fact.rootEventId === continuation.rootEventId && fact.actorId === source.id
+    && fact.interactionId === envelope.interactionId && fact.frameId === frame.frameId
+    && canonicalJson(fact.affectedPlayerIds ?? null) === canonicalJson([actor.id])
+    && fact.amount === amount && effect?.kind === "damage_applied" && root?.kind === "damage"
+    && root.label === "Attack" && root.cardKind === "Attack"
+    && canonicalJson(changes ?? null) === canonicalJson([{ kind: "DAMAGE_APPLIED", playerId: actor.id, amount }]);
 }
 
 function w05PlayAllowed(snapshot: CanonicalSnapshot,
@@ -2651,6 +2743,7 @@ async function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPe
     }
     return w04TransitionAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
   }
+  if (input.kind === "w11_jijiang_damage") return jijiangDamageAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
   if (input.kind === "w05_play") {
     return w05PlayAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
   }
@@ -2851,7 +2944,7 @@ function digestSnapshot(snapshot: CanonicalSnapshot, permit: CanonicalPermit): u
 }
 
 function normalizedInput(input: CanonicalOperationInput): unknown {
-  if (input.kind === "w05_influencing_attack" || input.kind === "w08_window_claim") return { ...input };
+  if (input.kind === "w05_influencing_attack" || input.kind === "w08_window_claim" || input.kind === "w11_jijiang_damage") return { ...input };
   if (input.kind === "w09_window_settle") return { ...input, playerChanges: input.playerChanges.map(change => ({ ...change })) };
   if (input.kind === "w06_paid_hand_loss_restore" || input.kind === "w10_judgement_record") return omitFields(input, ["tokenHash"]);
   if (input.kind === "w10_judgement_step") return omitFields(input, ["tokenHash"]);

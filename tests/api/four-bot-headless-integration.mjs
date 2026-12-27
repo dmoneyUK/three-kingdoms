@@ -131,17 +131,62 @@ function throwProgressFailure(result, label = "Bot runtime failure") {
 // their per-epoch cardinality is reported. No additional observer requests.
 function createLocalDeadlineEvidence(startedAt) {
   const epochs = new Map();
+  const intervals = new Map();
   let observerWallMs = 0;
   let observerRequests = 0;
   let last = null;
+  let previous = null;
   const enumValue = (value, allowed) => allowed.includes(value) ? value : null;
+  const label = (value, allowed) => value == null ? "none" : enumValue(value, allowed) ?? "other";
   const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+  const actions = ["turn", "none", "response", "trigger", "dying", "harvest", "target_card", "borrowed_sword",
+    "card_distribution", "deck_reorder", "negation_window", "shared_response_window"];
+  const phases = ["draw", "draw-skip-play", "draw-skip-draw", "draw-skip-play-skip-draw", "play", "play-struck",
+    "response", "dying", "resolving", "discard", "finished"];
+  const workStates = ["pending", "claimed", "waiting_for_human", "consumed", "unsupported", "stale", "failed"];
+  const dueState = (value, now) => count(value) === null ? "none" : value > now ? "future" : "due";
+  const bucketFor = labels => {
+    let key = JSON.stringify(labels);
+    if (!intervals.has(key) && intervals.size >= 24) {
+      key = "overflow";
+      labels = { group: "other" };
+    }
+    if (!intervals.has(key)) intervals.set(key, { ...labels, requests: 0, observerWallMs: 0,
+      intervals: 0, waitingMs: 0, actionOrReadyMs: 0, unknownMs: 0 });
+    return intervals.get(key);
+  };
   return {
     observe(view, now, durationMs) {
-      observerWallMs += Math.max(0, durationMs);
+      const wallMs = Math.min(BOT_SMOKE_WATCHDOG_MS, Math.max(0, durationMs));
+      observerWallMs += wallMs;
       observerRequests += 1;
+      const elapsedMs = Math.min(BOT_SMOKE_WATCHDOG_MS, Math.max(0, now - startedAt));
+      // Attribute each sampled interval to its preceding observation. Due times stay in memory.
+      if (previous) {
+        const delta = Math.max(0, elapsedMs - previous.elapsedMs);
+        const bucket = previous.bucket;
+        bucket.intervals += 1;
+        if (!previous.available) bucket.unknownMs += delta;
+        else if (previous.running || previous.dueAt === null && previous.eligible) bucket.actionOrReadyMs += delta;
+        else if (previous.dueAt === null) bucket.waitingMs += delta;
+        else {
+          const waiting = Math.min(delta, Math.max(0, previous.dueAt - startedAt - previous.elapsedMs));
+          bucket.waitingMs += waiting;
+          bucket.actionOrReadyMs += delta - waiting;
+        }
+      }
+      const bucket = bucketFor(view ? {
+        action: label(view.currentActionKind, actions), phase: label(view.phase, phases),
+        work: label(view.work?.status, workStates), canonicalDue: dueState(view.canonicalDueAt, now),
+        runtimeDue: dueState(view.runtime?.dueAt, now),
+      } : { group: "unavailable" });
+      bucket.requests += 1;
+      bucket.observerWallMs += wallMs;
+      const dueTimes = view ? [view.canonicalDueAt, view.runtime?.dueAt].filter(value => count(value) !== null) : [];
+      previous = { bucket, elapsedMs, available: Boolean(view), eligible: view?.eligibleBot === true,
+        running: view?.work?.status === "claimed" || view?.runtime?.state === "running",
+        dueAt: dueTimes.length ? Math.min(...dueTimes) : null };
       if (!view) return;
-      const elapsedMs = Math.max(0, now - startedAt);
       const epoch = count(view.publicEpoch);
       if (epoch !== null) {
         const sample = epochs.get(epoch) ?? { firstMs: elapsedMs, lastMs: elapsedMs, revisions: new Set() };
@@ -155,7 +200,7 @@ function createLocalDeadlineEvidence(startedAt) {
         pendingCount: count(view.work?.pendingCount), claimedCount: count(view.work?.claimedCount) };
     },
     summary() {
-      return { observerRequests, observerWallMs, epochs: [...epochs].map(([epoch, sample]) => ({ epoch,
+      return { observerRequests, observerWallMs, sampledIntervals: [...intervals.values()], epochs: [...epochs].map(([epoch, sample]) => ({ epoch,
         firstMs: sample.firstMs, lastMs: sample.lastMs, revisionCount: sample.revisions.size })), last };
     },
   };
