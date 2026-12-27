@@ -1316,21 +1316,22 @@ export class BotProgressAlarm {
     summary: CanonicalPermitRuntimeSummary | null;
     status: number;
   }> {
-    const snapshot = await this.canonicalPermitSnapshot(identity);
-    if (snapshot.kind !== "snapshot" || snapshot.snapshot.protocol.kind !== "protected") {
-      return { summary: null, status: snapshot.kind === "missing" ? 404 : 503 };
-    }
-    const control = snapshot.snapshot.protocol.control;
-    const initialLobby = snapshot.snapshot.room.status === "lobby" && snapshot.snapshot.room.pending_json === null
-      && snapshot.snapshot.room.turn_seat === null && snapshot.snapshot.players.length === 1
-      && snapshot.snapshot.players[0]?.id === snapshot.snapshot.room.host_player_id
-      && snapshot.snapshot.players[0]?.seat === 0 && snapshot.snapshot.work.length === 0
-      && snapshot.snapshot.scheduler === null && snapshot.snapshot.scratchCount === 0;
-    const initialControl = control.lifecycle === "active" && control.scheduling_revision === 1
-      && control.projection_revision === 1 && control.reserved_high === 0 && control.sealed_through === 0
-      && control.acked_through === 0;
-
+    // Read the D1 fence while holding the same serialization used for the
+    // private owner. A pre-lock read can describe the previous generation.
     const prepared = await this.serialized(async () => {
+      const snapshot = await this.canonicalPermitSnapshot(identity);
+      if (snapshot.kind !== "snapshot" || snapshot.snapshot.protocol.kind !== "protected") {
+        return { kind: "unavailable" as const, status: snapshot.kind === "missing" ? 404 : 503 };
+      }
+      const control = snapshot.snapshot.protocol.control;
+      const initialLobby = snapshot.snapshot.room.status === "lobby" && snapshot.snapshot.room.pending_json === null
+        && snapshot.snapshot.room.turn_seat === null && snapshot.snapshot.players.length === 1
+        && snapshot.snapshot.players[0]?.id === snapshot.snapshot.room.host_player_id
+        && snapshot.snapshot.players[0]?.seat === 0 && snapshot.snapshot.work.length === 0
+        && snapshot.snapshot.scheduler === null && snapshot.snapshot.scratchCount === 0;
+      const initialControl = control.lifecycle === "active" && control.scheduling_revision === 1
+        && control.projection_revision === 1 && control.reserved_high === 0 && control.sealed_through === 0
+        && control.acked_through === 0;
       const raw = await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY);
       const current = raw === undefined ? null : canonicalPermitRecord(raw, identity);
       if (raw !== undefined && !current) return { kind: "blocked" as const };
@@ -1340,11 +1341,19 @@ export class BotProgressAlarm {
           const ackCoherent = current.confirmedAckThrough === control.acked_through
             || Boolean(current.ackPending && current.ackPending.through === control.acked_through
               && current.coveredThrough >= current.ackPending.through);
+          const allocating = current.entries.at(-1);
+          if (control.scheduler_initialized === 1 && control.lifecycle === "active" && ackCoherent
+            && current.coveredThrough <= control.sealed_through
+            && current.entries.length === current.allocatedHigh - current.confirmedAckThrough
+            && current.allocatedHigh === control.reserved_high + 1
+            && allocating?.disposition === "allocated" && allocating.permit.sequence === current.allocatedHigh
+            && allocating.expiresAt > this.now()) return { kind: "busy" as const };
           if (control.scheduler_initialized !== 1 || current.allocatedHigh !== control.reserved_high
             || current.coveredThrough > control.sealed_through || !ackCoherent
             || current.entries.length !== current.allocatedHigh - current.confirmedAckThrough) return { kind: "blocked" as const };
           return { kind: "ready" as const, summary: canonicalPermitRuntimeSummary(current, await this.state.storage.getAlarm()) };
         }
+        if (initialControl && initialLobby && control.scheduler_initialized === 0) return { kind: "busy" as const };
         if (!initialControl || !initialLobby || control.scheduler_initialized !== 1) return { kind: "blocked" as const };
         return { kind: "retry" as const, generation: current.generation };
       }
@@ -1365,6 +1374,8 @@ export class BotProgressAlarm {
       return { kind: "retry" as const, generation: record.generation };
     });
 
+    if (prepared.kind === "unavailable") return { summary: null, status: prepared.status };
+    if (prepared.kind === "busy") return { summary: null, status: 409 };
     if (prepared.kind === "blocked") return { summary: null, status: 503 };
     if (prepared.kind === "ready") return { summary: prepared.summary, status: 200 };
 
