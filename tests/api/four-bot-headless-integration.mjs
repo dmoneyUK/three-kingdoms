@@ -127,6 +127,40 @@ function throwProgressFailure(result, label = "Bot runtime failure") {
   throw error;
 }
 
+// Local deadline evidence only. Revision correlations stay in memory and only
+// their per-epoch cardinality is reported. No additional observer requests.
+function createLocalDeadlineEvidence(startedAt) {
+  const epochs = new Map();
+  let observerWallMs = 0;
+  let observerRequests = 0;
+  let last = null;
+  const enumValue = (value, allowed) => allowed.includes(value) ? value : null;
+  const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+  return {
+    observe(view, now, durationMs) {
+      observerWallMs += Math.max(0, durationMs);
+      observerRequests += 1;
+      if (!view) return;
+      const elapsedMs = Math.max(0, now - startedAt);
+      const epoch = count(view.publicEpoch);
+      if (epoch !== null) {
+        const sample = epochs.get(epoch) ?? { firstMs: elapsedMs, lastMs: elapsedMs, revisions: new Set() };
+        sample.lastMs = elapsedMs;
+        if (typeof view.revisionCorrelation === "string") sample.revisions.add(view.revisionCorrelation);
+        epochs.set(epoch, sample);
+      }
+      last = { elapsedMs,
+        runtime: enumValue(view.runtime?.state, ["idle", "scheduled", "retry_scheduled", "issued", "running", "failed"]),
+        work: enumValue(view.work?.status, ["pending", "claimed", "waiting_for_human", "consumed", "unsupported", "stale", "failed"]),
+        pendingCount: count(view.work?.pendingCount), claimedCount: count(view.work?.claimedCount) };
+    },
+    summary() {
+      return { observerRequests, observerWallMs, epochs: [...epochs].map(([epoch, sample]) => ({ epoch,
+        firstMs: sample.firstMs, lastMs: sample.lastMs, revisionCount: sample.revisions.size })), last };
+    },
+  };
+}
+
 function assertObserverPrivacy(view) {
   assert.deepEqual(Object.keys(view).sort(), [
     "allBotMode", "canonicalDueAt", "canonicalObligationKind", "currentActionKind", "eligibleBot",
@@ -210,6 +244,8 @@ export async function runFourBotHeadless({ fullMatch = false,
       throw new Error(`Four-Bot smoke deadline reached during setup; elapsedMs=${setupAndStartAt - startedAt}`);
     }
     let tracker = createBotProgressTracker(startedAt, profile, { setupAndStartAt, startRequestWallMs });
+    const localDeadlineEvidence = profile === BOT_PROGRESS_PROFILES.LOCAL_SUSTAINED
+      ? createLocalDeadlineEvidence(startedAt) : null;
     let latestResult = null;
     let last = null;
     let deadlineObservationAvailable = false;
@@ -219,6 +255,8 @@ export async function runFourBotHeadless({ fullMatch = false,
       const response = await observe(code, token, overallDeadline);
       const now = Date.now();
       const observerRequestDurationMs = now - requestStartedAt;
+      localDeadlineEvidence?.observe(response.status === 200 && response.data && typeof response.data === "object"
+        ? response.data : null, now, observerRequestDurationMs);
       const atDeadline = now >= overallDeadline;
       if (atDeadline) deadlineDiagnosticRead = true;
       if (response.status !== 200 || !response.data || typeof response.data !== "object") {
@@ -259,6 +297,8 @@ export async function runFourBotHeadless({ fullMatch = false,
       const response = await observe(code, token, diagnosticDeadline);
       const now = Date.now();
       const observerRequestDurationMs = now - requestStartedAt;
+      localDeadlineEvidence?.observe(response.status === 200 && response.data && typeof response.data === "object"
+        ? response.data : null, now, observerRequestDurationMs);
       deadlineDiagnosticRead = true;
       if (response.status === 200 && response.data && typeof response.data === "object") {
         assertObserverPrivacy(response.data);
@@ -273,7 +313,13 @@ export async function runFourBotHeadless({ fullMatch = false,
         }, now);
       }
       tracker = latestResult.tracker;
+      if (latestResult.failure && localDeadlineEvidence && latestResult.failure.code === "smoke_deadline") {
+        latestResult.failure.trace.localDeadlineEvidence = localDeadlineEvidence.summary();
+      }
       if (latestResult.failure) throwProgressFailure(latestResult, "Bot runtime failed at the fixed smoke deadline");
+    }
+    if (latestResult?.failure?.code === "smoke_deadline" && localDeadlineEvidence) {
+      latestResult.failure.trace.localDeadlineEvidence = localDeadlineEvidence.summary();
     }
     if (latestResult?.failure) throwProgressFailure(latestResult, "Bot runtime failed before Hosted Integration checkpoints");
 
