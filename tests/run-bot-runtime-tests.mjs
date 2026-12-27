@@ -24,7 +24,7 @@ const testEnv = {
   GAME_TEST_PROFILE: "bot-runtime",
 };
 const requestedNamePattern = process.env.GAME_TEST_NAME_PATTERN;
-const protectedPortNames = "(?:FND-PORT-01A PROTECTED:|FND-PORT-03D3 protected delayed Judgement resumes after real responses and card destinations$|FND-PORT-03D4B protected Lightning hit damages and resumes the turn$)";
+const protectedPortNames = "(?:FND-PORT-01A PROTECTED:|FND-PORT-03D3 protected delayed Judgement resumes after real responses and card destinations$|FND-PORT-03D4B protected Lightning hit damages and resumes the turn$|FND-PORT-03D4B protected Eight Trigrams resolves red and black Dodge$)";
 const protectedPortNamePattern = requestedNamePattern
   ? `^(?=[\\s\\S]*(?:${requestedNamePattern}))${protectedPortNames}`
   : `^${protectedPortNames}`;
