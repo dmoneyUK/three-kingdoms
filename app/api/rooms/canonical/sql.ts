@@ -111,7 +111,31 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
   const extra: (string | number | null)[] = [];
   let operation = "";
 
-  if (input.kind === "w04_transition") {
+  if (input.kind === "w10_judgement_step") {
+    extra.push(input.actorId, input.tokenHash, input.expectedPendingJson);
+    operation = `r.status = 'playing' AND r.write_protocol = 1 AND r.phase ${input.step === "open" ? "LIKE 'draw%'" : "= 'response'"}
+      AND r.pending_json IS ?${next + 2}
+      AND EXISTS(SELECT 1 FROM players actor WHERE actor.room_id = r.id AND actor.id = ?${next}
+        AND actor.token_hash = ?${next + 1} AND actor.alive = 1
+        AND ((actor.controller_type = 'human' AND actor.is_test_player = 0)
+          OR (r.test_room = 1 AND actor.controller_type = 'test' AND actor.is_test_player = 1)))
+      AND NOT EXISTS(SELECT 1 FROM bot_work w WHERE w.room_id = r.id)
+      AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = r.id)`;
+  } else if (input.kind === "w10_judgement_record" || input.kind === "w10_judgement_destination"
+    || input.kind === "w10_judgement_resume") {
+    extra.push(input.actorId, input.expectedPendingJson);
+    const token = input.kind === "w10_judgement_record" ? `AND actor.token_hash = ?${next + 2}` : "";
+    if (input.kind === "w10_judgement_record") extra.push(input.tokenHash);
+    const phase = input.kind === "w10_judgement_record" ? "response" : "resolving";
+    operation = `r.status = 'playing' AND r.write_protocol = 1 AND r.phase = '${phase}'
+      AND r.pending_json IS ?${next + 1}
+      AND EXISTS(SELECT 1 FROM players actor WHERE actor.room_id = r.id AND actor.id = ?${next}
+        AND actor.alive = 1 AND actor.seat >= 0 AND actor.hero = 'guo-jia' ${token}
+        AND ((actor.controller_type = 'human' AND actor.is_test_player = 0)
+          OR (r.test_room = 1 AND actor.controller_type = 'test' AND actor.is_test_player = 1)))
+      AND NOT EXISTS(SELECT 1 FROM bot_work w WHERE w.room_id = r.id)
+      AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler l WHERE l.room_id = r.id)`;
+  } else if (input.kind === "w04_transition") {
     const actorId = next;
     const tokenHash = next + 1;
     const oldTurnSeat = next + 2;
@@ -1196,6 +1220,76 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
     [snapshot.room.id, snapshot.room.code, input.turnSeat, input.phase, input.pendingJson,
       JSON.stringify(input.deck), JSON.stringify(input.discard), JSON.stringify(input.log), input.skillStateJson,
       snapshot.room.turn_epoch + input.turnEpochIncrement, input.turnStartPublicSequence, snapshot.players.length]));
+  } else if (input.kind === "w10_judgement_step") {
+    const { room } = snapshot;
+    statements.push(spec(`UPDATE rooms SET phase = ?3, pending_json = ?4, deck_json = ?5, discard_json = ?6,
+      log_json = ?7, causal_envelope_json = ?8 WHERE id = ?1 AND pending_json IS ?9
+      AND EXISTS(SELECT 1 FROM canonical_tx_step scope WHERE scope.room_uuid = ?1
+        AND scope.sequence = ?2 AND scope.step_id = 0 AND scope.value = 1 AND scope.ok = 1)`,
+    [room.id, permit.sequence, input.phase, input.pendingJson, input.deckJson, input.discardJson,
+      input.logJson, input.causalEnvelopeJson, input.expectedPendingJson]));
+    statements.push(guardChanges(room.id, permit.sequence, 80, 1));
+    for (const [index, change] of input.playerChanges.entries()) {
+      const player = snapshot.players.find(candidate => candidate.id === change.playerId);
+      if (!player) throw new TypeError("The canonical Judgement player is unavailable.");
+      const column = change.handJson !== undefined ? "hand_json" : "judgement_json";
+      const value = change.handJson ?? change.judgementJson;
+      if (value === undefined || change.handJson !== undefined && change.judgementJson !== undefined) throw new TypeError("Invalid Judgement player change.");
+      statements.push(spec(`UPDATE players SET ${column} = ?3 WHERE room_id = ?1 AND id = ?4 AND ${column} IS ?5
+        AND EXISTS(SELECT 1 FROM canonical_tx_step scope WHERE scope.room_uuid = ?1
+          AND scope.sequence = ?2 AND scope.step_id = 0 AND scope.value = 1 AND scope.ok = 1)`,
+      [room.id, permit.sequence, value, player.id, player[column]]));
+      statements.push(guardChanges(room.id, permit.sequence, 30 + index, 1));
+    }
+  } else if (input.kind === "w10_judgement_record") {
+    const { room } = snapshot;
+    statements.push(spec(`UPDATE rooms SET phase = 'resolving', pending_json = ?3
+      WHERE id = ?1 AND phase = 'response' AND pending_json IS ?4
+        AND EXISTS(SELECT 1 FROM canonical_tx_step scope WHERE scope.room_uuid = ?1
+          AND scope.sequence = ?2 AND scope.step_id = 0 AND scope.value = 1 AND scope.ok = 1)`,
+    [room.id, permit.sequence, input.checkpointJson, input.expectedPendingJson]));
+    statements.push(guardChanges(room.id, permit.sequence, 80, 1));
+  } else if (input.kind === "w10_judgement_destination") {
+    const { room } = snapshot;
+    statements.push(spec(`UPDATE rooms SET pending_json = ?3, discard_json = ?4, log_json = ?5
+      WHERE id = ?1 AND phase = 'resolving' AND pending_json IS ?6 AND turn_epoch = ?7 AND turn_seat IS ?8
+        AND EXISTS(SELECT 1 FROM canonical_tx_step scope WHERE scope.room_uuid = ?1
+          AND scope.sequence = ?2 AND scope.step_id = 0 AND scope.value = 1 AND scope.ok = 1)`,
+    [room.id, permit.sequence, input.checkpointJson, input.discardJson, input.logJson,
+      input.expectedPendingJson, input.turnEpoch, input.turnSeat]));
+    statements.push(guardChanges(room.id, permit.sequence, 80, 1));
+    if (input.handJson !== null) {
+      const actor = snapshot.players.find(player => player.id === input.actorId);
+      if (!actor) throw new TypeError("The canonical Judgement actor is unavailable.");
+      statements.push(spec(`UPDATE players SET hand_json = ?3 WHERE room_id = ?1 AND id = ?4 AND hand_json IS ?5
+        AND EXISTS(SELECT 1 FROM canonical_tx_step scope WHERE scope.room_uuid = ?1
+          AND scope.sequence = ?2 AND scope.step_id = 0 AND scope.value = 1 AND scope.ok = 1)`,
+      [room.id, permit.sequence, input.handJson, actor.id, actor.hand_json]));
+      statements.push(guardChanges(room.id, permit.sequence, 30, 1));
+    }
+  } else if (input.kind === "w10_judgement_resume") {
+    const { room } = snapshot;
+    statements.push(spec(`UPDATE rooms SET phase = ?3, pending_json = ?4, deck_json = ?5, discard_json = ?6,
+      log_json = ?7, causal_envelope_json = ?8
+      WHERE id = ?1 AND phase = 'resolving' AND pending_json IS ?9 AND turn_epoch = ?10 AND turn_seat IS ?11
+        AND EXISTS(SELECT 1 FROM canonical_tx_step scope WHERE scope.room_uuid = ?1
+          AND scope.sequence = ?2 AND scope.step_id = 0 AND scope.value = 1 AND scope.ok = 1)`,
+    [room.id, permit.sequence, input.phase, input.pendingJson, input.deckJson, input.discardJson,
+      input.logJson, input.causalEnvelopeJson, input.expectedPendingJson, input.turnEpoch, input.turnSeat]));
+    statements.push(guardChanges(room.id, permit.sequence, 80, 1));
+    for (const [index, change] of input.playerChanges.entries()) {
+      const player = snapshot.players.find(candidate => candidate.id === change.playerId);
+      if (!player) throw new TypeError("The canonical Judgement player is unavailable.");
+      const updates: string[] = [];
+      const values: (string | number | null)[] = [room.id, permit.sequence, player.id];
+      if (change.handJson !== undefined) updates.push(`hand_json = ?${values.push(change.handJson)}`);
+      if (change.judgementJson !== undefined) updates.push(`judgement_json = ?${values.push(change.judgementJson)}`);
+      if (!updates.length) throw new TypeError("The canonical Judgement player change is empty.");
+      statements.push(spec(`UPDATE players SET ${updates.join(", ")} WHERE room_id = ?1 AND id = ?3
+        AND EXISTS(SELECT 1 FROM canonical_tx_step scope WHERE scope.room_uuid = ?1
+          AND scope.sequence = ?2 AND scope.step_id = 0 AND scope.value = 1 AND scope.ok = 1)`, values));
+      statements.push(guardChanges(room.id, permit.sequence, 30 + index, 1));
+    }
   } else if (input.kind === "phase_resume") {
     const { room } = snapshot;
     statements.push(spec(`UPDATE rooms SET phase = ?3, pending_json = NULL
@@ -1399,13 +1493,16 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
       if (!player) throw new TypeError("The canonical W09 player is unavailable.");
       const playerSnapshotStep = 10 + snapshot.players.findIndex((candidate) => candidate.id === player.id);
       const playerStep = 31 + index;
-      statements.push(spec(`UPDATE players SET hand_json = ?1 WHERE id = ?2 AND room_id = ?3
-        AND alive = 1 AND hand_json IS ?4
+      const column = change.handJson !== undefined ? "hand_json" : "judgement_json";
+      const value = change.handJson ?? change.judgementJson;
+      if (value === undefined || change.handJson !== undefined && change.judgementJson !== undefined) throw new TypeError("Invalid W09 player change.");
+      statements.push(spec(`UPDATE players SET ${column} = ?1 WHERE id = ?2 AND room_id = ?3
+        AND alive = 1 AND ${column} IS ?4
         AND EXISTS(SELECT 1 FROM canonical_tx_step room_changed WHERE room_changed.room_uuid = ?3
           AND room_changed.sequence = ?5 AND room_changed.step_id = 30 AND room_changed.value = 1 AND room_changed.ok = 1)
         AND EXISTS(SELECT 1 FROM canonical_tx_step player_snapshot WHERE player_snapshot.room_uuid = ?3
           AND player_snapshot.sequence = ?5 AND player_snapshot.step_id = ${playerSnapshotStep} AND player_snapshot.ok = 1)`,
-      [change.handJson, player.id, snapshot.room.id, player.hand_json, permit.sequence]));
+      [value, player.id, snapshot.room.id, player[column], permit.sequence]));
       statements.push(guardChanges(snapshot.room.id, permit.sequence, playerStep, 1));
     });
     statements.push(spec(`DELETE FROM ${table} WHERE room_id IS ?1 AND window_id IS ?2`,
@@ -1415,7 +1512,7 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
       const playerStep = 31 + index;
       return `AND EXISTS(SELECT 1 FROM players changed_player_${index}
           WHERE changed_player_${index}.room_id = ?4 AND changed_player_${index}.id = ?${18 + index * 2}
-            AND changed_player_${index}.hand_json IS ?${19 + index * 2})
+            AND changed_player_${index}.${change.handJson !== undefined ? "hand_json" : "judgement_json"} IS ?${19 + index * 2})
         AND EXISTS(SELECT 1 FROM canonical_tx_step player_changed_${index}
           WHERE player_changed_${index}.room_uuid = ?4 AND player_changed_${index}.sequence = ?16
             AND player_changed_${index}.step_id = ${playerStep} AND player_changed_${index}.value = 1 AND player_changed_${index}.ok = 1)`;
@@ -1423,7 +1520,7 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
     const postValues: (string | number | null)[] = [snapshot.room.id, snapshot.room.code, snapshot.room.turn_seat,
       snapshot.room.turn_epoch, input.phase, input.pendingJson, input.deckJson, input.discardJson, input.logJson,
       input.skillStateJson, input.causalEnvelopeJson, input.windowId, permit.sequence, exactRows.length];
-    input.playerChanges.forEach((change) => postValues.push(change.playerId, change.handJson));
+    input.playerChanges.forEach((change) => postValues.push(change.playerId, change.handJson ?? change.judgementJson ?? null));
     statements.push(guardStep(snapshot.room.id, permit.sequence, postStep,
       `EXISTS(SELECT 1 FROM rooms r WHERE r.id = ?4 AND r.code = ?5 AND r.write_protocol = 1
         AND r.status = 'playing' AND r.turn_seat IS ?6 AND r.turn_epoch IS ?7

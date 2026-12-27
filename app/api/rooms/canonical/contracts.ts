@@ -146,6 +146,68 @@ export type CanonicalPaidHandLossRestoreInput = CanonicalPaidHandLossAuthority &
   readonly logJson: string;
 };
 
+/** D101's private decision and its subsequent physical-card writes. */
+export type CanonicalJudgementRecordInput = {
+  kind: "w10_judgement_record";
+  actorId: string;
+  tokenHash: string;
+  expectedPendingJson: string;
+  checkpointJson: string;
+};
+
+/** The authenticated start or replacement of the single delayed D101 judgement. */
+export type CanonicalJudgementStepInput = {
+  kind: "w10_judgement_step";
+  step: "open" | "replace" | "keep";
+  actorId: string;
+  tokenHash: string;
+  seed: string;
+  now: number;
+  cardId: string | null;
+  expectedPendingJson: string | null;
+  expectedS: number;
+  expectedP: number;
+  phase: string;
+  pendingJson: string | null;
+  deckJson: string | null;
+  discardJson: string | null;
+  logJson: string;
+  causalEnvelopeJson: string | null;
+  playerChanges: readonly { playerId: string; handJson?: string; judgementJson?: string }[];
+};
+
+export type CanonicalJudgementDestinationInput = {
+  kind: "w10_judgement_destination";
+  actorId: string;
+  expectedPendingJson: string;
+  expectedS: number;
+  expectedP: number;
+  turnEpoch: number;
+  turnSeat: number;
+  checkpointJson: string;
+  discardJson: string | null;
+  logJson: string;
+  handJson: string | null;
+};
+
+export type CanonicalJudgementResumeInput = {
+  kind: "w10_judgement_resume";
+  actorId: string;
+  expectedPendingJson: string;
+  expectedS: number;
+  expectedP: number;
+  turnEpoch: number;
+  turnSeat: number;
+  step: "delayed" | "resume_draw";
+  phase: string;
+  pendingJson: string | null;
+  deckJson: string | null;
+  discardJson: string | null;
+  logJson: string;
+  causalEnvelopeJson: string | null;
+  playerChanges: readonly { playerId: string; handJson?: string; judgementJson?: string }[];
+};
+
 /** Private, server-owned continuation of the selected paid Second Wind path. */
 export type CanonicalPhaseResumeInput = {
   readonly kind: "phase_resume";
@@ -175,10 +237,15 @@ export type CanonicalOperationKind =
   | "f1.w03.choose_hero"
   | "f1.w03.initial_deal"
   | "f1.w04.transition"
+  | "f1.w13.turn_end"
   | "f1.w05.play"
   | "f1.w08.window_claim"
   | "f1.w09.window_settle"
   | "f1.w06.paid_hand_loss_restore"
+  | "f1.w10.judgement_record"
+  | "f1.w10.judgement_step"
+  | "f1.w10.judgement_destination"
+  | "f1.w10.judgement_resume"
   | "f1.phase_resume";
 
 export type CanonicalHeroAssignment = {
@@ -207,7 +274,7 @@ export type CanonicalInitialDealPlayer = {
 
 export type CanonicalW04TransitionInput = {
   kind: "w04_transition";
-  transition: "draw_open" | "draw_settle" | "draw_replacement" | "turn_start";
+  transition: "draw_open" | "draw_settle" | "draw_replacement" | "turn_start" | "turn_end";
   actorId: string;
   tokenHash: string;
   expectedTurnSeat: number | null;
@@ -296,14 +363,14 @@ export type CanonicalW09WindowSettleInput = {
   claimId: string;
   now: number;
   transitionKind: "shared_no_winner" | "shared_attack_winner" | "negation_no_winner" | "negation_winner";
-  phase: "play" | "response";
+  phase: string;
   pendingJson: string | null;
   deckJson: string | null;
   discardJson: string | null;
   logJson: string;
   skillStateJson: string | null;
   causalEnvelopeJson: string | null;
-  playerChanges: readonly { playerId: string; handJson: string }[];
+  playerChanges: readonly { playerId: string; handJson?: string; judgementJson?: string }[];
 };
 
 export type CanonicalW05StratagemEffectKind =
@@ -408,6 +475,10 @@ export type CanonicalOperationInput =
   | CanonicalW05StratagemRootInput
   | CanonicalW05StratagemContinueInput
   | CanonicalPaidHandLossRestoreInput
+  | CanonicalJudgementRecordInput
+  | CanonicalJudgementStepInput
+  | CanonicalJudgementDestinationInput
+  | CanonicalJudgementResumeInput
   | CanonicalPhaseResumeInput;
 
 export type CanonicalPermit = {

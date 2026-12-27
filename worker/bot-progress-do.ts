@@ -31,6 +31,7 @@ import { bindPaidHandLossRestore, canonicalIntentDigest, compileCanonicalPlan } 
 import { bindCanonicalPhaseResume, readCanonicalResponseWindow, readCanonicalClaimedWindow,
   buildCanonicalW08WindowClaim, buildCanonicalW09SharedWindowSettleInput, buildCanonicalW09NegationSettleInput } from "../app/api/rooms/canonical/registry";
 import { classifyPaidPhaseResume, type PaidPhaseResumeObligation } from "../app/api/rooms/canonical/obligations";
+import { classifyCanonicalJudgementCheckpoint, readCanonicalJudgementEffectiveWait, readCanonicalJudgementRevealedWait, type JudgementCheckpointObligation } from "../app/api/rooms/canonical/operations/judgement-checkpoint";
 import { readPaidHandLossResume } from "../app/api/rooms/canonical/paid-checkpoint";
 import { executeRegisteredCanonicalOperation } from "../app/api/rooms/canonical/writer";
 import type { CanonicalAckWitness, CanonicalOperationInput, CanonicalPermit, CanonicalPermitRow, CanonicalSnapshot } from "../app/api/rooms/canonical/contracts";
@@ -1745,9 +1746,11 @@ export class BotProgressAlarm {
         : hasCanonicalHeroSelectionSnapshot(snapshot) ? "w03_hero_selection"
           : hasCanonicalW04Snapshot(snapshot) ? "w04_turn_progress" : null;
     const resumeObligation = await classifyPaidPhaseResume(snapshot);
+    const judgementObligation = await classifyCanonicalJudgementCheckpoint(snapshot);
     const paidHandLoss = hasCanonicalPaidHandLoss(snapshot);
     if (paidHandLoss) coverageKind = "w05_paid_hand_loss";
     else if (resumeObligation) coverageKind = "w06_phase_resume";
+    else if (judgementObligation) coverageKind = "w10_judgement_checkpoint";
     const captured = await this.serialized(async () => {
       const record = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
       if (!record || record.blocked || record.initState !== "ready"
@@ -1838,6 +1841,14 @@ export class BotProgressAlarm {
       ? readCanonicalClaimedWindow(snapshot, windowOwner.windowId, windowOwner.claimId, this.now()) : null;
     const exactCommit = Boolean(lastTerminalRow?.state === "committed"
       && lastTerminalRow.committedS === control.scheduling_revision && lastTerminalRow.committedP === control.projection_revision);
+    const judgementOwner = owner?.kind === "server_immediate" && owner.operation === "judgement_checkpoint" ? owner : null;
+    const judgementKind = lastPermit?.operationKind;
+    const judgementCommit = exactCommit && (judgementKind === "f1.w10.judgement_record"
+      || Boolean(judgementOwner && control.scheduling_revision === judgementOwner.observedS + 1
+        && control.projection_revision === judgementOwner.observedP + 1
+        && (judgementKind === "f1.w10.judgement_destination" || judgementKind === "f1.w10.judgement_resume")));
+    if (!judgementObligation && judgementCommit && judgementOwner && judgementKind === "f1.w10.judgement_resume"
+      && judgementOwner.stage === "resume_draw") coverageKind = "w10_judgement_checkpoint";
     const sameWindowCoverage = windowRead && previous.kind === "w07_response_window"
       && previous.schedulingRevision === control.scheduling_revision && previous.projectionRevision === control.projection_revision
       && transport.nextWake?.descriptor.kind === "server_window" && transport.nextWake.descriptor.windowId === windowRead.windowId;
@@ -1854,18 +1865,23 @@ export class BotProgressAlarm {
     if (windowOwner?.operation === "claim" && claimedWindow && lastPermit?.operationKind === "f1.w08.window_claim"
       && claimedWindow.kind === windowOwner.windowKind && exactCommit) coverageKind = "w08_window_claim";
     else if (windowOwner?.operation === "settle" && lastPermit?.operationKind === "f1.w09.window_settle" && exactCommit
-      && (hasCanonicalW05Snapshot(snapshot) || windowRead)) coverageKind = "w09_window_settle";
+      && (hasCanonicalW05Snapshot(snapshot) || windowRead
+        || windowOwner.windowKind === "negation" && readCanonicalJudgementRevealedWait(snapshot))) coverageKind = "w09_window_settle";
     else if (sameSettledCoverage) coverageKind = "w09_window_settle";
     if (coverageKind === "w07_response_window" && windowRead) {
       const expected = windowRead.kind === "shared" ? "f1.test.w07.shared_submission" : "f1.test.w07.negation_submission";
       const matchingCommit = terminalRows.some(row => row.state === "committed" && row.committedS === control.scheduling_revision
-        && row.committedP === control.projection_revision && (row.operationKind === expected || row.operationKind === "f1.w05.play"));
+        && row.committedP === control.projection_revision && (row.operationKind === expected || row.operationKind === "f1.w05.play"))
+        || windowRead.kind === "negation" && lastPermit?.operationKind === "f1.w10.judgement_step"
+          && lastTerminalRow?.state === "committed" && exactCommit;
       if (!sameWindowCoverage && !matchingCommit) return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
     }
     // An expired phase-resume grant is not evidence of a resumed phase.
     // Only its current running owner may retire it and durably reschedule.
     const retryUncommittedResume = lastPermit?.operationKind === "f1.phase_resume"
       && lastTerminalRow?.state === "sealed_uncommitted";
+    const retryUncommittedJudgement = (judgementKind === "f1.w10.judgement_destination"
+      || judgementKind === "f1.w10.judgement_resume") && lastTerminalRow?.state === "sealed_uncommitted";
     const resumeTransport = captured.record.serverTransport;
     const retryAlreadyScheduled = retryUncommittedResume && resumeTransport?.state === "scheduled"
       && captured.record.ackPending?.through === lastPermit?.sequence
@@ -1874,6 +1890,13 @@ export class BotProgressAlarm {
       || JSON.stringify(resumeObligation) !== JSON.stringify(resumeTransport.nextWake.descriptor)
       || !retryAlreadyScheduled && (resumeTransport.state !== "running"
         || !recoveryToken || resumeTransport.run?.token !== recoveryToken))) {
+      return { summary: await this.canonicalPermitSummary(identity), status: 409 };
+    }
+    const judgementAlreadyScheduled = retryUncommittedJudgement && transport.state === "scheduled"
+      && captured.record.ackPending?.through === lastPermit?.sequence && captured.record.coveredThrough === lastPermit?.sequence;
+    if (retryUncommittedJudgement && (!judgementObligation || !transport.nextWake
+      || JSON.stringify(judgementObligation) !== JSON.stringify(transport.nextWake.descriptor)
+      || !judgementAlreadyScheduled && (transport.state !== "running" || !recoveryToken || transport.run?.token !== recoveryToken))) {
       return { summary: await this.canonicalPermitSummary(identity), status: 409 };
     }
     if (coverageKind === "w05_paid_hand_loss" && !(lastPermit?.operationKind === "f1.w05.play" && lastTerminalRow?.state === "committed")
@@ -1886,6 +1909,21 @@ export class BotProgressAlarm {
       && !(captured.record.descriptor.kind === coverageKind && captured.record.coveredS === control.scheduling_revision
         && captured.record.serverTransport?.nextWake))) {
       return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+    }
+    if (coverageKind === "w10_judgement_checkpoint" && !retryUncommittedJudgement) {
+      const sameCoverage = previous.kind === coverageKind && previous.schedulingRevision === control.scheduling_revision
+        && previous.projectionRevision === control.projection_revision;
+      const nextStage = judgementObligation && (judgementKind === "f1.w10.judgement_record" && judgementObligation.stage === "choice_recorded"
+        || judgementOwner && judgementOwner.checkpointId === judgementObligation.checkpointId
+          && (judgementKind === "f1.w10.judgement_destination" && judgementOwner.stage === "choice_recorded"
+            && judgementObligation.stage === "destination_committed"
+            || judgementKind === "f1.w10.judgement_resume" && judgementOwner.stage === "destination_committed"
+              && judgementObligation.stage === "resume_draw"));
+      const finalStage = !judgementObligation && judgementOwner?.stage === "resume_draw"
+        && judgementKind === "f1.w10.judgement_resume";
+      if (!sameCoverage && (!judgementCommit || !nextStage && !finalStage)) {
+        return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+      }
     }
     if (hasCanonicalW05Snapshot(snapshot) && lastPermit?.operationKind === "f1.phase_resume"
       && captured.record.serverTransport?.state === "running") coverageKind = "phase_resume_play";
@@ -1906,8 +1944,11 @@ export class BotProgressAlarm {
       && permits.at(-1)?.operationKind !== "f1.w03.initial_deal") {
       return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
     }
+    const judgementWaitCommit = lastPermit?.operationKind === "f1.w10.judgement_step"
+      && lastTerminalRow?.state === "committed" && exactCommit && Boolean(readCanonicalJudgementEffectiveWait(snapshot));
     if (coverageKind === "w04_turn_progress"
-      && permits.at(-1)?.operationKind !== "f1.w04.transition") {
+      && permits.at(-1)?.operationKind !== "f1.w04.transition"
+      && permits.at(-1)?.operationKind !== "f1.w13.turn_end" && !judgementWaitCommit) {
       return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
     }
     if (coverageKind === "w05_play"
@@ -1990,11 +2031,36 @@ export class BotProgressAlarm {
             transportGeneration: transport.transportGeneration, retiredGeneration: transport.transportGeneration,
             state: "scheduled", nextWake: { ...transport.nextWake, dueAt: this.now() } };
         }
+        if (retryUncommittedJudgement && !judgementAlreadyScheduled) {
+          const t = current.serverTransport;
+          if (t.state !== "running" || t.run?.token !== recoveryToken || !t.nextWake || !judgementObligation
+            || JSON.stringify(t.nextWake.descriptor) !== JSON.stringify(judgementObligation)
+            || current.confirmedAckThrough !== current.coveredThrough || lastPermit?.sequence !== current.confirmedAckThrough + 1
+            || lastPermit.sequence !== current.allocatedHigh || control.scheduling_revision !== judgementObligation.observedS
+            || control.projection_revision !== judgementObligation.observedP) return null;
+          next.serverTransport = { ...initialCanonicalServerTransport(), transportGeneration: t.transportGeneration,
+            retiredGeneration: t.transportGeneration, state: "scheduled", nextWake: { ...t.nextWake, dueAt: this.now() } };
+        }
         if (coverageKind === "w06_phase_resume" && resumeObligation && lastPermit?.operationKind === "f1.w06.paid_hand_loss_restore") {
           const transport = current.serverTransport;
           if (transport.state !== "idle" && transport.state !== "scheduled") return null;
           next.serverTransport = { ...transport, state: "scheduled", nextWake: {
             descriptor: resumeObligation, dueAt: this.now() } };
+        }
+        if (provenCoverageKind === "w10_judgement_checkpoint" && !retryUncommittedJudgement) {
+          const t = current.serverTransport;
+          const d = t.run?.descriptor;
+          if (t.state === "running" && (!d || d.kind !== "server_immediate" || d.operation !== "judgement_checkpoint"
+            || !judgementOwner || JSON.stringify(d) !== JSON.stringify(judgementOwner))) return null;
+          if (t.state !== "idle" && t.state !== "running" && t.state !== "scheduled") return null;
+          if (judgementObligation) {
+            if (t.state === "scheduled" && JSON.stringify(t.nextWake?.descriptor) !== JSON.stringify(judgementObligation)) return null;
+            next.serverTransport = { ...initialCanonicalServerTransport(), transportGeneration: t.transportGeneration,
+              retiredGeneration: t.transportGeneration, state: "scheduled", nextWake: { descriptor: judgementObligation, dueAt: this.now() } };
+          } else if (t.state === "running") {
+            next.serverTransport = { ...initialCanonicalServerTransport(), transportGeneration: t.transportGeneration,
+              retiredGeneration: t.transportGeneration };
+          }
         }
         await this.persistCanonicalPermit(next, await this.load(identity));
         return next;
@@ -2105,7 +2171,8 @@ export class BotProgressAlarm {
     if (!captured) return { disposition: "retry" as const };
     const snapshot = await this.canonicalPermitSnapshot(identity);
     if (snapshot.kind !== "snapshot" || snapshot.snapshot.protocol.kind !== "protected") return { disposition: "retry" as const };
-    const obligation = await classifyPaidPhaseResume(snapshot.snapshot);
+    const obligation = ticket.kind === "server"
+      ? (await classifyPaidPhaseResume(snapshot.snapshot)) ?? (await classifyCanonicalJudgementCheckpoint(snapshot.snapshot)) : null;
     const control = snapshot.snapshot.protocol.control;
     const result: { disposition: "retry" | "covered" | "granted" } = { disposition: "retry" };
     const claimed = await this.updateCanonicalServerTransport(identity, (record, t) => {
@@ -2165,7 +2232,7 @@ export class BotProgressAlarm {
       ? buildCanonicalW08WindowClaim(read.snapshot, descriptor.windowId, descriptor.claimId, run.claimedAt)
       : descriptor.windowKind === "shared"
         ? buildCanonicalW09SharedWindowSettleInput(read.snapshot, descriptor.windowId, descriptor.claimId, run.claimedAt)
-        : buildCanonicalW09NegationSettleInput(read.snapshot, descriptor.windowId, descriptor.claimId, run.claimedAt);
+        : await buildCanonicalW09NegationSettleInput(read.snapshot, descriptor.windowId, descriptor.claimId, run.claimedAt);
     if (!input) return false;
     let permit: CanonicalPermit;
     if (!entry) {
@@ -2217,6 +2284,41 @@ export class BotProgressAlarm {
     return Boolean(retired);
   }
 
+  private async runCanonicalJudgementWake(identity: BotRoomIdentity, token: string, descriptor: JudgementCheckpointObligation): Promise<boolean> {
+    const read = await this.canonicalPermitSnapshot(identity);
+    if (read.kind !== "snapshot" || read.snapshot.protocol.kind !== "protected"
+      || JSON.stringify(await classifyCanonicalJudgementCheckpoint(read.snapshot)) !== JSON.stringify(descriptor)) return false;
+    const active = await this.serialized(async () => {
+      const record = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+      const t = record?.serverTransport;
+      return Boolean(record && !record.blocked && t?.state === "running" && t.run?.token === token
+        && JSON.stringify(t.run.descriptor) === JSON.stringify(descriptor)
+        && record.allocatedHigh === record.confirmedAckThrough && !record.ackPending);
+    });
+    if (!active) return false;
+    const { buildCanonicalJudgementStep } = await import("../app/api/rooms/route");
+    const input = buildCanonicalJudgementStep(read.snapshot);
+    if (!input || (descriptor.stage === "choice_recorded" ? input.kind !== "w10_judgement_destination"
+      : input.kind !== "w10_judgement_resume")) return false;
+    const allocated = await this.allocateCanonicalPermit(identity, input);
+    if (!allocated.result || allocated.result.permit.operationKind !== canonicalPermitOperationKind(input)) return false;
+    const permit = allocated.result.permit;
+    const before = await this.canonicalPermitSnapshot(identity);
+    if (before.kind !== "snapshot" || before.snapshot.protocol.kind !== "protected"
+      || JSON.stringify(await classifyCanonicalJudgementCheckpoint(before.snapshot)) !== JSON.stringify(descriptor)) return false;
+    const store = new CanonicalPermitStore(this.env.DB as D1Database);
+    const applied = await executeRegisteredCanonicalOperation(store, permit, before.snapshot, input);
+    if (applied.kind !== "outcome" || applied.outcome.kind !== "committed") return false;
+    const receipt = await store.lookup(identity.roomId, permit.sequence);
+    if (receipt.kind !== "permit" || receipt.permit.state !== "committed"
+      || receipt.permit.roomUuid !== permit.roomUuid || receipt.permit.sequence !== permit.sequence
+      || receipt.permit.mutationId !== permit.mutationId || receipt.permit.intentDigest !== permit.intentDigest
+      || receipt.permit.operationKind !== permit.operationKind || receipt.permit.committedS !== applied.outcome.s
+      || receipt.permit.committedP !== applied.outcome.p || receipt.permit.effectId !== `f1:${permit.mutationId}`) return false;
+    if ((await this.reconcileCanonicalPermit(identity)).status >= 400) return false;
+    return (await this.coverAndAckCanonicalPermit(identity)).status < 400;
+  }
+
   private async runCanonicalServerWake(identity: BotRoomIdentity, ticket: CanonicalServerTicket) {
     const claim = await this.claimCanonicalServerWake(identity, ticket);
     if (claim.disposition !== "granted") return claim.disposition === "covered";
@@ -2225,6 +2327,9 @@ export class BotProgressAlarm {
     const running = await this.serialized(async () => canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity));
     const windowDescriptor = running?.serverTransport.run?.descriptor;
     if (windowDescriptor?.kind === "server_window") return this.runCanonicalWindowWake(identity, claim.token, windowDescriptor);
+    if (windowDescriptor?.kind === "server_immediate" && windowDescriptor.operation === "judgement_checkpoint") {
+      return this.runCanonicalJudgementWake(identity, claim.token, windowDescriptor);
+    }
     const obligation = await classifyPaidPhaseResume(read.snapshot);
     const active = await this.serialized(async () => {
       const record = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
@@ -2324,6 +2429,35 @@ export class BotProgressAlarm {
       const ok = await this.runCanonicalWindowWake(identity, token, wake.descriptor);
       if (!ok && await sameRun()) return block();
       return;
+    }
+    if (wake.descriptor.kind === "server_immediate" && wake.descriptor.operation === "judgement_checkpoint") {
+      const descriptor = wake.descriptor;
+      const sequence = record.confirmedAckThrough + 1;
+      const entry = record.entries.find(candidate => candidate.permit.sequence === sequence);
+      const observed = await store.lookup(identity.roomId, sequence);
+      if (!(await sameRun())) return;
+      if (entry && observed.kind === "permit" && observed.permit.roomUuid === entry.permit.roomUuid
+        && observed.permit.sequence === entry.permit.sequence && observed.permit.mutationId === entry.permit.mutationId
+        && observed.permit.intentDigest === entry.permit.intentDigest && observed.permit.operationKind === entry.permit.operationKind
+        && (entry.permit.operationKind === "f1.w10.judgement_destination" || entry.permit.operationKind === "f1.w10.judgement_resume")) {
+        if (observed.permit.state === "committed" && observed.permit.committedS === descriptor.observedS + 1
+          && observed.permit.committedP === descriptor.observedP + 1
+          && control.scheduling_revision === observed.permit.committedS && control.projection_revision === observed.permit.committedP) return finish();
+        if ((observed.permit.state === "registered" && entry.expiresAt <= this.now())
+          || observed.permit.state === "sealed_uncommitted") return finish();
+        return block();
+      }
+      if (entry && observed.kind === "missing_permit" && entry.expiresAt <= this.now()) return finish();
+      if (!entry && observed.kind === "missing_permit" && !record.ackPending
+        && record.allocatedHigh === record.confirmedAckThrough && record.coveredThrough === record.confirmedAckThrough
+        && JSON.stringify(await classifyCanonicalJudgementCheckpoint(snapshot)) === JSON.stringify(descriptor)) {
+        await this.updateCanonicalServerTransport(identity, (current, t) => t.state === "running" && t.run?.token === token
+          && current.allocatedHigh === current.confirmedAckThrough && !current.ackPending
+          ? { ...initialCanonicalServerTransport(), transportGeneration: t.transportGeneration, retiredGeneration: t.transportGeneration,
+            state: "scheduled", nextWake: { descriptor, dueAt: this.now() } } : null);
+        return;
+      }
+      return block();
     }
     if (!wake || wake.descriptor.kind !== "server_immediate" || wake.descriptor.operation !== "phase_resume") return block();
     const descriptor = wake.descriptor;
