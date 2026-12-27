@@ -239,6 +239,7 @@ export type CanonicalOperationKind =
   | "f1.w04.transition"
   | "f1.w13.turn_end"
   | "f1.w05.play"
+  | "f1.w11.damage"
   | "f1.w08.window_claim"
   | "f1.w09.window_settle"
   | "f1.w06.paid_hand_loss_restore"
@@ -328,6 +329,20 @@ export type CanonicalW05PlayInput = {
   equipmentJson: string;
   hp: number | null;
   runtimeFence: CanonicalHeroRuntimeFence | null;
+};
+
+export type CanonicalJijiangDamageInput = {
+  kind: "w11_jijiang_damage";
+  actorId: string;
+  tokenHash: string;
+  actionRevision: string;
+  expectedTurnSeat: number;
+  expectedTurnEpoch: number;
+  expectedPendingJson: string;
+  observedAtMs: number;
+  phase: "play" | "play-struck";
+  hp: number;
+  logJson: string;
 };
 
 export type CanonicalW05InfluencingAttackInput = {
@@ -469,6 +484,7 @@ export type CanonicalOperationInput =
       players: readonly CanonicalInitialDealPlayer[]; runtimeFence: CanonicalHeroRuntimeFence | null }
   | CanonicalW04TransitionInput
   | CanonicalW05PlayInput
+  | CanonicalJijiangDamageInput
   | CanonicalW05InfluencingAttackInput
   | CanonicalW08WindowClaimInput
   | CanonicalW09WindowSettleInput

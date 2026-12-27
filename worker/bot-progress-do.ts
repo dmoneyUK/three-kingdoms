@@ -1936,6 +1936,11 @@ export class BotProgressAlarm {
     if (!windowRead && hasCanonicalW05Snapshot(snapshot) && permits.at(-1)?.operationKind === "f1.w05.play") {
       coverageKind = "w05_play";
     }
+    if (!windowRead && hasCanonicalW05Snapshot(snapshot) && lastPermit?.operationKind === "f1.w11.damage"
+      && lastTerminalRow?.state === "committed" && exactCommit) coverageKind = "w11_damage";
+    if (!lastPermit && hasCanonicalW05Snapshot(snapshot) && captured.record.descriptor.kind === "w11_damage"
+      && captured.record.descriptor.schedulingRevision === control.scheduling_revision
+      && captured.record.descriptor.projectionRevision === control.projection_revision) coverageKind = "w11_damage";
     if (coverageKind === "w03_hero_selection"
       && !["f1.w03.start_heroes", "f1.w03.choose_hero"].includes(permits.at(-1)?.operationKind ?? "")) {
       return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };

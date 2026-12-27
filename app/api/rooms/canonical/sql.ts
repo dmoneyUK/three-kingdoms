@@ -188,6 +188,21 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
         AND actor.token_hash = ?${next + 1} AND actor.alive = 1 AND actor.seat >= 0 AND actor.hero = 'lu-xun'
         AND ((actor.controller_type = 'human' AND actor.is_test_player = 0)
           OR (r.test_room = 1 AND actor.controller_type = 'test' AND actor.is_test_player = 1)))`;
+  } else if (input.kind === "w11_jijiang_damage") {
+    const actorIndex = snapshot.players.findIndex(player => player.id === input.actorId);
+    if (actorIndex < 0) throw new TypeError("The damage target is unavailable.");
+    extra.push(input.actorId, input.tokenHash, input.expectedTurnSeat, input.expectedTurnEpoch,
+      input.expectedPendingJson);
+    operation = `r.status = 'playing' AND r.write_protocol = 1 AND r.phase = 'response'
+      AND r.turn_seat IS ?${next + 2} AND r.turn_epoch = ?${next + 3} AND r.pending_json IS ?${next + 4}
+      AND EXISTS(SELECT 1 FROM players actor WHERE actor.room_id = r.id AND actor.id = ?${next}
+        AND actor.token_hash = ?${next + 1} AND actor.alive = 1 AND actor.seat >= 0 AND actor.seat <> r.turn_seat
+        AND ((actor.controller_type = 'human' AND actor.is_test_player = 0)
+          OR (r.test_room = 1 AND actor.controller_type = 'test' AND actor.is_test_player = 1)))
+      AND NOT EXISTS(SELECT 1 FROM bot_work w WHERE w.room_id = r.id)
+      AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = r.id)
+      AND EXISTS(SELECT 1 FROM canonical_tx_step a WHERE a.room_uuid = ?1 AND a.sequence = ?2
+        AND a.step_id = ${10 + actorIndex} AND a.ok = 1)`;
   } else if (input.kind === "w05_play") {
     const actorId = next;
     const tokenHash = next + 1;
@@ -658,7 +673,7 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
   const scopedRoom = input.kind === "w03_choose_hero" || input.kind === "w03_initial_deal"
     ? `EXISTS(SELECT 1 FROM canonical_tx_step room_scope WHERE room_scope.room_uuid = ?1
         AND room_scope.sequence = ?2 AND room_scope.step_id = 2 AND room_scope.ok = 1)`
-    : input.kind === "w05_play" || input.kind === "w05_influencing_attack" || input.kind === "w05_stratagem_root" || input.kind === "w05_stratagem_continue"
+    : input.kind === "w11_jijiang_damage" || input.kind === "w05_play" || input.kind === "w05_influencing_attack" || input.kind === "w05_stratagem_root" || input.kind === "w05_stratagem_continue"
       ? `EXISTS(SELECT 1 FROM canonical_tx_step room_scope WHERE room_scope.room_uuid = ?1
           AND room_scope.sequence = ?2 AND room_scope.step_id = 2 AND room_scope.ok = 1)`
     : roomEquality;
@@ -1330,6 +1345,26 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
         AND EXISTS(SELECT 1 FROM players p WHERE p.room_id = ?1 AND p.id = ?10 AND p.hand_json IS ?11)`,
     [pending, room.turn_epoch, room.turn_seat, input.deckJson, input.discardJson, input.logJson,
       actor.id, input.handJson ?? actor.hand_json]));
+  } else if (input.kind === "w11_jijiang_damage") {
+    const actorIndex = snapshot.players.findIndex(player => player.id === input.actorId);
+    const actor = snapshot.players[actorIndex];
+    if (!actor) throw new TypeError("The damage target is unavailable.");
+    statements.push(spec(`UPDATE rooms SET phase = ?1, pending_json = NULL, log_json = ?2, causal_envelope_json = NULL
+      WHERE id = ?3 AND code = ?4 AND write_protocol = 1 AND status = 'playing'
+        AND turn_seat IS ?5 AND turn_epoch = ?6 AND phase = 'response' AND pending_json IS ?7
+        AND log_json IS ?8 AND causal_envelope_json IS ?9
+        AND EXISTS(SELECT 1 FROM canonical_tx_step s WHERE s.room_uuid = ?3 AND s.sequence = ?10 AND s.step_id = 0 AND s.ok = 1)
+        AND EXISTS(SELECT 1 FROM canonical_tx_step s WHERE s.room_uuid = ?3 AND s.sequence = ?10 AND s.step_id = 2 AND s.ok = 1)`,
+      [input.phase, input.logJson, snapshot.room.id, snapshot.room.code, input.expectedTurnSeat, input.expectedTurnEpoch,
+        input.expectedPendingJson, snapshot.room.log_json, snapshot.room.causal_envelope_json, permit.sequence]));
+    statements.push(guardChanges(snapshot.room.id, permit.sequence, 30, 1));
+    statements.push(spec(`UPDATE players SET hp = ?1 WHERE room_id = ?2 AND id = ?3 AND hp IS ?4
+      AND EXISTS(SELECT 1 FROM canonical_tx_step s WHERE s.room_uuid = ?2 AND s.sequence = ?5
+        AND s.step_id = ${10 + actorIndex} AND s.ok = 1)
+      AND EXISTS(SELECT 1 FROM canonical_tx_step s WHERE s.room_uuid = ?2 AND s.sequence = ?5
+        AND s.step_id = 30 AND s.value = 1 AND s.ok = 1)`,
+      [input.hp, snapshot.room.id, actor.id, actor.hp, permit.sequence]));
+    statements.push(guardChanges(snapshot.room.id, permit.sequence, 40, 1));
   } else if (input.kind === "w05_play") {
     const actor = snapshot.players.find((player) => player.id === input.actorId);
     if (!actor) throw new TypeError("The canonical Play actor is unavailable.");

@@ -23,7 +23,7 @@ const CANONICAL_OPERATION_KINDS: ReadonlySet<CanonicalPermit["operationKind"]> =
   "f1.w01.join", "f1.test.w19.ready", "f1.test.w02.enable_all_bot", "f1.test.w02.add_test_seats",
   "f1.w02.add_bot", "f1.w02.remove_bot", "f1.test.w02.enable_test_room", "f1.test.w02.configure_test_hands",
   "f1.test.w07.shared_submission", "f1.test.w07.negation_submission", "f1.w03.start_heroes",
-  "f1.w03.choose_hero", "f1.w03.initial_deal", "f1.w04.transition", "f1.w13.turn_end", "f1.w05.play", "f1.w06.paid_hand_loss_restore", "f1.w10.judgement_record", "f1.w10.judgement_step", "f1.w10.judgement_destination", "f1.w10.judgement_resume", "f1.phase_resume", "f1.w08.window_claim", "f1.w09.window_settle",
+  "f1.w03.choose_hero", "f1.w03.initial_deal", "f1.w04.transition", "f1.w13.turn_end", "f1.w05.play", "f1.w11.damage", "f1.w06.paid_hand_loss_restore", "f1.w10.judgement_record", "f1.w10.judgement_step", "f1.w10.judgement_destination", "f1.w10.judgement_resume", "f1.phase_resume", "f1.w08.window_claim", "f1.w09.window_settle",
 ]);
 
 export type CanonicalPermitEntry = {
@@ -34,7 +34,7 @@ export type CanonicalPermitEntry = {
 };
 
 export type CanonicalPermitDescriptor = {
-  kind: "w07_response_window" | "w08_window_claim" | "w09_window_settle" | "no_obligation_lobby" | "w03_hero_selection" | "w03_initial_deal" | "w04_turn_progress" | "w05_play" | "w05_paid_hand_loss" | "w06_phase_resume" | "phase_resume_play" | "w10_judgement_checkpoint";
+  kind: "w07_response_window" | "w08_window_claim" | "w09_window_settle" | "no_obligation_lobby" | "w03_hero_selection" | "w03_initial_deal" | "w04_turn_progress" | "w05_play" | "w11_damage" | "w05_paid_hand_loss" | "w06_phase_resume" | "phase_resume_play" | "w10_judgement_checkpoint";
   schedulingRevision: number;
   projectionRevision: number;
 };
@@ -267,7 +267,7 @@ export function canonicalPermitRecord(value: unknown, identity: BotRoomIdentity)
     || !Array.isArray(record.entries) || record.entries.length > 32
     || !record.descriptor || typeof record.descriptor !== "object" || Array.isArray(record.descriptor)
     || !exactKeys(record.descriptor as Record<string, unknown>, ["kind", "schedulingRevision", "projectionRevision"])
-    || !["w07_response_window", "w08_window_claim", "w09_window_settle", "no_obligation_lobby", "w03_hero_selection", "w03_initial_deal", "w04_turn_progress", "w05_play", "w05_paid_hand_loss", "w06_phase_resume", "phase_resume_play", "w10_judgement_checkpoint"]
+    || !["w07_response_window", "w08_window_claim", "w09_window_settle", "no_obligation_lobby", "w03_hero_selection", "w03_initial_deal", "w04_turn_progress", "w05_play", "w11_damage", "w05_paid_hand_loss", "w06_phase_resume", "phase_resume_play", "w10_judgement_checkpoint"]
       .includes(String((record.descriptor as Record<string, unknown>).kind))
     || !safeCounter((record.descriptor as Record<string, unknown>).schedulingRevision)
     || !safeCounter((record.descriptor as Record<string, unknown>).projectionRevision)
@@ -351,6 +351,7 @@ export function canonicalPermitOperationKind(operation: CanonicalOperationInput)
     w03_initial_deal: "f1.w03.initial_deal",
     w04_transition: "f1.w04.transition",
     w05_play: "f1.w05.play",
+    w11_jijiang_damage: "f1.w11.damage",
     w05_influencing_attack: "f1.w05.play",
     w08_window_claim: "f1.w08.window_claim",
     w09_window_settle: "f1.w09.window_settle",
@@ -790,6 +791,26 @@ function parseCanonicalPaidHandLossRestore(value: Record<string, unknown>): Extr
 }
 
 /** Accepts only the existing fixed canonical operation inputs; callers never supply SQL or tuple fields. */
+function parseCanonicalJijiangDamage(value: Record<string, unknown>): Extract<CanonicalOperationInput, { kind: "w11_jijiang_damage" }> | null {
+  if (!exactRecord(value, ["kind", "actorId", "tokenHash", "actionRevision", "expectedTurnSeat",
+    "expectedTurnEpoch", "expectedPendingJson", "observedAtMs", "phase", "hp", "logJson"])
+    || value.kind !== "w11_jijiang_damage" || typeof value.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(value.actorId)
+    || !validCredentialHash(value.tokenHash) || typeof value.actionRevision !== "string"
+    || value.actionRevision.length < 1 || value.actionRevision.length > 1024
+    || !Number.isSafeInteger(value.expectedTurnSeat) || (value.expectedTurnSeat as number) < 0 || (value.expectedTurnSeat as number) >= 6
+    || !Number.isSafeInteger(value.expectedTurnEpoch) || (value.expectedTurnEpoch as number) < 1
+    || typeof value.expectedPendingJson !== "string" || !value.expectedPendingJson.length || value.expectedPendingJson.length > 100_000
+    || !Number.isSafeInteger(value.observedAtMs) || (value.observedAtMs as number) < 0
+    || !["play", "play-struck"].includes(String(value.phase))
+    || !Number.isSafeInteger(value.hp) || (value.hp as number) < 1 || (value.hp as number) > 20
+    || typeof value.logJson !== "string" || value.logJson.length > 100_000) return null;
+  return { kind: "w11_jijiang_damage", actorId: value.actorId, tokenHash: value.tokenHash as string,
+    actionRevision: value.actionRevision, expectedTurnSeat: value.expectedTurnSeat as number,
+    expectedTurnEpoch: value.expectedTurnEpoch as number, expectedPendingJson: value.expectedPendingJson,
+    observedAtMs: value.observedAtMs as number, phase: value.phase as "play" | "play-struck",
+    hp: value.hp as number, logJson: value.logJson };
+}
+
 export function parseCanonicalOperationInput(value: unknown): CanonicalOperationInput | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const operation = value as Record<string, unknown>;
@@ -854,6 +875,7 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
     return operation as unknown as Extract<CanonicalOperationInput, { kind: "w10_judgement_resume" }>;
   }
   if (operation.kind === "w04_transition") return parseCanonicalW04Transition(operation);
+  if (operation.kind === "w11_jijiang_damage") return parseCanonicalJijiangDamage(operation);
   if (operation.kind === "w05_play") return parseCanonicalW05Play(operation);
   if (operation.kind === "w05_influencing_attack") return parseCanonicalW05InfluencingAttack(operation);
   if (operation.kind === "w08_window_claim") {
