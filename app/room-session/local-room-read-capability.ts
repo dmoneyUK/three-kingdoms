@@ -1,9 +1,107 @@
 import type { Room } from "./room-contracts";
 import { PRIVATE_HAND_REVEAL_DURATION_MS } from "../../game/private-hand.js";
 import { privateProofWindowContains } from "../../game/room-safety.js";
+import { cardDefinition } from "../../game/cards";
 
 function localReadEnabled() {
   return typeof document !== "undefined" && document.body?.dataset.wtkLocalRoomRead === "v1";
+}
+
+/** The current action owns the choice; the public scene scopes its participants. */
+function localKirinChoice(room: Room | null) {
+  if (!localReadEnabled() || room?.status !== "playing" || room.phase !== "response"
+    || room.players.some((player) => player.isBot || player.isTestPlayer && !room.isTestRoom)) return null;
+  const action = room.currentAction;
+  const scene = room.presentationSnapshot?.interaction;
+  const identity = room.presentationSnapshot?.identity;
+  if (action?.kind !== "trigger" || action.actorId !== room.meId || action.triggerEvent !== "damage_about_to_apply"
+    || !action.legalActions.includes("trigger") || !action.legalActions.includes("decline_trigger")
+    || scene?.semantics !== "PROVEN" || scene.stage !== "DAMAGE" || scene.effect !== "card"
+    || !identity || scene.interactionId !== identity.interactionId || scene.checkpointId !== identity.checkpointId
+    || scene.presentationRevision !== identity.presentationRevision || !scene.rootFrameId
+    || scene.activeFrameId !== scene.rootFrameId || scene.parentFrameId !== null
+    || scene.continuity.relation !== "ROOT_FRAME" || scene.sourceId !== room.meId || scene.activeSourceId !== room.meId
+    || scene.decisionActorId !== room.meId || scene.targetIds.length !== 1 || scene.activeTargetIds.length !== 1
+    || scene.targetIds[0] !== scene.activeTargetIds[0] || scene.targetIds[0] === room.meId
+    || scene.participantRoles.sourceId !== room.meId || scene.participantRoles.originalTargetIds.length !== 1
+    || scene.participantRoles.originalTargetIds[0] !== scene.targetIds[0]
+    || scene.participantRoles.activeTargetIds.length !== 1 || scene.participantRoles.activeTargetIds[0] !== scene.targetIds[0]) return null;
+  const options = action.triggerOptions?.filter((option) => option.effectId === "kirin_bow_damage_about_to_apply") ?? [];
+  const selection = options[0]?.selection;
+  const source = room.players.find((player) => player.id === room.meId && player.alive);
+  const target = room.players.find((player) => player.id === scene.targetIds[0] && player.alive);
+  if (options.length !== 1 || selection?.type !== "target_cards" || selection.targetId !== target?.id
+    || selection.min !== 1 || selection.max !== 1 || selection.eligibleKeys.length !== 1
+    || !source?.equipmentCards.some((card) => card.kind === "KirinBow") || !target?.hp || target.hp <= 1) return null;
+  const mount = target.equipmentCards.find((card) => {
+    const slot = cardDefinition(card.kind).equipmentSlot;
+    return card.id === selection.eligibleKeys[0] && (slot === "offensiveHorse" || slot === "defensiveHorse");
+  });
+  return mount ? { scene, targetId: target.id, mount } : null;
+}
+
+/** A successful choice POST is only a hint. The selected viewer's GET owns publication. */
+export function isLocalKirinPostHint(current: Room | null, candidate: Room): boolean {
+  return Boolean(current && localKirinChoice(current) && candidate.code === current.code && candidate.status === "playing"
+    && (candidate.meId === current.meId || current.isTestController && candidate.isTestController));
+}
+
+/** A protected paid checkpoint may still be resolving. Never publish its body or clock. */
+export function isLocalKirinPending(current: Room | null, candidate: Room): boolean {
+  return Boolean(current && localKirinChoice(current) && candidate.code === current.code && candidate.meId === current.meId
+    && candidate.status === "playing" && candidate.phase === "resolving" && candidate.currentAction?.kind === "none"
+    && candidate.actionRevision && candidate.actionRevision !== current.actionRevision);
+}
+
+export function isLocalKirinSuccessor(current: Room | null, candidate: Room): boolean {
+  const choice = localKirinChoice(current);
+  if (!current || !choice || candidate.code !== current.code || candidate.meId !== current.meId || candidate.status !== "playing"
+    || !candidate.actionRevision || candidate.actionRevision === current.actionRevision
+    || !["play", "play-struck"].includes(candidate.phase ?? "") || candidate.currentAction?.kind !== "turn"
+    || candidate.currentAction.actorId !== current.meId) return false;
+  const snapshot = candidate.presentationSnapshot;
+  const hits = snapshot?.attackHitSettlements.filter((hit) => hit.semantics === "PROVEN"
+    && hit.outcome === "ATTACK_DAMAGE_APPLIED" && hit.sourceId === current.meId && hit.targetId === choice.targetId) ?? [];
+  if (hits.length !== 1) return false;
+  const hit = hits[0];
+  const facts = [...snapshot!.publicEventFacts, ...(snapshot!.retainedPublicEventFacts ?? [])];
+  const damages = facts.filter((fact) => fact.eventId === hit.eventId && fact.category === "DAMAGE_APPLIED"
+    && fact.semantics === "PROVEN" && fact.visibility === "PUBLIC" && fact.rootEventId === hit.rootEventId
+    && fact.resolutionId === hit.rootResolutionId && fact.identity.interactionId === choice.scene.interactionId
+    && fact.identity.rootFrameId === choice.scene.rootFrameId && fact.frameId === choice.scene.rootFrameId
+    && fact.actorId === current.meId && fact.affectedPlayerIds.length === 1 && fact.affectedPlayerIds[0] === choice.targetId);
+  if (damages.length !== 1) return false;
+  const outcome = damages[0].committedOutcome;
+  if (!outcome || outcome.semantics !== "PROVEN" || outcome.visibility !== "PUBLIC" || outcome.eventId !== hit.eventId
+    || outcome.rootEventId !== hit.rootEventId || outcome.identity.interactionId !== choice.scene.interactionId
+    || outcome.identity.rootFrameId !== choice.scene.rootFrameId || outcome.source.kind !== "damage"
+    || outcome.source.cardKind !== "Attack" || outcome.source.label !== "Attack" || outcome.changes.length !== 1
+    || outcome.changes[0].kind !== "DAMAGE_APPLIED" || outcome.changes[0].playerId !== choice.targetId
+    || outcome.changes[0].amount !== 1) return false;
+  const effects = snapshot!.publicCardEffects.filter((effect) => effect.effectId === "kirin_bow_damage_about_to_apply"
+    && effect.rootEventId === hit.rootEventId && effect.rootResolutionId === hit.rootResolutionId);
+  const target = candidate.players.find((player) => player.id === choice.targetId);
+  if (!target || effects.length > 1) return false;
+  const stillEquipped = target.equipmentCards.some((card) => card.id === choice.mount.id);
+  if (!effects.length) return stillEquipped;
+  const effect = effects[0], material = effect.materials[0], card = effect.cards[0];
+  if (stillEquipped || effect.semantics !== "PROVEN" || effect.effectClass !== "EFFECT"
+    || effect.activationOwnerId !== current.meId || effect.targetId !== choice.targetId
+    || effect.source?.kind !== "equipment" || effect.source.providerId !== "kirin_bow_damage_about_to_apply"
+    || effect.outcome !== "MOUNT_DISCARDED_DAMAGE_CONTINUES" || effect.materials.length !== 1 || effect.cards.length !== 1
+    || material?.cardId !== choice.mount.id || material.ownerId !== choice.targetId
+    || material.fromZone !== "EQUIPMENT" || material.toZone !== "DISCARD"
+    || card?.id !== choice.mount.id || card.kind !== choice.mount.kind || card.suit !== choice.mount.suit
+    || card.rank !== choice.mount.rank) return false;
+  const discards = facts.filter((fact) => fact.eventId === effect.eventId && fact.category === "EFFECT_APPLIED"
+    && fact.rootEventId === hit.rootEventId && fact.resolutionId === hit.rootResolutionId
+    && fact.identity.interactionId === choice.scene.interactionId && fact.identity.rootFrameId === choice.scene.rootFrameId
+    && fact.actorId === current.meId && fact.affectedPlayerIds.length === 1 && fact.affectedPlayerIds[0] === choice.targetId
+    && fact.committedOutcome?.source.kind === "equipment" && fact.committedOutcome.source.label === "Kirin Bow"
+    && fact.committedOutcome.changes.length === 1 && fact.committedOutcome.changes[0].kind === "CARD_DISCARDED"
+    && fact.committedOutcome.changes[0].playerId === choice.targetId && fact.committedOutcome.changes[0].amount === 1
+    && fact.committedOutcome.changes[0].fromZone === "EQUIPMENT" && fact.committedOutcome.changes[0].toZone === "DISCARD");
+  return discards.length === 1 && discards[0].order < damages[0].order;
 }
 
 function isLocalHumanOrTestGuoJia(room: Room) {
@@ -63,6 +161,75 @@ export function isLocalGuoJiaSuccessor(current: Room | null, candidate: Room): b
     && candidate.actionRevision && candidate.actionRevision !== current.actionRevision
     && arrival.proof.rootEventId === judgement.eventId && arrival.proof.rootResolutionId === judgement.resolutionId
     && arrival.proof.cardId === judgement.effectiveCard.id);
+}
+
+function localLightningJudgement(room: Room | null) {
+  if (!localReadEnabled() || room?.status !== "playing"
+    || !room.players.some((player) => player.id === room.meId && player.hero === "simayi" && !player.isBot)) return null;
+  const action = room.currentAction;
+  if (action?.kind !== "trigger" || action.actorId !== room.meId || action.triggerEvent !== "judgement_revealed"
+    || !action.legalActions.some((choice) => choice === "trigger" || choice === "decline_trigger")
+    || !action.triggerOptions?.some((option) => option.effectId === "sima_yi_guicai")) return null;
+  const matches = room.presentationSnapshot?.publicJudgementPresentations?.filter((fact) =>
+    fact.semantics === "PROVEN" && fact.visibility === "PUBLIC" && fact.status === "PROVISIONAL"
+    && fact.phase === "ORIGINAL" && fact.purpose === "lightning" && fact.continuationKind === "delayed"
+    && fact.sourceCard?.kind === "Lightning" && Boolean(fact.sourceCard.id && fact.resolutionId
+      && fact.causal?.interactionId && fact.causal.frameId)
+    && fact.targetId === fact.judgingPlayerId && fact.targetId !== room.meId
+    && room.players.some((player) => player.id === fact.targetId && !player.isBot && player.hero !== "guo-jia")
+    && fact.eventId === fact.judgementId && fact.eventId === action.presentation?.readyAfterEventId
+    && fact.resolutionId === action.presentation?.resolutionId) ?? [];
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function isLocalLightningDamageResult(current: Room, candidate: Room): boolean {
+  const judgement = localLightningJudgement(current);
+  const causal = judgement?.causal;
+  if (!judgement || !causal || !current.actionRevision || candidate.code !== current.code || candidate.status !== "playing"
+    || !candidate.actionRevision || candidate.actionRevision === current.actionRevision
+    || candidate.phase !== "draw" || candidate.currentAction?.kind !== "turn"
+    || candidate.currentAction.actorId !== judgement.targetId) return false;
+  const finals = candidate.presentationSnapshot?.publicJudgementPresentations?.filter((fact) =>
+    fact.semantics === "PROVEN" && fact.visibility === "PUBLIC" && fact.status === "FINAL"
+    && fact.judgementId === judgement.judgementId && fact.targetId === judgement.targetId
+    && fact.judgingPlayerId === judgement.judgingPlayerId && fact.purpose === "lightning" && fact.continuationKind === "delayed"
+    && fact.sourceCard?.kind === "Lightning" && fact.sourceCard.id === judgement.sourceCard?.id
+    && fact.resolutionId === judgement.resolutionId && fact.causal?.interactionId === causal.interactionId
+    && fact.causal.frameId === causal.frameId && fact.judgementStatus === "satisfied") ?? [];
+  if (finals.length !== 1) return false;
+  const final = finals[0];
+  if (final.phase === "ORIGINAL") {
+    if (final.eventId !== judgement.eventId || final.replacement) return false;
+  } else if (final.phase === "REPLACEMENT") {
+    const replacement = final.replacement;
+    if (!replacement || replacement.eventId !== final.eventId || replacement.actorId !== current.meId
+      || replacement.materialOwnerId !== current.meId || replacement.physicalCardId !== final.effectiveCard.id
+      || replacement.effectId !== "sima_yi_guicai" || replacement.fromZone !== "HAND" || replacement.toZone !== "JUDGEMENT") return false;
+  } else return false;
+  const damages = candidate.presentationSnapshot?.retainedPublicEventFacts?.filter((fact) =>
+    fact.semantics === "PROVEN" && fact.visibility === "PUBLIC" && fact.category === "DAMAGE_APPLIED"
+    && fact.rootEventId === final.eventId && fact.resolutionId === judgement.resolutionId
+    && fact.identity?.interactionId === causal.interactionId && fact.identity.rootFrameId === causal.frameId
+    && fact.frameId === causal.frameId && fact.affectedPlayerIds.length === 1 && fact.affectedPlayerIds[0] === judgement.targetId) ?? [];
+  if (damages.length !== 1) return false;
+  const damage = damages[0];
+  const outcome = damage.committedOutcome;
+  return Boolean(outcome && outcome.semantics === "PROVEN" && outcome.visibility === "PUBLIC"
+    && outcome.eventId === damage.eventId && outcome.rootEventId === final.eventId
+    && outcome.frameId === causal.frameId && outcome.identity?.interactionId === causal.interactionId
+    && outcome.identity.rootFrameId === causal.frameId && outcome.source?.kind === "damage" && outcome.source.label === "Lightning"
+    && Array.isArray(outcome.changes) && outcome.changes.length === 1 && outcome.changes[0].kind === "DAMAGE_APPLIED"
+    && outcome.changes[0].playerId === judgement.targetId && outcome.changes[0].amount === 3);
+}
+
+/** A POST view can only hint; the original viewer's fresh GET owns the result and clock. */
+export function isLocalLightningPostHint(current: Room | null, candidate: Room): boolean {
+  return Boolean(current && (candidate.meId === current.meId || current.isTestController && candidate.isTestController)
+    && isLocalLightningDamageResult(current, candidate));
+}
+
+export function isLocalLightningSuccessor(current: Room | null, candidate: Room): boolean {
+  return Boolean(current && candidate.meId === current.meId && isLocalLightningDamageResult(current, candidate));
 }
 
 export function isLocalDrawTwoNegation(room: Room | null): boolean {
@@ -182,11 +349,120 @@ export function isLocalJijiangDodgeSuccessor(current: Room | null, candidate: Ro
     && Boolean(proof.rootResolutionId) && proof.responseResolutionId === proof.rootResolutionId;
 }
 
+/** Only an ordinary, publicly proven Attack against this viewer can select the local armor flow. */
+function localEightTrigramsRoot(room: Room | null) {
+  if (!localReadEnabled() || room?.status !== "playing"
+    || !room.players.some((player) => player.id === room.meId && !player.isBot)) return null;
+  const action = room.currentAction;
+  const snapshot = room.presentationSnapshot;
+  const root = snapshot?.rootAction;
+  if (action?.kind !== "response" || action.requirement !== "dodge" || action.actorId !== room.meId
+    || !action.legalActions.some((value) => value === "respond" || value === "decline_response")
+    || root?.semantics !== "PROVEN" || root.action !== "ATTACK" || !("physicalCardKind" in root)
+    || root.physicalCardKind !== "Attack" || root.playedAs !== undefined || root.targetId !== room.meId
+    || !root.sourceId || root.sourceId === root.targetId || root.physicalActorId && root.physicalActorId !== root.sourceId
+    || !root.rootEventId || !root.interactionId || !root.rootFrameId
+    || root.interactionId !== snapshot?.identity?.interactionId || root.checkpointId !== snapshot?.identity?.checkpointId) return null;
+  const events = room.timeline.filter((event) => event.id === root.rootEventId);
+  const event = events[0];
+  if (events.length !== 1 || event.type !== "card" || event.action !== "play" || event.presentation === false
+    || event.privateToPlayerId || event.playedAs !== undefined || event.card.kind !== "Attack" || !event.resolutionId) return null;
+  return { root, resolutionId: event.resolutionId };
+}
+
+function localEightTrigramsJudgement(room: Room, attack: NonNullable<ReturnType<typeof localEightTrigramsRoot>>) {
+  const { root, resolutionId } = attack;
+  const snapshot = room.presentationSnapshot;
+  const judgements = snapshot?.publicJudgementPresentations?.filter((fact) => fact.semantics === "PROVEN"
+    && fact.visibility === "PUBLIC" && fact.status === "FINAL" && fact.purpose === "eight_trigrams"
+    && fact.continuationKind === "response" && fact.targetId === root.targetId && fact.judgingPlayerId === root.targetId
+    && fact.originatingAction?.eventId === root.rootEventId && fact.originatingAction.resolutionId === resolutionId
+    && fact.causal?.interactionId === root.interactionId && fact.causal.frameId === root.rootFrameId
+    && Boolean(fact.eventId && fact.effectiveCard?.id)) ?? [];
+  if (judgements.length !== 1) return null;
+  const judgement = judgements[0];
+  const effects = snapshot?.publicCardEffects.filter((effect) => effect.semantics === "PROVEN"
+    && effect.effectId === "eight_trigrams_dodge" && effect.effectClass === "JUDGEMENT"
+    && effect.eventId === judgement.eventId && effect.activationOwnerId === root.targetId && effect.targetId === root.targetId
+    && effect.rootEventId === root.rootEventId && effect.rootResolutionId === resolutionId
+    && effect.materials.length === 1 && effect.materials[0].cardId === judgement.effectiveCard.id
+    && effect.cards.length === 1 && effect.cards[0].id === judgement.effectiveCard.id
+    && effect.cards[0].kind === judgement.effectiveCard.kind && effect.cards[0].suit === judgement.effectiveCard.suit
+    && effect.cards[0].rank === judgement.effectiveCard.rank) ?? [];
+  if (effects.length !== 1) return null;
+  const effect = effects[0];
+  if (judgement.judgementStatus === "satisfied" && effect.resultingCardKind === "Dodge"
+    && effect.outcome === "JUDGEMENT_SUCCEEDED_AS_DODGE") return "satisfied" as const;
+  if (judgement.judgementStatus === "unsatisfied" && effect.resultingCardKind === undefined
+    && effect.outcome === "JUDGEMENT_FAILED") return "unsatisfied" as const;
+  return null;
+}
+
+export function isLocalEightTrigramsWindow(room: Room | null): boolean {
+  const attack = localEightTrigramsRoot(room);
+  if (!room || !attack) return false;
+  const action = room.currentAction;
+  return Boolean(action?.legalActions.includes("respond") && action.options?.some((option) =>
+    option.providerId === "eight_trigrams_dodge" && option.satisfies === "dodge"))
+    || localEightTrigramsJudgement(room, attack) === "unsatisfied";
+}
+
+/** The POST is a hint; only the current viewer's authorized clocked GET can publish the judgement. */
+export function isLocalEightTrigramsPostHint(current: Room | null, candidate: Room): boolean {
+  return Boolean(current && isLocalEightTrigramsWindow(current)
+    && current.currentAction?.options?.some((option) => option.providerId === "eight_trigrams_dodge")
+    && candidate.code === current.code && candidate.status === "playing"
+    && (candidate.meId === current.meId || current.isTestController && candidate.isTestController));
+}
+
+export function isLocalEightTrigramsResponsePostHint(current: Room | null, candidate: Room): boolean {
+  const attack = localEightTrigramsRoot(current);
+  return Boolean(current && attack && localEightTrigramsJudgement(current, attack) === "unsatisfied"
+    && candidate.code === current.code && candidate.status === "playing"
+    && (candidate.meId === current.meId || current.isTestController && candidate.isTestController));
+}
+
+export function isLocalEightTrigramsSuccessor(current: Room | null, candidate: Room): boolean {
+  const attack = localEightTrigramsRoot(current);
+  if (!current || !attack || !isLocalEightTrigramsPostHint(current, candidate) || candidate.meId !== current.meId
+    || !current.currentAction?.options?.some((option) => option.providerId === "eight_trigrams_dodge")
+    || !candidate.actionRevision || candidate.actionRevision === current.actionRevision) return false;
+  const outcome = localEightTrigramsJudgement(candidate, attack);
+  if (outcome === "satisfied") return candidate.currentAction?.kind === "turn" && candidate.currentAction.actorId === attack.root.sourceId;
+  const next = localEightTrigramsRoot(candidate);
+  return outcome === "unsatisfied" && Boolean(next && next.root.rootEventId === attack.root.rootEventId
+    && next.root.interactionId === attack.root.interactionId && next.root.rootFrameId === attack.root.rootFrameId
+    && next.root.sourceId === attack.root.sourceId && next.root.targetId === attack.root.targetId
+    && next.resolutionId === attack.resolutionId);
+}
+
+/** After a failed judgement, a physical Dodge or a proven hit uses the same clocked read barrier. */
+export function isLocalEightTrigramsResponseSuccessor(current: Room | null, candidate: Room): boolean {
+  const attack = localEightTrigramsRoot(current);
+  if (!current || !attack || localEightTrigramsJudgement(current, attack) !== "unsatisfied"
+    || candidate.code !== current.code || candidate.meId !== current.meId || candidate.status !== "playing"
+    || !candidate.actionRevision || candidate.actionRevision === current.actionRevision
+    || candidate.currentAction?.kind !== "turn" || candidate.currentAction.actorId !== attack.root.sourceId) return false;
+  const { root, resolutionId } = attack;
+  const dodges = candidate.presentationSnapshot?.attackDodgeResponses?.filter((proof) => proof.rootEventId === root.rootEventId) ?? [];
+  const dodge = dodges[0];
+  if (dodges.length === 1 && dodge.semantics === "PROVEN" && dodge.counterRelation === "BLOCKS_TARGET_EFFECT"
+    && dodge.interactionId === root.interactionId && dodge.rootFrameId === root.rootFrameId && dodge.rootResolutionId === resolutionId
+    && dodge.rootSourceId === root.sourceId && dodge.targetId === root.targetId && dodge.responseActorId === root.targetId
+    && dodge.rootCardKind === "Attack" && dodge.responseCardKind === "Dodge" && !dodge.entourage
+    && dodge.responsePhysicalCardKind === undefined && dodge.responsePlayedAs === undefined && dodge.responseConversionEffectId === undefined
+    && Boolean(dodge.responseEventId) && dodge.responseResolutionId === resolutionId) return true;
+  const hits = candidate.presentationSnapshot?.attackHitSettlements.filter((proof) => proof.rootEventId === root.rootEventId) ?? [];
+  const hit = hits[0];
+  return hits.length === 1 && hit.semantics === "PROVEN" && hit.outcome === "ATTACK_DAMAGE_APPLIED"
+    && Boolean(hit.eventId) && hit.rootResolutionId === resolutionId && hit.sourceId === root.sourceId && hit.targetId === root.targetId;
+}
+
 export function localRoomReadCapability(room: Room | null): "v1" | "local-coherent" | undefined {
   if (!localReadEnabled()) return undefined;
   if (room?.status === "lobby" && !room.isTestRoom && !room.isTestController) return "v1";
   if (room?.status !== "playing") return undefined;
-  if (localGuoJiaJudgement(room) || localGuoJiaArrival(room)) return "local-coherent";
+  if (localGuoJiaJudgement(room) || localGuoJiaArrival(room) || localLightningJudgement(room) || isLocalEightTrigramsWindow(room) || localKirinChoice(room)) return "local-coherent";
   const window = room.presentationV2?.sharedResponseWindow ?? room.presentationSnapshot?.sharedResponseWindow;
   return window?.mode === "INFLUENCING_ATTACK" || isLocalJijiangDodge(room) || isLocalJijiangDodgeDecline(room)
     || isLocalDrawTwoNegation(room) ? "local-coherent" : undefined;
