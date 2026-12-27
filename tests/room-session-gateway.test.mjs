@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import { resolveTestControllerHeroViewer, RoomCommandGateway } from "../app/room-session/room-command-gateway.ts";
 import { RoomSessionStore } from "../app/room-session/room-session-store.ts";
 import { estimateRoomClock } from "../app/room-session/room-clock.ts";
-import { isLocalLightningPostHint, isLocalLightningSuccessor, isLocalDrawTwoPostHint, isLocalDrawTwoSuccessor, isLocalJijiangDamagePostHint, isLocalJijiangDamageSuccessor, isLocalJijiangDodgeSuccessor, localRoomReadCapability } from "../app/room-session/local-room-read-capability.ts";
+import { isLocalDrawTwoPostHint, isLocalDrawTwoSuccessor, isLocalEightTrigramsPostHint, isLocalEightTrigramsResponsePostHint, isLocalEightTrigramsResponseSuccessor, isLocalEightTrigramsSuccessor, isLocalJijiangDamagePostHint, isLocalJijiangDamageSuccessor, isLocalJijiangDodgeSuccessor, isLocalLightningPostHint, isLocalLightningSuccessor, localRoomReadCapability } from "../app/room-session/local-room-read-capability.ts";
+import { projectPublicJudgementPresentations } from "../game/public-judgement-presentation.ts";
 import { reducePublicGameHistory } from "../app/room-session/public-game-history.ts";
 import {
   decideRoomReadResponse,
@@ -1075,7 +1076,7 @@ function v1Response({ status = 200, value = room(), headers = {}, onJson } = {})
   return response;
 }
 
-function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherentResult, allowLegacyDrawTwoRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalLightningFromPost } = {}) {
+function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherentResult, allowLegacyDrawTwoRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost } = {}) {
   const steps = [];
   const requests = [];
   const roomCalls = [];
@@ -1098,6 +1099,7 @@ function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherent
     canRefreshLocalJijiangDamageFromPost,
     canRefreshLocalDrawTwoFromPost,
     canRefreshLocalLightningFromPost,
+    canRefreshLocalEightTrigramsFromPost,
     storage: () => storage,
     now: () => wall,
     monotonicNow: () => monotonic,
@@ -1971,6 +1973,94 @@ test("local Lightning judgement reads the proven damage and resumed draw in the 
     assert.equal(h.store.getSnapshot().actionRevision, "resumed");
     assert.equal(h.requests.at(-1).mode, "v1");
     assert.equal(h.requests.at(-1).url.searchParams.get("testViewerId"), "sima");
+    assert.ok(h.store.getClockSnapshot());
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else delete globalThis.document;
+  }
+});
+
+test("local Eight Trigrams uses the proven judgement and a clocked viewer read", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { body: { dataset: { wtkLocalRoomRead: "v1" } } } });
+  try {
+    const players = [{ id: "source", name: "Source", isBot: false }, { id: "target", name: "Target", isBot: false }];
+    const identity = { interactionId: "interaction", checkpointId: "checkpoint", presentationRevision: 1 };
+    const root = { semantics: "PROVEN", action: "ATTACK", cardKind: "Attack", physicalCardKind: "Attack",
+      interactionId: "interaction", rootFrameId: "frame", activeFrameId: "frame", checkpointId: "checkpoint",
+      presentationRevision: 1, rootEventId: "attack", sourceId: "source", targetId: "target" };
+    const rootEvent = { type: "card", id: "attack", resolutionId: "resolution", publicSequence: 1,
+      player: "Source", target: "Target", action: "play", presentation: true,
+      card: { id: "attack-card", kind: "Attack", suit: "♠", rank: "7" } };
+    const current = room("ABCDE", "target", { players, actionRevision: "attack-revision", timeline: [rootEvent],
+      currentAction: { version: 3, kind: "response", actorId: "target", requirement: "dodge",
+        legalActions: ["respond", "decline_response"], options: [{ providerId: "eight_trigrams_dodge", label: "Eight Trigrams", activation: "explicit", satisfies: "dodge", selection: null }] },
+      presentationSnapshot: { identity, rootAction: root, publicCardEffects: [] } });
+    assert.equal(localRoomReadCapability(current), "local-coherent");
+    assert.equal(localRoomReadCapability({ ...current, meId: "source" }), undefined);
+    const judged = (suit, status) => {
+      const card = { id: "judgement-card", kind: "Peach", suit, rank: "4" };
+      const event = { type: "card", id: "judgement", resolutionId: "resolution", publicSequence: 2,
+        player: "Target", target: "Target", action: "reveal", judgement: true, presentation: true, card,
+        publicJudgementPresentation: { semantics: "PROVEN", visibility: "PUBLIC", judgementId: "judgement",
+          targetId: "target", judgingPlayerId: "target", purpose: "eight_trigrams", continuationKind: "response",
+          originatingAction: { eventId: "attack", resolutionId: "resolution" }, causal: { interactionId: "interaction", frameId: "frame" },
+          stage: "FINAL", originalStatus: status, finalStatus: status } };
+      const facts = projectPublicJudgementPresentations([rootEvent, event], [], players);
+      assert.equal(facts.length, 1);
+      const effect = { semantics: "PROVEN", eventId: "judgement", effectId: "eight_trigrams_dodge", effectClass: "JUDGEMENT",
+        activationOwnerId: "target", targetId: "target", rootEventId: "attack", rootResolutionId: "resolution",
+        materials: [{ cardId: card.id, ownerId: null, fromZone: "DECK", toZone: "JUDGEMENT" }], cards: [card],
+        ...(status === "satisfied" ? { resultingCardKind: "Dodge", outcome: "JUDGEMENT_SUCCEEDED_AS_DODGE" } : { outcome: "JUDGEMENT_FAILED" }) };
+      const nextIdentity = { ...identity, checkpointId: "next", presentationRevision: 2 };
+      return room("ABCDE", "target", { players, actionRevision: status, timeline: [rootEvent, event],
+        currentAction: status === "satisfied" ? { version: 3, kind: "turn", actorId: "source", legalActions: [] }
+          : { version: 3, kind: "response", actorId: "target", requirement: "dodge", legalActions: ["respond", "decline_response"],
+            options: [{ providerId: "card", label: "Dodge", activation: "implicit", satisfies: "dodge", selection: { type: "cards", min: 1, max: 1, eligibleCardIds: ["dodge"] } }] },
+        presentationSnapshot: { identity: nextIdentity, rootAction: status === "satisfied" ? null : { ...root, ...nextIdentity },
+          publicJudgementPresentations: facts, publicCardEffects: [effect] } });
+    };
+    const red = judged("♥", "satisfied");
+    const black = judged("♣", "unsatisfied");
+    assert.equal(isLocalEightTrigramsSuccessor(current, red), true);
+    assert.equal(isLocalEightTrigramsSuccessor(current, black), true);
+    assert.equal(isLocalEightTrigramsSuccessor(current, { ...red, presentationSnapshot: { ...red.presentationSnapshot,
+      publicCardEffects: [{ ...red.presentationSnapshot.publicCardEffects[0], rootEventId: "other" }] } }), false);
+    assert.equal(localRoomReadCapability(black), "local-coherent");
+    const hit = { ...red, actionRevision: "hit", presentationSnapshot: { attackHitSettlements: [{ semantics: "PROVEN",
+      eventId: "hit-event", rootEventId: "attack", rootResolutionId: "resolution", sourceId: "source", targetId: "target",
+      outcome: "ATTACK_DAMAGE_APPLIED" }] } };
+    assert.equal(isLocalEightTrigramsResponseSuccessor(black, hit), true);
+    const h = v1Harness({ readCapability: (candidate) => localRoomReadCapability(candidate ?? h.store.getSnapshot()),
+      retainLocalCoherentResult: (candidate) => isLocalEightTrigramsSuccessor(h.store.getSnapshot(), candidate)
+        || isLocalEightTrigramsResponseSuccessor(h.store.getSnapshot(), candidate),
+      canRefreshLocalEightTrigramsFromPost: (prior, candidate, view, action, provider) => Boolean(view.instance)
+        && (action === "respond" && provider === "eight_trigrams_dodge" ? isLocalEightTrigramsPostHint(prior, candidate)
+          : (action === "decline_response" || action === "respond" && provider === "card") && isLocalEightTrigramsResponsePostHint(prior, candidate)),
+    });
+    h.queue(json(current));
+    assert.ok(await h.gateway.restoreSavedSession(), "legacy restore succeeds");
+    h.queue(v1Response({ value: current }));
+    assert.ok(await h.gateway.refresh(), "protected initial read succeeds");
+    assert.equal(h.gateway.view.instance, v1Instance, "the selected read binds the instance");
+    assert.equal(localRoomReadCapability(h.store.getSnapshot()), "local-coherent", "normalized room retains the selected capability");
+    const before = h.roomCalls.length;
+    h.queue(json({ room: black }), () => {
+      assert.equal(h.store.getSnapshot().actionRevision, "attack-revision", "the POST did not publish an unclocked result");
+      assert.equal(h.store.getClockSnapshot(), null);
+      return v1Response({ value: black });
+    });
+    assert.equal(await h.gateway.command({ action: "respond", name: "Target", code: "ABCDE", room: current,
+      extra: { providerId: "eight_trigrams_dodge" } }), true);
+    assert.equal(h.roomCalls.length, before + 1);
+    assert.equal(h.roomCalls.at(-1).source, "poll");
+    assert.ok(h.store.getClockSnapshot());
+    h.queue(json({ room: hit }), () => {
+      assert.equal(h.store.getSnapshot().actionRevision, "unsatisfied");
+      return v1Response({ value: hit });
+    });
+    assert.equal(await h.gateway.command({ action: "decline_response", name: "Target", code: "ABCDE", room: black }), true);
+    assert.equal(h.store.getSnapshot().actionRevision, "hit");
     assert.ok(h.store.getClockSnapshot());
   } finally {
     if (previous) Object.defineProperty(globalThis, "document", previous);
