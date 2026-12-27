@@ -1,4 +1,5 @@
 import { isCanonicalControl, type CanonicalSnapshot } from "./contracts";
+import { bindCanonicalPhaseResume } from "./registry";
 import type { BotNormalAutomaticDrawObligation } from "../../../../worker/bot-progress";
 
 export type NormalAutomaticDrawClassificationInput = {
@@ -129,4 +130,42 @@ export async function classifyNormalAutomaticDrawObligation(
   } catch {
     return null;
   }
+}
+
+/** The sole no-Work continuation admitted by the paid Second Wind proof. */
+export type PaidPhaseResumeObligation = {
+  kind: "server_immediate";
+  operation: "phase_resume";
+  roomUuid: string;
+  turnEpoch: number;
+  turnSeat: number;
+  actorId: string;
+  actionRevision: string;
+  phase: "play" | "play-struck";
+  observedS: number;
+  observedP: number;
+  checkpointId: string;
+  paidEventId: string;
+  checkpointRef: string;
+};
+
+export async function classifyPaidPhaseResume(snapshot: CanonicalSnapshot): Promise<PaidPhaseResumeObligation | null> {
+  const input = bindCanonicalPhaseResume(snapshot);
+  if (!input || snapshot.protocol.kind !== "protected") return null;
+  const { room, players, protocol } = snapshot;
+  const sha = async (value: string) => Array.from(new Uint8Array(await crypto.subtle.digest(
+    "SHA-256", new TextEncoder().encode(value))), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  // Match the existing private ActionRevision inputs without retaining pending bytes in the scheduler.
+  const [pending, skills, hands] = await Promise.all([
+    sha(room.pending_json ?? ""), sha(room.skill_state_json ?? ""),
+    sha(players.map((player) => `${player.id}:${player.hand_json ?? "[]"}`).join("|")),
+  ]);
+  const actionRevision = [room.status, room.phase ?? "", room.turn_epoch, input.actorId, pending, skills, hands].join("|");
+  const checkpointRef = await sha(JSON.stringify(["phase_resume", room.id, input.checkpointId, input.paidEventId,
+    input.turnEpoch, input.turnSeat, input.actorId, actionRevision, input.phase]));
+  return { kind: "server_immediate", operation: "phase_resume", roomUuid: room.id,
+    turnEpoch: input.turnEpoch, turnSeat: input.turnSeat, actorId: input.actorId, actionRevision,
+    phase: input.phase, observedS: protocol.control.scheduling_revision,
+    observedP: protocol.control.projection_revision, checkpointId: input.checkpointId,
+    paidEventId: input.paidEventId, checkpointRef };
 }

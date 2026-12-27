@@ -1,7 +1,9 @@
 import { isSafeCounter, type CanonicalAckWitness, type CanonicalBootstrapInput, type CanonicalOperationInput,
-  type CanonicalOutcome, type CanonicalPermit, type CanonicalSealEntry, type CanonicalSnapshot } from "./contracts";
+  type CanonicalOutcome, type CanonicalPaidHandLossRestoreInput, type CanonicalPermit, type CanonicalSealEntry, type CanonicalSnapshot } from "./contracts";
 import { compileCanonicalPlan, canonicalIntentDigest } from "./registry";
 import { readCanonicalSnapshot } from "./room-snapshot";
+import { createCanonicalPermitTransport } from "../../../../worker/canonical-permits";
+import { BotProgressHttpError, type BotProgressNamespace } from "../../../../worker/bot-progress";
 import { CanonicalPermitStore, type CanonicalLookup, type CanonicalStoreResult } from "./permit-store";
 
 type LocalPermitRegistry = Map<string, Map<number, CanonicalPermit>>;
@@ -84,7 +86,9 @@ export async function registerCanonicalOperation(database: D1Database, roomUuid:
                 : input.kind === "w03_start_heroes" ? "f1.w03.start_heroes"
                 : input.kind === "w03_choose_hero" ? "f1.w03.choose_hero"
                   : input.kind === "w03_initial_deal" ? "f1.w03.initial_deal"
-                    : input.kind === "w05_play" || input.kind === "w05_stratagem_root" || input.kind === "w05_stratagem_continue" ? "f1.w05.play" : "f1.w04.transition",
+                    : input.kind === "w05_play" || input.kind === "w05_stratagem_root" || input.kind === "w05_stratagem_continue" ? "f1.w05.play"
+                      : input.kind === "w06_paid_hand_loss_restore" ? "f1.w06.paid_hand_loss_restore"
+                        : input.kind === "phase_resume" ? "f1.phase_resume" : "f1.w04.transition",
   };
   permit.intentDigest = await canonicalIntentDigest(snapshot, permit, input);
   const preflight = await compileCanonicalPlan(snapshot, permit, input);
@@ -120,6 +124,38 @@ export async function executeCanonicalOperation(database: D1Database, roomUuid: 
   if (registered.kind === "outcome") return { kind: "outcome", outcome: registered.outcome };
   if (registered.kind === "blocked") return { kind: "blocked", code: registered.code };
   return executeRegisteredCanonicalOperation(store, registered.permit, registered.snapshot, input);
+}
+
+/** Use the room DO for the permit and require its separate coverage before acknowledging success. */
+export async function executeCanonicalPaidHandLossRestore(database: Parameters<typeof readCanonicalSnapshot>[0],
+  namespace: BotProgressNamespace | undefined,
+  identity: { roomId: string; roomCode: string }, input: CanonicalPaidHandLossRestoreInput): Promise<200 | 409 | 503> {
+  if (!namespace) return 503;
+  const transport = createCanonicalPermitTransport(namespace);
+  const store = new CanonicalPermitStore(database);
+  try {
+    await transport.initialize(identity);
+    const { permit } = await transport.allocate(identity, input);
+    if (permit.operationKind !== "f1.w06.paid_hand_loss_restore") return 503;
+    const read = await readCanonicalSnapshot(database, identity.roomId, identity.roomCode);
+    if (read.kind !== "snapshot" || read.snapshot.protocol.kind !== "protected") return 503;
+    const applied = await executeRegisteredCanonicalOperation(store, permit, read.snapshot, input);
+    if (applied.kind !== "outcome" || applied.outcome.kind !== "committed") {
+      return applied.kind === "blocked" && String(applied.code) === "stale_snapshot" ? 409 : 503;
+    }
+    const receipt = await store.lookup(identity.roomId, permit.sequence);
+    if (receipt.kind !== "permit" || receipt.permit.state !== "committed"
+      || receipt.permit.roomUuid !== identity.roomId || receipt.permit.sequence !== permit.sequence
+      || receipt.permit.mutationId !== permit.mutationId || receipt.permit.intentDigest !== permit.intentDigest
+      || receipt.permit.operationKind !== permit.operationKind || receipt.permit.committedS !== applied.outcome.s
+      || receipt.permit.committedP !== applied.outcome.p || receipt.permit.effectId !== applied.outcome.effectId
+      || receipt.permit.effectId !== `f1:${permit.mutationId}`) return 503;
+    if ((await transport.reconcile(identity)).state !== "ready") return 503;
+    const covered = await transport.coverAndAck(identity);
+    return covered.state === "ready" && covered.confirmedAckThrough >= permit.sequence ? 200 : 503;
+  } catch (error) {
+    return error instanceof BotProgressHttpError && error.status === 409 ? 409 : 503;
+  }
 }
 
 export function clearCanonicalLocalTestCapabilities(database?: D1Database): void {

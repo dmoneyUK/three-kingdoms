@@ -1,12 +1,15 @@
+import type { PaidPhaseResumeObligation } from "../app/api/rooms/canonical/obligations";
 import {
   BotProgressHttpError,
   type BotProgressNamespace,
   type BotRoomIdentity,
+  type BotNormalAutomaticDrawObligation,
   type CanonicalPermitRuntimeSummary,
   type CanonicalPermitTransportBinding,
 } from "./bot-progress";
-import type { CanonicalOperationInput, CanonicalPermit, CanonicalPermitRow } from "../app/api/rooms/canonical/contracts";
+import { isSafeCounter, type CanonicalOperationInput, type CanonicalPermit, type CanonicalPermitRow } from "../app/api/rooms/canonical/contracts";
 import type { Card } from "../game/model";
+import type { BotPacingKind } from "./bot-continuation-transport";
 import { isTestHandPresetId, STANDARD_PRESET_CARD_KINDS } from "../game/test-hand-presets";
 import { IMPLEMENTED_STANDARD_HEROES } from "../game/heroes";
 
@@ -18,7 +21,7 @@ const CANONICAL_OPERATION_KINDS: ReadonlySet<CanonicalPermit["operationKind"]> =
   "f1.w01.join", "f1.test.w19.ready", "f1.test.w02.enable_all_bot", "f1.test.w02.add_test_seats",
   "f1.w02.add_bot", "f1.w02.remove_bot", "f1.test.w02.enable_test_room", "f1.test.w02.configure_test_hands",
   "f1.test.w07.shared_submission", "f1.test.w07.negation_submission", "f1.w03.start_heroes",
-  "f1.w03.choose_hero", "f1.w03.initial_deal", "f1.w04.transition", "f1.w05.play",
+  "f1.w03.choose_hero", "f1.w03.initial_deal", "f1.w04.transition", "f1.w05.play", "f1.w06.paid_hand_loss_restore", "f1.phase_resume",
 ]);
 
 export type CanonicalPermitEntry = {
@@ -28,7 +31,7 @@ export type CanonicalPermitEntry = {
 };
 
 export type CanonicalPermitDescriptor = {
-  kind: "no_obligation_lobby" | "w03_hero_selection" | "w03_initial_deal" | "w04_turn_progress" | "w05_play";
+  kind: "no_obligation_lobby" | "w03_hero_selection" | "w03_initial_deal" | "w04_turn_progress" | "w05_play" | "w05_paid_hand_loss" | "w06_phase_resume" | "phase_resume_play";
   schedulingRevision: number;
   projectionRevision: number;
 };
@@ -38,6 +41,165 @@ export type CanonicalPermitGrant = {
   permit: CanonicalPermit;
   summary: CanonicalPermitRuntimeSummary;
 };
+
+/** B2 supplies the authoritative Bot classifier; B1 only transports its identity. */
+export type CanonicalBotTransportDescriptor = {
+  kind: "bot_action"; roomUuid: string; turnEpoch: number; turnSeat: number;
+  actorId: string; actionRevision: string; pacingKind: BotPacingKind; observedS: number;
+};
+export type CanonicalTransportDescriptor = PaidPhaseResumeObligation | BotNormalAutomaticDrawObligation | CanonicalBotTransportDescriptor;
+
+export type CanonicalServerTransport = {
+  transportGeneration: number;
+  retiredGeneration: number;
+  state: "idle" | "scheduled" | "issued" | "running" | "blocked";
+  ticketId: string | null;
+  issuedCoveredS: number | null;
+  ticketKind: "server" | "bot" | null;
+  nextWake: { descriptor: CanonicalTransportDescriptor; dueAt: number } | null;
+  run: { token: string; claimedAt: number; watchdogAt: number; claimedOrdinal: number; descriptor: CanonicalTransportDescriptor; issuedS: number } | null;
+  sendAttempts: { ordinal: number; startedAt: number; completedAt: number | null; outcome: "pending" | "accepted" | "rejected" | "unknown" }[];
+  retryDue: number | null;
+  issuedAt: number | null;
+  finalGraceUntil: number | null;
+};
+
+export function initialCanonicalServerTransport(): CanonicalServerTransport {
+  return { transportGeneration: 0, retiredGeneration: 0, state: "idle", ticketId: null,
+    issuedCoveredS: null, ticketKind: null, nextWake: null, run: null, sendAttempts: [],
+    retryDue: null, issuedAt: null, finalGraceUntil: null };
+}
+
+export function validServerTransport(value: unknown, roomUuid: string): value is CanonicalServerTransport {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  const uuid = (s: unknown) => typeof s === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(s);
+  const nullableTime = (n: unknown) => n === null || safeCounter(n);
+  if (!exactKeys(v, ["transportGeneration","retiredGeneration","state","ticketId","issuedCoveredS","ticketKind",
+    "nextWake","run","sendAttempts","retryDue","issuedAt","finalGraceUntil"])
+    || !safeCounter(v.transportGeneration) || !safeCounter(v.retiredGeneration)
+    || v.retiredGeneration > v.transportGeneration || !["idle","scheduled","issued","running","blocked"].includes(String(v.state))
+    || v.ticketId !== null && !uuid(v.ticketId) || v.issuedCoveredS !== null && (!safeCounter(v.issuedCoveredS) || v.issuedCoveredS < 1)
+    || v.ticketKind !== null && v.ticketKind !== "server" && v.ticketKind !== "bot" || !nullableTime(v.retryDue)
+    || !nullableTime(v.issuedAt) || !nullableTime(v.finalGraceUntil) || !Array.isArray(v.sendAttempts) || v.sendAttempts.length > 3) return false;
+  if (v.nextWake !== null) {
+    const w = v.nextWake as Record<string, unknown>;
+    if (!w || typeof w !== "object" || Array.isArray(w) || !exactKeys(w, ["descriptor","dueAt"])
+      || !safeCounter(w.dueAt)) return false;
+    const d = w.descriptor as Record<string, unknown>;
+    if (!d || typeof d !== "object" || Array.isArray(d) || d.roomUuid !== roomUuid
+      || !safeCounter(d.turnEpoch) || !safeCounter(d.turnSeat) || !uuid(d.actorId)
+      || typeof d.actionRevision !== "string" || !d.actionRevision || d.actionRevision.length > 512
+      || !safeCounter(d.observedS) || d.observedS < 1) return false;
+    if (d.kind === "bot_action") {
+      if (!exactKeys(d, ["kind","roomUuid","turnEpoch","turnSeat","actorId","actionRevision","pacingKind","observedS"])
+        || !["draw","response","hero_selection","card","skill","peach_rescue","discard","end_turn"].includes(String(d.pacingKind))) return false;
+    } else {
+      if (d.kind !== "server_immediate" || typeof d.checkpointRef !== "string" || !/^[0-9a-f]{64}$/.test(d.checkpointRef)) return false;
+      const common = ["kind","operation","roomUuid","turnEpoch","turnSeat","actorId","actionRevision","phase","observedS","checkpointRef"];
+      if (d.operation === "phase_resume") {
+        if (!exactKeys(d, [...common,"observedP","checkpointId","paidEventId"]) || !uuid(d.checkpointId)
+          || !uuid(d.paidEventId) || !safeCounter(d.observedP) || !["play","play-struck"].includes(String(d.phase))) return false;
+      } else if (d.operation !== "normal_automatic_draw" || !exactKeys(d, common)
+        || !["draw","draw-skip-play","draw-skip-draw","draw-skip-play-skip-draw"].includes(String(d.phase))) return false;
+    }
+  }
+  const sendAttempts = v.sendAttempts as { ordinal: number; startedAt: number; completedAt: number | null; outcome: string }[];
+  for (let i = 0; i < sendAttempts.length; i++) {
+    const a = v.sendAttempts[i] as Record<string, unknown>;
+    if (!a || typeof a !== "object" || !exactKeys(a, ["ordinal","startedAt","completedAt","outcome"])
+      || a.ordinal !== i + 1 || !safeCounter(a.startedAt) || !nullableTime(a.completedAt)
+      || !["pending","accepted","rejected","unknown"].includes(String(a.outcome))
+      || (a.outcome === "pending") !== (a.completedAt === null)) return false;
+  }
+  if (v.run !== null) {
+    const r = v.run as Record<string, unknown>;
+    if (!r || typeof r !== "object" || !exactKeys(r, ["token","claimedAt","watchdogAt","claimedOrdinal","descriptor","issuedS"])
+      || !uuid(r.token) || !safeCounter(r.claimedAt) || !safeCounter(r.watchdogAt) || !safeCounter(r.issuedS)
+      || !safeCounter(r.claimedOrdinal) || r.claimedOrdinal < 1 || r.claimedOrdinal > v.sendAttempts.length
+      || r.watchdogAt !== r.claimedAt + 60_000 || r.issuedS !== v.issuedCoveredS
+      || JSON.stringify(r.descriptor) !== JSON.stringify((v.nextWake as Record<string, unknown> | null)?.descriptor)
+      || (v.sendAttempts[r.claimedOrdinal - 1] as Record<string, unknown>)?.outcome === "rejected") return false;
+  }
+  if (v.state === "idle") return v.nextWake === null && v.ticketId === null && v.run === null
+    && v.issuedCoveredS === null && v.ticketKind === null && !v.sendAttempts.length
+    && v.retryDue === null && v.issuedAt === null && v.finalGraceUntil === null
+    && v.retiredGeneration === v.transportGeneration;
+  if (v.state === "scheduled") return v.nextWake !== null && v.ticketId === null && v.run === null
+    && v.issuedCoveredS === null && v.ticketKind === null && !v.sendAttempts.length
+    && v.retryDue === null && v.issuedAt === null && v.finalGraceUntil === null
+    && v.retiredGeneration === v.transportGeneration;
+  if (v.state === "blocked" && v.ticketId === null) return v.run === null && v.retryDue === null
+    && v.ticketKind === null && v.issuedCoveredS === null && !v.sendAttempts.length
+    && v.issuedAt === null && v.finalGraceUntil === null && v.retiredGeneration === v.transportGeneration;
+  const wake = v.nextWake as Record<string, unknown> | null;
+  const descriptor = wake?.descriptor as Record<string, unknown> | undefined;
+  if (!wake || !descriptor || v.ticketId === null || v.issuedCoveredS !== descriptor.observedS
+    || v.ticketKind !== (descriptor.kind === "bot_action" ? "bot" : "server") || v.issuedAt === null || !v.sendAttempts.length
+    || v.transportGeneration !== v.retiredGeneration + 1
+    || v.sendAttempts.some((a: { completedAt: number | null; startedAt: number }) => a.completedAt !== null && a.completedAt < a.startedAt)
+    || v.sendAttempts[0]?.startedAt !== v.issuedAt
+    || v.sendAttempts.some((a: { startedAt: number }, i: number) => i > 0 && a.startedAt < sendAttempts[i - 1]!.startedAt)) return false;
+  if (v.finalGraceUntil !== null && (v.sendAttempts.length !== 3 || v.finalGraceUntil < (v.issuedAt as number) + 60_000)) return false;
+  if (v.state === "blocked") return v.retryDue === null && (v.run === null || v.finalGraceUntil === null);
+  if (v.state === "running") return v.run !== null && v.retryDue === null && v.finalGraceUntil === null;
+  return v.run === null && v.retryDue !== null && v.retryDue >= (v.issuedAt as number)
+    && (v.finalGraceUntil === null || v.retryDue === v.finalGraceUntil);
+}
+
+/** Advance only the transport clock. Persist the returned state before sending. */
+export function advanceCanonicalTransport(t: CanonicalServerTransport, now: number, uuid: () => string):
+  { transport: CanonicalServerTransport; send: boolean } | null {
+  if (!safeCounter(now) || now > Number.MAX_SAFE_INTEGER - 60_000) return null;
+  if (t.state === "scheduled" && t.nextWake && t.nextWake.dueAt <= now) {
+    if (t.transportGeneration >= Number.MAX_SAFE_INTEGER) return { transport: { ...t, state: "blocked" }, send: false };
+    return { send: true, transport: { ...t, state: "issued", transportGeneration: t.transportGeneration + 1,
+      ticketId: uuid(), ticketKind: t.nextWake.descriptor.kind === "bot_action" ? "bot" : "server",
+      issuedCoveredS: t.nextWake.descriptor.observedS, issuedAt: now, retryDue: now + 10_000,
+      finalGraceUntil: null, sendAttempts: [{ ordinal: 1, startedAt: now, completedAt: null, outcome: "pending" }] } };
+  }
+  if (t.state !== "issued" || t.retryDue === null || t.retryDue > now) return null;
+  if (t.sendAttempts.length < 3) {
+    const ordinal = t.sendAttempts.length + 1;
+    return { send: true, transport: { ...t, retryDue: now + 10_000,
+      sendAttempts: [...t.sendAttempts, { ordinal, startedAt: now, completedAt: null, outcome: "pending" }] } };
+  }
+  const possible = t.sendAttempts.filter((a) => a.outcome !== "rejected").map((a) => a.completedAt ?? a.startedAt);
+  if (!possible.length) return { transport: { ...t, state: "blocked", retryDue: null, finalGraceUntil: null }, send: false };
+  const until = Math.max(t.finalGraceUntil ?? 0, Math.max(...possible) + 60_000);
+  if (now >= until) return { transport: { ...t, state: "blocked", retryDue: null }, send: false };
+  return { transport: { ...t, finalGraceUntil: until, retryDue: until }, send: false };
+}
+
+/** A late receipt can extend final grace, but never changes a newer attempt's watchdog. */
+export function recordCanonicalSendResult(t: CanonicalServerTransport,
+  ticket: { generation: number; ticketId: string; ordinal: number; coveredS: number; kind: "server" | "bot" },
+  completedAt: number, outcome: "accepted" | "rejected" | "unknown"): CanonicalServerTransport | null {
+  if ((t.state !== "issued" && t.state !== "running") || t.transportGeneration !== ticket.generation
+    || t.ticketId !== ticket.ticketId || t.issuedCoveredS !== ticket.coveredS || t.ticketKind !== ticket.kind
+    || !safeCounter(completedAt) || completedAt > Number.MAX_SAFE_INTEGER - 60_000) return null;
+  const attempt = t.sendAttempts[ticket.ordinal - 1];
+  if (!attempt || attempt.ordinal !== ticket.ordinal || attempt.outcome !== "pending" || completedAt < attempt.startedAt) return null;
+  const sendAttempts = t.sendAttempts.map((a) => a.ordinal === ticket.ordinal ? { ...a, completedAt, outcome } : a);
+  if (t.state === "running") return { ...t, sendAttempts };
+  const current = ticket.ordinal === sendAttempts.length;
+  let retryDue = t.retryDue;
+  let finalGraceUntil = t.finalGraceUntil;
+  if (finalGraceUntil !== null && outcome !== "rejected") {
+    finalGraceUntil = Math.max(finalGraceUntil, completedAt + 60_000);
+    retryDue = finalGraceUntil;
+  } else if (current && finalGraceUntil === null) {
+    if (sendAttempts.length === 3) {
+      const possible = sendAttempts.filter((a) => a.outcome !== "rejected").map((a) => a.completedAt ?? a.startedAt);
+      if (!possible.length) return { ...t, sendAttempts, state: "blocked", retryDue: null, finalGraceUntil: null };
+      finalGraceUntil = Math.max(...possible) + 60_000;
+      retryDue = finalGraceUntil;
+    } else {
+      retryDue = completedAt + (outcome === "accepted" ? 10_000 : ticket.ordinal === 1 ? 2_000 : 5_000);
+    }
+  }
+  return { ...t, sendAttempts, retryDue, finalGraceUntil };
+}
 
 export type StoredCanonicalPermitState = {
   version: 1;
@@ -55,6 +217,7 @@ export type StoredCanonicalPermitState = {
   recoveryDue: number | null;
   failures: number;
   blocked: boolean;
+  serverTransport: CanonicalServerTransport;
 };
 
 function safeCounter(value: unknown): value is number {
@@ -69,7 +232,8 @@ export function canonicalPermitRecord(value: unknown, identity: BotRoomIdentity)
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   if (!exactKeys(record, ["version", "roomUuid", "roomCode", "initState", "generation", "allocatedHigh",
-    "coveredThrough", "confirmedAckThrough", "coveredS", "entries", "descriptor", "ackPending", "recoveryDue", "failures", "blocked"])
+    "coveredThrough", "confirmedAckThrough", "coveredS", "entries", "descriptor", "ackPending", "recoveryDue", "failures", "blocked", "serverTransport"])
+    || !validServerTransport(record.serverTransport, identity.roomId)
     || record.version !== 1 || record.roomUuid !== identity.roomId || record.roomCode !== identity.roomCode
     || !["awaiting_latch", "ready", "blocked"].includes(String(record.initState))
     || record.blocked !== (record.initState === "blocked")
@@ -80,7 +244,7 @@ export function canonicalPermitRecord(value: unknown, identity: BotRoomIdentity)
     || !Array.isArray(record.entries) || record.entries.length > 32
     || !record.descriptor || typeof record.descriptor !== "object" || Array.isArray(record.descriptor)
     || !exactKeys(record.descriptor as Record<string, unknown>, ["kind", "schedulingRevision", "projectionRevision"])
-    || !["no_obligation_lobby", "w03_hero_selection", "w03_initial_deal", "w04_turn_progress", "w05_play"]
+    || !["no_obligation_lobby", "w03_hero_selection", "w03_initial_deal", "w04_turn_progress", "w05_play", "w05_paid_hand_loss", "w06_phase_resume", "phase_resume_play"]
       .includes(String((record.descriptor as Record<string, unknown>).kind))
     || !safeCounter((record.descriptor as Record<string, unknown>).schedulingRevision)
     || !safeCounter((record.descriptor as Record<string, unknown>).projectionRevision)
@@ -118,11 +282,18 @@ export function canonicalPermitRecord(value: unknown, identity: BotRoomIdentity)
   return record as unknown as StoredCanonicalPermitState;
 }
 
-export function canonicalPermitNextAlarmAt(record: StoredCanonicalPermitState, now = 0): number | null {
+export function canonicalPermitNextAlarmAt(record: StoredCanonicalPermitState, now = 0, includeTransport = true): number | null {
   const deadlines = record.entries.filter((entry) => entry.disposition === "allocated" || entry.disposition === "registered")
     .filter((entry) => entry.expiresAt > now || record.recoveryDue === null)
     .map((entry) => Math.max(now, entry.expiresAt));
   if (record.recoveryDue !== null) deadlines.push(record.recoveryDue);
+  const transport = includeTransport ? record.serverTransport : null;
+  if (transport && !record.blocked && transport.state !== "blocked") {
+    if (transport.state === "scheduled" && transport.nextWake && !record.ackPending
+      && record.confirmedAckThrough === record.coveredThrough) deadlines.push(transport.nextWake.dueAt);
+    if (transport.state === "issued" && transport.retryDue !== null) deadlines.push(transport.retryDue);
+    if (transport.state === "running" && transport.run) deadlines.push(transport.run.watchdogAt);
+  }
   return deadlines.length ? Math.min(...deadlines) : null;
 }
 
@@ -157,6 +328,8 @@ export function canonicalPermitOperationKind(operation: CanonicalOperationInput)
     w05_play: "f1.w05.play",
     w05_stratagem_root: "f1.w05.play",
     w05_stratagem_continue: "f1.w05.play",
+    w06_paid_hand_loss_restore: "f1.w06.paid_hand_loss_restore",
+    phase_resume: "f1.phase_resume",
   };
   return operationKinds[operation.kind];
 }
@@ -534,6 +707,25 @@ function parseCanonicalW05StratagemContinue(value: Record<string, unknown>): Ext
     handJson: value.handJson, judgementJson: value.judgementJson, runtimeFence };
 }
 
+function parseCanonicalPaidHandLossRestore(value: Record<string, unknown>): Extract<CanonicalOperationInput, { kind: "w06_paid_hand_loss_restore" }> | null {
+  if (!exactRecord(value, ["kind", "choice", "actorId", "tokenHash", "actionRevision", "expectedPendingJson",
+    "expectedSchedulingRevision", "expectedLogJson", "handJson", "deckJson", "discardJson", "logJson"])
+    || value.kind !== "w06_paid_hand_loss_restore" || (value.choice !== "apply" && value.choice !== "decline")
+    || typeof value.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(value.actorId)
+    || typeof value.tokenHash !== "string" || !/^[0-9a-f]{64}$/.test(value.tokenHash)
+    || typeof value.actionRevision !== "string" || !value.actionRevision || value.actionRevision.length > 512
+    || typeof value.expectedPendingJson !== "string" || !value.expectedPendingJson || value.expectedPendingJson.length > 100_000
+    || typeof value.expectedSchedulingRevision !== "number" || !isSafeCounter(value.expectedSchedulingRevision)
+    || (value.expectedLogJson !== null && typeof value.expectedLogJson !== "string")
+    || (value.handJson !== null && typeof value.handJson !== "string")
+    || (value.deckJson !== null && typeof value.deckJson !== "string")
+    || (value.discardJson !== null && typeof value.discardJson !== "string") || typeof value.logJson !== "string") return null;
+  return { kind: value.kind, choice: value.choice, actorId: value.actorId, tokenHash: value.tokenHash,
+    actionRevision: value.actionRevision, expectedPendingJson: value.expectedPendingJson,
+    expectedSchedulingRevision: value.expectedSchedulingRevision, expectedLogJson: value.expectedLogJson,
+    handJson: value.handJson, deckJson: value.deckJson, discardJson: value.discardJson, logJson: value.logJson };
+}
+
 /** Accepts only the existing fixed canonical operation inputs; callers never supply SQL or tuple fields. */
 export function parseCanonicalOperationInput(value: unknown): CanonicalOperationInput | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -542,6 +734,20 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
   if (operation.kind === "w05_play") return parseCanonicalW05Play(operation);
   if (operation.kind === "w05_stratagem_root") return parseCanonicalW05StratagemRoot(operation);
   if (operation.kind === "w05_stratagem_continue") return parseCanonicalW05StratagemContinue(operation);
+  if (operation.kind === "w06_paid_hand_loss_restore") return parseCanonicalPaidHandLossRestore(operation);
+  if (operation.kind === "phase_resume") {
+    if (!exactRecord(operation, ["kind", "actorId", "checkpointId", "paidEventId", "expectedPendingJson",
+      "expectedSchedulingRevision", "expectedProjectionRevision", "turnEpoch", "turnSeat", "phase"])
+      || typeof operation.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.actorId)
+      || typeof operation.checkpointId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.checkpointId)
+      || typeof operation.paidEventId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.paidEventId)
+      || typeof operation.expectedPendingJson !== "string" || !operation.expectedPendingJson
+      || operation.expectedPendingJson.length > 100_000 || !isSafeCounter(operation.expectedSchedulingRevision)
+      || !isSafeCounter(operation.expectedProjectionRevision) || !isSafeCounter(operation.turnEpoch)
+      || !Number.isSafeInteger(operation.turnSeat) || (operation.turnSeat as number) < 0 || (operation.turnSeat as number) >= 6
+      || operation.phase !== "play" && operation.phase !== "play-struck") return null;
+    return operation as unknown as Extract<CanonicalOperationInput, { kind: "phase_resume" }>;
+  }
   if (operation.kind === "w03_start_heroes") {
     const heroIds = new Set(IMPLEMENTED_STANDARD_HEROES.map((hero) => hero.id));
     if (!exactRecord(operation, ["kind", "actorId", "tokenHash", "claim", "assignments", "activeRoomCutoff"])
@@ -822,9 +1028,7 @@ export function createCanonicalPermitTransport(namespace: BotProgressNamespace):
         || permit.roomUuid !== identity.roomId || !Number.isSafeInteger(permit.sequence) || permit.sequence < 1
         || !new RegExp(`^${permit.sequence}:[0-9a-f]{32}$`).test(permit.mutationId)
         || !/^[0-9a-f]{64}$/.test(permit.intentDigest)
-        || !["f1.w01.join", "f1.test.w19.ready", "f1.test.w02.enable_all_bot", "f1.test.w02.add_test_seats", "f1.w02.add_bot", "f1.w02.remove_bot",
-          "f1.test.w02.enable_test_room", "f1.test.w02.configure_test_hands", "f1.test.w07.shared_submission", "f1.test.w07.negation_submission", "f1.w03.start_heroes", "f1.w03.choose_hero", "f1.w03.initial_deal", "f1.w04.transition", "f1.w05.play"]
-          .includes(permit.operationKind)) throw new Error("canonical_permit_invalid_grant");
+        || !CANONICAL_OPERATION_KINDS.has(permit.operationKind)) throw new Error("canonical_permit_invalid_grant");
       return { kind: "registered", permit, summary };
     },
     async reconcile(identity) {

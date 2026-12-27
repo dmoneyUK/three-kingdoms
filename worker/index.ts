@@ -14,15 +14,18 @@ import {
   BotProgressHttpError,
   createBotProgressRecovery,
   isBotProgressTicket,
+  isCanonicalTransportTicket,
   type BotRoomIdentity,
   type BotProgressNamespace,
   type BotQueueBinding,
 } from "./bot-progress";
 import { BotProgressAlarm } from "./bot-progress-do";
 import { CanonicalPermitStore, armLocalCanonicalJoinCommitResponseLoss,
-  armLocalCanonicalInitialDealCommitResponseLoss, armLocalCanonicalW05PlayCommitResponseLoss,
+  armLocalCanonicalInitialDealCommitResponseLoss, armLocalCanonicalW05PlayCommitResponseLoss, armLocalCanonicalW06CommitResponseLoss,
   clearLocalCanonicalJoinCommitResponseLoss } from "../app/api/rooms/canonical/permit-store";
 import { readCanonicalSnapshot } from "../app/api/rooms/canonical/room-snapshot";
+import { prepareReadControl, validateReadControl } from "../app/api/rooms/canonical/read-control";
+import type { ReadControlRow } from "../app/api/rooms/canonical/types";
 import { canonicalPermitOperationKind, createCanonicalPermitTransport } from "./canonical-permits";
 import {
   acknowledgeCanonicalLocalTestPrefix,
@@ -119,6 +122,7 @@ const localSuccessorReadFailures = new Set<string>();
 const localProtectedInsertFailures = new Map<string, number>();
 const localJoinCommitResponseLosses = new Map<string, { roomId: string; state: "armed" | "response_lost_after_commit" }>();
 const localW05PlayCommitResponseLosses = new Map<string, { roomId: string; state: "armed" | "response_lost_after_commit" }>();
+const localW06CommitResponseLosses = new Map<string, { roomId: string; state: "armed" | "response_lost_after_commit" }>();
 const localInitialDealCommitResponseLosses = new Map<string, { roomId: string; state: "armed" | "response_lost_after_commit" }>();
 type LocalCompletionSummary = {
   resultKind: string;
@@ -232,18 +236,60 @@ interface ExecutionContext {
 // dangerouslyAllowSVG: true in next.config.js and uncomment below:
 // const imageConfig: ImageConfig = { dangerouslyAllowSVG: true };
 
+/** Queue protocol authority comes from the room/control pair, never the code or wire version. */
+async function queueRoomProtocol(database: D1Database, room: BotRoomIdentity): Promise<"legacy" | "protected" | "unavailable"> {
+  try {
+    const result = await prepareReadControl(database, { code: room.roomCode, expectedRoomId: room.roomId }).all<ReadControlRow>();
+    const control = validateReadControl(result.results ?? []);
+    return control.kind === "legacy" || control.kind === "protected" ? control.kind : "unavailable";
+  } catch {
+    // The old, explicitly pre-migration schema has neither the protocol column
+    // nor the control table. Do not interpret an arbitrary D1 error as legacy.
+    try {
+      const [columns, objects] = await database.batch([
+        database.prepare("PRAGMA table_info(rooms)"),
+        database.prepare("SELECT name FROM sqlite_master WHERE name = 'canonical_room_control'"),
+      ]);
+      const names = (columns?.results ?? []) as { name: string }[];
+      if (!names.some((column) => column.name === "id") || names.some((column) => column.name === "write_protocol")
+        || (objects?.results ?? []).length) return "unavailable";
+      const row = await database.prepare("SELECT id FROM rooms WHERE id = ? AND code = ?")
+        .bind(room.roomId, room.roomCode).first<{ id: string }>();
+      return row?.id === room.roomId ? "legacy" : "unavailable";
+    } catch { return "unavailable"; }
+  }
+}
+
 const worker = {
   async queue(batch: BotQueueBatch, env: Env): Promise<void> {
     const recovery = env.BOT_PROGRESS_DO ? createBotProgressRecovery(env.BOT_PROGRESS_DO) : null;
     for (const message of batch.messages) {
       const ack = () => message.ack?.();
       const retry = (delaySeconds: 2 | 5 = 2) => message.retry?.({ delaySeconds });
+      if (isCanonicalTransportTicket(message.body)) {
+        const ticket = message.body;
+        const protocol = await queueRoomProtocol(env.DB, ticket);
+        if (protocol !== "protected" || !env.BOT_PROGRESS_DO) { retry(5); continue; }
+        // B2 owns genuine Bot execution. Never dispatch a v3 Bot to the v2 executor.
+        if (ticket.kind === "bot") { retry(2); continue; }
+        try {
+          const response = await env.BOT_PROGRESS_DO.get(env.BOT_PROGRESS_DO.idFromName(ticket.roomId))
+            .fetch(new Request("https://bot-progress.invalid/canonical/server/run", { method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ roomId: ticket.roomId, roomCode: ticket.roomCode, ticket }) }));
+          const result: unknown = await response.json().catch(() => null);
+          if (response.ok && result && typeof result === "object" && "durable" in result && result.durable === true) ack();
+          else retry(2);
+        } catch { retry(2); }
+        continue;
+      }
       if (!isBotProgressTicket(message.body)) {
         console.warn(JSON.stringify({ event: "bot_progress_invalid_ticket", queue: batch.queue }));
         ack();
         continue;
       }
       const ticket = message.body;
+      if (await queueRoomProtocol(env.DB, ticket) !== "legacy") { retry(5); continue; }
       const diagnostics = botSchedulerDiagnostics(env, "queue", (line, level) => console[level](line), ticket);
       diagnostics.ticketId = ticket.ticketId;
       diagnostics.generation = ticket.generation;
@@ -478,6 +524,25 @@ const worker = {
         clearLocalCanonicalJoinCommitResponseLoss(room.id);
         return Response.json({ state: injection.state });
       }
+      if (action === "arm-w06-commit-response-loss" || action === "w06-commit-response-loss-status") {
+        if (!["localhost", "127.0.0.1", "::1", "[::1]"].includes(url.hostname)
+          || typeof body.roomUuid !== "string" || typeof body.code !== "string")
+          return Response.json({ state: "invalid" }, { status: 400 });
+        const room = await env.DB.prepare(`SELECT id, pending_json FROM rooms WHERE id = ? AND code = ?
+          AND write_protocol = 1 AND test_room = 1 AND status = 'playing'`)
+          .bind(body.roomUuid, body.code).first<{ id: string; pending_json: string | null }>();
+        const pending = room?.pending_json ? JSON.parse(room.pending_json) as { event?: string } : null;
+        if (!room) return Response.json({ state: "unavailable" }, { status: 409 });
+        if (action === "arm-w06-commit-response-loss") {
+          if (pending?.event !== "hand_lost") return Response.json({ state: "unavailable" }, { status: 409 });
+          const injection: { roomId: string; state: "armed" | "response_lost_after_commit" } = { roomId: room.id, state: "armed" };
+          if (!armLocalCanonicalW06CommitResponseLoss(room.id, () => { injection.state = "response_lost_after_commit"; }))
+            return Response.json({ state: "unavailable" }, { status: 409 });
+          localW06CommitResponseLosses.set(room.id, injection);
+          return Response.json({ state: "armed" });
+        }
+        return Response.json({ state: localW06CommitResponseLosses.get(room.id)?.state ?? "missing" });
+      }
       if (action === "arm-w05-play-commit-response-loss" || action === "w05-play-commit-response-loss-status") {
         if (!["localhost", "127.0.0.1", "::1", "[::1]"].includes(url.hostname)
           || typeof body.roomUuid !== "string" || typeof body.code !== "string") {
@@ -609,18 +674,25 @@ const worker = {
       if ((body.action !== "init" && body.action !== "allocate" && body.action !== "reconcile"
         && body.action !== "cover-and-ack" && body.action !== "deliver-alarm"
         && body.action !== "expire-and-deliver-alarm" && body.action !== "drop-owner-state"
-        && body.action !== "corrupt-owner-state") || typeof body.roomId !== "string"
+        && body.action !== "corrupt-owner-state" && body.action !== "arm-phase-resume-stop"
+        && body.action !== "phase-resume-stop-status" && body.action !== "arm-w06-response-loss"
+        && body.action !== "w06-response-loss-status" && body.action !== "arm-w06-reconcile-stop"
+        && body.action !== "w06-reconcile-stop-status") || typeof body.roomId !== "string"
         || typeof body.roomCode !== "string" || !env.BOT_PROGRESS_DO) {
         return Response.json({ kind: "blocked", code: "invalid_test_request" }, { status: 400 });
       }
       try {
         const transport = createCanonicalPermitTransport(env.BOT_PROGRESS_DO);
-        if (body.action === "drop-owner-state" || body.action === "corrupt-owner-state") {
+        if (body.action === "drop-owner-state" || body.action === "corrupt-owner-state"
+          || body.action === "arm-phase-resume-stop" || body.action === "phase-resume-stop-status"
+          || body.action === "arm-w06-response-loss" || body.action === "w06-response-loss-status"
+          || body.action === "arm-w06-reconcile-stop" || body.action === "w06-reconcile-stop-status") {
           const response = await env.BOT_PROGRESS_DO.get(env.BOT_PROGRESS_DO.idFromName(body.roomId))
             .fetch(new Request("https://bot-progress.invalid/__test/canonical-permit-state", {
               method: "POST", headers: { "content-type": "application/json" },
               body: JSON.stringify({ roomId: body.roomId, roomCode: body.roomCode,
-                operation: body.action === "drop-owner-state" ? "drop" : "corrupt" }),
+                operation: body.action === "drop-owner-state" ? "drop" : body.action === "corrupt-owner-state"
+                  ? "corrupt" : body.action }),
             }));
           const result: unknown = await response.json();
           return Response.json(result, { status: response.status });
@@ -678,6 +750,7 @@ const worker = {
       localProtectedInsertFailures.clear();
       localJoinCommitResponseLosses.clear();
       localW05PlayCommitResponseLosses.clear();
+      localW06CommitResponseLosses.clear();
       clearLocalCanonicalJoinCommitResponseLoss();
       clearCanonicalLocalTestCapabilities(env.DB);
       for (const roomId of localCompletionPauses.keys()) clearLocalCompletionPause(roomId);
