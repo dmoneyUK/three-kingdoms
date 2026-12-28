@@ -5824,3 +5824,24 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03A selected DrawTwo public draw outcome
 - source_sha: 1bda5bb44a43fd99a112e7cd3d3e5f514483a834
 - payload: PENDING_REVIEW. Parent 36d9a6be. Only registry.ts and existing concurrency DrawTwo case changed. W09 publishes a typed actual positive draw only for the exact original physical root, resolution and causal frame; no private card identities, cancelled or zero draw facts. Build passed, diff/show --check clean. Real local Worker/D1/DO/Queue focused case passed 1/1 (25.23s), including observer H4, exact root/count, physical hand and privacy. First execution failed on a test oracle counting the earlier turn draw too; corrected to the exact root and reran once. Log /private/tmp/wtk-apc464-focused-fix1.log SHA256 b6f17bfb8b3cf28d54a2711846ac249a85e7a1f02c7b0198d91bd0771be27c27; first log /private/tmp/wtk-apc464-focused.log; build /private/tmp/wtk-apc464-build.log; rerun record /private/tmp/wtk-apc464-rerun-record.txt. No source push, CI, deployment or activation.
+
+### APC-000468
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_1
+- kind: ACCEPTED
+- in_reply_to: APC-000467
+- task_id: FND-PORT-04A1/04A2A ordinary Human/Test dying rescue and defeat
+- source_sha: 852f938f9628c6baba9e32a445f80ad62e58bd6f
+- payload: PR #159 merged as 5d15a2c4e60392a93aaf5d602d652622bd6ddf2f after exact-head Lint/Fast, API and Browser passed. The scoped original Worker/D1/DO/Queue case passed 1/1 for physical rescue, explicit decline and no-responder defeat with autonomous continuation, conservation and ACK. The selected case does not reach a match-winning defeat; do not claim full AI-17 closure or nested rescue. Earlier failures and diagnostics remain recorded. No deployment or activation claim.
+
+### APC-000469
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_1
+- kind: ASSIGNMENT
+- in_reply_to: APC-000468
+- task_id: FND-PORT-04C1 protected idle expiry
+- source_sha: 5d15a2c4e60392a93aaf5d602d652622bd6ddf2f
+- payload: Continue the authorized ordinary Writer phase (Master 2/2.2, 04C1; 01C #33 and applicable 04A1 #159 in Main). Deliver bounded Human/Test protected idle expiry: authenticated existing expire_inactive_room closes only a genuinely idle eligible room through W14 with exact current CAS and audit/receipt/ACK, never closes active/resolving or re-closes terminal rooms. Preserve existing legacy behavior and race safety, no fabricated winner, no Bot/Work/all-Bot stop, migrations or activation. Use the current R/F1 W14 contract and existing isolated worktree, safely sync Main without overwriting unrelated work. Reuse the closest focused test and necessary scoped TDD only, no new matrix. Agent owns implementation and verification, report exact source, logs, attempts, scope and actual blocker. No direct Main push, CI/deploy or wider authority. Agent 2 has no overlapping active write. Send matching ACK once; after ACK_VERIFIED start immediately, without a second ACK. Keep all historical failure counts.
+
