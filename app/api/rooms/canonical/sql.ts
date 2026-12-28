@@ -1392,15 +1392,18 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
       statements.push(guardChanges(snapshot.room.id, permit.sequence, 30 + index, 1));
     });
 
-    const roomEquality = indexedEqualities("r", ROOM_COLUMNS, 10);
+    const roomFirst = 10;
+    const roomEquality = indexedEqualities("r", ROOM_COLUMNS, roomFirst);
+    const scopeRoom = roomFirst + ROOM_COLUMNS.length;
+    const scopeSequence = scopeRoom + 1;
     const updateRoom = spec(`UPDATE rooms AS r SET turn_seat = ?1, phase = ?2, pending_json = ?3,
         deck_json = ?4, discard_json = ?5, log_json = ?6, skill_state_json = ?7,
         turn_epoch = turn_epoch + ?8, turn_start_public_sequence = ?9
       WHERE ${roomEquality}
-        AND EXISTS(SELECT 1 FROM canonical_tx_step scope WHERE scope.room_uuid = ?31
-          AND scope.sequence = ?32 AND scope.step_id = 0 AND scope.value = 1 AND scope.ok = 1)
+        AND EXISTS(SELECT 1 FROM canonical_tx_step scope WHERE scope.room_uuid = ?${scopeRoom}
+          AND scope.sequence = ?${scopeSequence} AND scope.step_id = 0 AND scope.value = 1 AND scope.ok = 1)
         ${input.playerChanges.map((_, index) => `AND EXISTS(SELECT 1 FROM canonical_tx_step player_${index}
-          WHERE player_${index}.room_uuid = ?31 AND player_${index}.sequence = ?32
+          WHERE player_${index}.room_uuid = ?${scopeRoom} AND player_${index}.sequence = ?${scopeSequence}
             AND player_${index}.step_id = ${30 + index} AND player_${index}.value = 1 AND player_${index}.ok = 1)`).join("\n        ")}`,
     [input.turnSeat, input.phase, input.pendingJson, JSON.stringify(input.deck), JSON.stringify(input.discard),
       JSON.stringify(input.log), input.skillStateJson, input.turnEpochIncrement, input.turnStartPublicSequence,

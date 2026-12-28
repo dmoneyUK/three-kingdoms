@@ -614,7 +614,7 @@ function heartbeatSnapshotWithPlayers(count) {
   const roomId = "heartbeat-room";
   const room = {
     id: roomId, code: "HRTB", host_player_id: "heartbeat-player-0", status: "waiting", max_players: 6,
-    created_at: 1, turn_seat: null, turn_epoch: 0, turn_start_public_sequence: null, phase: null,
+    created_at: 1, last_activity_at: 1, turn_seat: null, turn_epoch: 0, turn_start_public_sequence: null, phase: null,
     deck_json: null, discard_json: null, log_json: null, pending_json: null, shared_response_commit_id: null,
     skill_state_json: null, causal_envelope_json: null, test_room: 1, test_hand_preset_json: null,
     test_hand_config_revision: 0, write_protocol: 1,
@@ -636,8 +636,8 @@ registerProtectedRuntimeTest("FND-PORT-01C PROTECTED: keeps every six-seat heart
   const statements = buildCanonicalHeartbeatStatements(heartbeatSnapshotWithPlayers(6), "a".repeat(64), 200_000);
   const boundCounts = statements.map(({ values }) => values.length);
   assert.equal(boundCounts.length, 7, "the fixed scope-3 batch keeps its seven ordered statements");
-  assert.equal(boundCounts[0], 34, "the initial exact-roster scope binds one serialized roster snapshot");
-  assert.equal(boundCounts[3], 34, "the post-witness exact-roster check binds one serialized roster snapshot");
+  assert.equal(boundCounts[0], 35, "the initial exact-roster scope binds one serialized roster snapshot");
+  assert.equal(boundCounts[3], 35, "the post-witness exact-roster check binds one serialized roster snapshot");
   const overLimit = boundCounts.map((count, index) => ({ index, count })).filter(({ count }) => count > 100);
   assert.deepEqual(overLimit, [], `every generated heartbeat query must bind at most 100 parameters; counts=${boundCounts.join(",")}`);
 });
