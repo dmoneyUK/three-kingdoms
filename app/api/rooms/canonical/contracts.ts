@@ -487,15 +487,17 @@ export type CanonicalW09WindowSettleInput = {
   playerChanges: readonly { playerId: string; handJson?: string; judgementJson?: string; hp?: number }[];
 };
 
-/** A protected Guo Jia damage or Legacy choice. */
+/** A protected Legacy or Stargazing choice. */
 export type CanonicalPrivateChoiceInput = {
   kind: "w09_private_choice";
-  step: "attack_damage" | "legacy_open" | "legacy_decline" | "legacy_assign";
+  step: "attack_damage" | "legacy_open" | "legacy_decline" | "legacy_assign" | "stargazing_open" | "stargazing_decline" | "stargazing_order";
   actorId: string;
   tokenHash: string;
   seed: string;
   now: number;
   assignments: readonly { cardId: string; recipientId: string }[];
+  topIds?: readonly string[];
+  bottomIds?: readonly string[];
   expectedTurnSeat: number;
   expectedTurnEpoch: number;
   expectedPhase: string;

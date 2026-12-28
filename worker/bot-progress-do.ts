@@ -2052,6 +2052,10 @@ export class BotProgressAlarm {
     if (!lastPermit && hasCanonicalW05Snapshot(snapshot) && captured.record.descriptor.kind === "w11_damage"
       && captured.record.descriptor.schedulingRevision === control.scheduling_revision
       && captured.record.descriptor.projectionRevision === control.projection_revision) coverageKind = "w11_damage";
+    const privateChoiceCommit = lastPermit?.operationKind === "f1.w09.private_choice"
+      && lastTerminalRow?.state === "committed" && exactCommit;
+    if (privateChoiceCommit && hasCanonicalW04Snapshot(snapshot)) coverageKind = "w04_turn_progress";
+    else if (privateChoiceCommit && hasCanonicalW05Snapshot(snapshot)) coverageKind = "w11_damage";
     if (coverageKind === "w03_hero_selection"
       && !["f1.w03.start_heroes", "f1.w03.choose_hero"].includes(permits.at(-1)?.operationKind ?? "")) {
       return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
@@ -2060,10 +2064,6 @@ export class BotProgressAlarm {
       && permits.at(-1)?.operationKind !== "f1.w03.initial_deal") {
       return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
     }
-    const privateChoiceCommit = lastPermit?.operationKind === "f1.w09.private_choice"
-      && lastTerminalRow?.state === "committed" && exactCommit;
-    if (privateChoiceCommit && hasCanonicalW04Snapshot(snapshot)) coverageKind = "w04_turn_progress";
-    else if (privateChoiceCommit && hasCanonicalW05Snapshot(snapshot)) coverageKind = "w11_damage";
     const judgementWaitCommit = lastPermit?.operationKind === "f1.w10.judgement_step"
       && lastTerminalRow?.state === "committed" && exactCommit
       && Boolean(readCanonicalJudgementEffectiveWait(snapshot) || readCanonicalLightningResolution(snapshot)

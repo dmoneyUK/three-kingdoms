@@ -5216,3 +5216,30 @@ registerProtectedRuntimeTest("FND-PORT-03F2A protected Legacy distributes actual
   const final = privateChoiceControl(room);
   assert.ok(Object.keys(before).every(key => final[key] === before[key] + 3));
 });
+
+registerProtectedRuntimeTest("FND-PORT-03F2B protected Stargazing orders the actual private deck and resumes Draw", { timeout: 90_000 }, async () => {
+  const room = await openPrivateChoiceGame("zhuge-liang", null);
+  const before = privateChoiceControl(room);
+  const opened = await protectedRoomActAs("trigger", room, room.lord.id, { providerId: "zhuge_liang_stargazing" });
+  assert.equal(opened.status, 200, "the legal Stargazing choice opens");
+  const after = privateChoiceControl(room);
+  assert.ok(Object.keys(before).every(key => after[key] === before[key] + 1), "opening commits and acknowledges one revision");
+  const actor = (await state(room.code, room.token, false, room.lord.id)).data;
+  assert.equal(actor.currentAction.kind, "deck_reorder");
+  const cards = actor.currentAction.deckReorder.cards;
+  assert.equal(cards.length, 4);
+  const other = JSON.parse(query(`SELECT json_object('id',id) FROM players WHERE room_id=${quote(room.roomUuid)} AND seat >= 0 AND id<>${quote(room.lord.id)} LIMIT 1`));
+  const observer = (await state(room.code, room.token, false, other.id)).data;
+  assert.equal(Boolean(observer.currentAction?.deckReorder), false);
+  const ids = cards.map(card => card.id);
+  const invalid = await protectedRoomActAs("trigger", room, room.lord.id, { providerId: "private_deck_reorder", topCardIds: [ids[0], ids[0]], bottomCardIds: ids.slice(2) });
+  assert.equal(invalid.status, 409);
+  const done = await protectedRoomActAs("trigger", room, room.lord.id, { providerId: "private_deck_reorder", topCardIds: [ids[1], ids[0]], bottomCardIds: ids.slice(2) });
+  assert.equal(done.status, 200);
+  assert.equal(query(`SELECT phase FROM rooms WHERE id=${quote(room.roomUuid)}`), "draw");
+  const deck = JSON.parse(query(`SELECT deck_json FROM rooms WHERE id=${quote(room.roomUuid)}`));
+  assert.deepEqual(deck.slice(0, 2).map(card => card.id), [ids[1], ids[0]]);
+  assert.deepEqual(deck.slice(-2).map(card => card.id), ids.slice(2));
+  const final = privateChoiceControl(room);
+  assert.ok(Object.keys(after).every(key => final[key] === after[key] + 1), "ordering commits and acknowledges one revision");
+});

@@ -1075,15 +1075,19 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
   if (operation.kind === "w09_private_choice") {
     const uuid = (value: unknown) => typeof value === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
     const text = (value: unknown) => typeof value === "string" && value.length <= 100_000;
+    const ids = (value: unknown) => Array.isArray(value) && value.length <= 5 && value.every(uuid);
+    const stargazing = operation.step === "stargazing_open" || operation.step === "stargazing_decline" || operation.step === "stargazing_order";
     if (!exactRecord(operation, ["kind", "step", "actorId", "tokenHash", "seed", "now", "assignments",
-      "expectedTurnSeat", "expectedTurnEpoch", "expectedPhase", "expectedPendingJson", "phase", "pendingJson",
-      "deckJson", "discardJson", "logJson", "causalEnvelopeJson", "playerChanges"])
-      || !["attack_damage", "legacy_open", "legacy_decline", "legacy_assign"].includes(String(operation.step))
+      ...(stargazing ? ["topIds", "bottomIds"] : []), "expectedTurnSeat", "expectedTurnEpoch", "expectedPhase",
+      "expectedPendingJson", "phase", "pendingJson", "deckJson", "discardJson", "logJson", "causalEnvelopeJson", "playerChanges"])
+      || !["attack_damage", "legacy_open", "legacy_decline", "legacy_assign", "stargazing_open", "stargazing_decline", "stargazing_order"].includes(String(operation.step))
       || !uuid(operation.actorId) || !uuid(operation.seed) || !validCredentialHash(operation.tokenHash)
       || !safeCounter(operation.now) || !safeCounter(operation.expectedTurnSeat) || !safeCounter(operation.expectedTurnEpoch)
-      || operation.expectedPhase !== "response" || !["response", "play", "play-struck"].includes(String(operation.phase))
+      || operation.expectedPhase !== "response"
+      || !["response", "play", "play-struck"].includes(String(operation.phase)) && !(stargazing && operation.phase === "draw")
       || !text(operation.expectedPendingJson) || !text(operation.deckJson) || !text(operation.discardJson) || !text(operation.logJson)
       || ![operation.pendingJson, operation.causalEnvelopeJson].every(value => value === null || text(value))
+      || stargazing && (!ids(operation.topIds) || !ids(operation.bottomIds))
       || !Array.isArray(operation.assignments) || operation.assignments.length > 2
       || operation.assignments.some(item => !exactRecord(item, ["cardId", "recipientId"]) || !uuid(item.cardId) || !uuid(item.recipientId))
       || !Array.isArray(operation.playerChanges) || operation.playerChanges.length > 2
