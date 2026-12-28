@@ -1195,11 +1195,22 @@ export function ownsCanonicalDyingExpiry(options: {
     && window.targetId === expected.targetId);
 }
 
+/** The current viewer's lawful ordinary discard, used only to request a local coherent read. */
+export function isLocalOrdinaryDiscardRead(room: Room | null): boolean {
+  if (!localReadEnabled() || room?.status !== "playing" || room.phase !== "discard"
+    || !room.isMyTurn || !room.isMyAction || !room.actionRevision || !room.publicPresentationTurn
+    || room.players.some((player) => player.isBot || player.isTestPlayer && !room.isTestRoom)) return false;
+  const viewer = room.players.find((player) => player.id === room.meId);
+  const action = room.currentAction;
+  return Boolean(viewer?.alive && viewer.seat === room.turnSeat && action?.kind === "turn"
+    && action.actorId === viewer.id && action.legalActions.includes("discard_cards"));
+}
+
 export function localRoomReadCapability(room: Room | null): "v1" | "local-coherent" | undefined {
   if (!localReadEnabled()) return undefined;
   if (room?.status === "lobby" && !room.isTestRoom && !room.isTestController) return "v1";
   if (room?.status !== "playing") return undefined;
-  if (isLocalBumperHarvestFinalHold(room) || isLocalDyingWindowRead(room)) return "local-coherent";
+  if (isLocalOrdinaryDiscardRead(room) || isLocalBumperHarvestFinalHold(room) || isLocalDyingWindowRead(room)) return "local-coherent";
   if (localZhugeStargazing(room) || localGuoJiaJudgement(room) || localGuoJiaArrival(room) || localGuoJiaLegacyWindow(room) || localGuoJiaLegacyArrival(room) || localLightningJudgement(room) || isLocalEightTrigramsWindow(room)
     || localKirinChoice(room) || localFrostChoice(room) || localAxeChoice(room) || localTargetHandChoice(room) || localYinYangChoice(room) || localGreenDragonChoice(room)) return "local-coherent";
   const window = room.presentationV2?.sharedResponseWindow ?? room.presentationSnapshot?.sharedResponseWindow;

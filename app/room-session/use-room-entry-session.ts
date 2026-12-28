@@ -10,6 +10,7 @@ import { isLocalTargetHandPostHint, isLocalTargetHandSuccessor, isLocalYinYangPo
 import { isLocalDrawTwoNegation, isLocalDrawTwoPostHint, isLocalDrawTwoSuccessor, isLocalEightTrigramsPostHint, isLocalEightTrigramsResponsePostHint, isLocalEightTrigramsResponseSuccessor, isLocalEightTrigramsSuccessor, isLocalEightTrigramsWindow, isLocalGuoJiaPostHint, isLocalGuoJiaSuccessor, isLocalJijiangDamagePostHint, isLocalJijiangDamageSuccessor, isLocalJijiangDodge, isLocalJijiangDodgeSuccessor, isLocalLightningPostHint, isLocalLightningSuccessor, localRoomReadCapability, isLocalKirinPending, isLocalKirinPostHint, isLocalKirinSuccessor, isLocalBumperHarvestFinalHold, isLocalBumperHarvestSuccessor, localBumperHarvestFinalHoldIdentity, isLocalFrostPending, isLocalFrostPostHint, isLocalFrostSuccessor } from "./local-room-read-capability";
 import { isLocalAxePending, isLocalAxePostHint, isLocalAxeSuccessor } from "./local-room-read-capability";
 import { isLocalDyingPostHint, isLocalDyingWindowRead, ownsCanonicalDyingExpiry } from "./local-room-read-capability";
+import { isLocalOrdinaryDiscardRead } from "./local-room-read-capability";
 import { resolveTestControllerHeroViewer, RoomCommandGateway, type RoomSessionView, type TestControllerHeroViewerReturn } from "./room-command-gateway";
 import { RoomSessionStore, useRoomActionClock, type RoomActionClock } from "./room-session-store";
 import { reducePublicGameHistory } from "./public-game-history";
@@ -56,6 +57,16 @@ type RoomEntrySession = {
   leave: () => void;
 };
 
+type OrdinaryDiscardRead = { roomCode: string; viewerId: string; epoch: number; instance: string; turnEpoch: number };
+
+function createOrdinaryDiscardReadScope() {
+  let scope: OrdinaryDiscardRead | null = null;
+  return {
+    get: () => scope,
+    set: (next: OrdinaryDiscardRead | null) => { scope = next; },
+  };
+}
+
 const ROOM_ENTRY_TIMING = {
   roomPoll: 8000,
   activeGamePoll: 2000,
@@ -101,6 +112,7 @@ export function useRoomEntrySession(): RoomEntrySession {
   const [publicCounterReadUntil, setPublicCounterReadUntil] = useState(0);
   const latestTurnPresentationScope = useRef<PublicPresentationTurnViewer | null>(null);
   const roomRef = useRef<Room | null>(null);
+  const [ordinaryDiscardRead] = useState(createOrdinaryDiscardReadScope);
   const lastPublicCounterReadIdentity = useRef<string | null>(null);
   const pendingTestViewerFocusIdRef = useRef<string | null>(null);
   const automaticHeroViewerReturnRef = useRef<TestControllerHeroViewerReturn | null>(null);
@@ -125,6 +137,19 @@ export function useRoomEntrySession(): RoomEntrySession {
       allowLegacyEightTrigramsRead: (candidate) => isLocalEightTrigramsWindow(candidate ?? null),
       allowLegacyHarvestRead: (candidate) => isLocalBumperHarvestFinalHold(candidate ?? null),
       allowLegacyDyingRead: (candidate) => isLocalDyingWindowRead(candidate ?? null),
+      allowLegacyOrdinaryDiscardRead: (candidate) => isLocalOrdinaryDiscardRead(candidate ?? null),
+      canRefreshLocalDiscardFromPost: (current, candidate, view) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        const turnEpoch = current.publicPresentationTurn?.epoch;
+        if (!isLocalOrdinaryDiscardRead(current) || !view.active || !view.instance || !view.viewerId
+          || pair.room !== current || view.roomCode !== current.code || view.viewerId !== current.meId
+          || pair.sessionView.epoch !== view.epoch || pair.sessionView.instance !== view.instance
+          || pair.sessionView.viewerId !== view.viewerId || turnEpoch === undefined
+          || candidate.code !== current.code || candidate.status !== "playing") return false;
+        ordinaryDiscardRead.set({ roomCode: view.roomCode, viewerId: view.viewerId,
+          epoch: view.epoch, instance: view.instance, turnEpoch });
+        return true;
+      },
       canRefreshLocalJijiangDodgeFromPost: (current, candidate, view) => {
         const pair = roomSessionStore.getPairedSnapshot();
         return pair.room === current && view.active && Boolean(view.instance) && view.roomCode === current.code
@@ -251,6 +276,16 @@ export function useRoomEntrySession(): RoomEntrySession {
       },
       retainLocalCoherentResult: (candidate, view) => {
         const pair = roomSessionStore.getPairedSnapshot();
+        const discard = ordinaryDiscardRead.get();
+        // This is a read-only continuation of the submitted viewer's scope.
+        // Public discard presentation does not prove server ownership or a deadline.
+        if (discard && view.active && view.roomCode === discard.roomCode && view.viewerId === discard.viewerId
+          && view.epoch === discard.epoch && view.instance === discard.instance
+          && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
+          && pair.sessionView.viewerId === view.viewerId && pair.room?.code === view.roomCode
+          && pair.room.meId === view.viewerId && candidate.code === view.roomCode && candidate.meId === view.viewerId
+          && candidate.status === "playing" && (candidate.phase === "resolving" && candidate.publicPresentationTurn?.epoch === discard.turnEpoch
+            || (candidate.publicPresentationTurn?.epoch ?? -1) > discard.turnEpoch)) return true;
         if (isLocalJijiangDamageSuccessor(pair.room, candidate) || isLocalGuoJiaSuccessor(pair.room, candidate)
           || isLocalGuoJiaLegacySuccessor(pair.room, candidate) || isLocalStargazingSuccessor(pair.room, candidate) || isLocalLightningSuccessor(pair.room, candidate) || isLocalEightTrigramsSuccessor(pair.room, candidate)
           || isLocalEightTrigramsResponseSuccessor(pair.room, candidate) || isLocalKirinSuccessor(pair.room, candidate) || isLocalFrostSuccessor(pair.room, candidate)
@@ -272,6 +307,7 @@ export function useRoomEntrySession(): RoomEntrySession {
   useLayoutEffect(() => {
     gateway.setCallbacks({
       onSessionChange: (view, previous) => {
+        ordinaryDiscardRead.set(null);
         latestTurnPresentationScope.current = null;
         roomRef.current = null;
         if (view.instance !== null && view.instance !== previous.instance) {
@@ -288,6 +324,10 @@ export function useRoomEntrySession(): RoomEntrySession {
       onRoom: (nextRoom, source, view) => {
         if (!acceptPublicPresentationTurn(nextRoom)) return false;
         if (!roomSessionStore.publish(nextRoom, view) || roomSessionStore.getSnapshot() !== nextRoom) return false;
+        const discard = ordinaryDiscardRead.get();
+        if (discard && (nextRoom.status !== "playing" || (nextRoom.publicPresentationTurn?.epoch ?? -1) > discard.turnEpoch)) {
+          ordinaryDiscardRead.set(null);
+        }
         recordPublicGameRoomSnapshot(nextRoom, source);
         if (nextRoom.status === "finished") stopAttackDodgeUxTrace("game-finished");
         roomRef.current = nextRoom;
@@ -323,7 +363,7 @@ export function useRoomEntrySession(): RoomEntrySession {
         ) as Record<string, unknown>);
       },
     });
-  }, [gateway, acceptPublicPresentationTurn, roomSessionStore]);
+  }, [gateway, acceptPublicPresentationTurn, ordinaryDiscardRead, roomSessionStore]);
 
   const fetchRoom = useCallback((options: { viewerId?: string | null; forceFresh?: boolean; reason?: string } = {}) => gateway.refresh(options), [gateway]);
 
