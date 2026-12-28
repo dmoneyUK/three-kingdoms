@@ -5985,3 +5985,12 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-04B1 ordinary Human/Test discard and next turn
 - source_sha: a83853624941406a32eacb7224c8142ba7675f30
 - payload: Direct and durable ACK match. Begin the authorized ordinary Human/Test discard and next-turn implementation immediately in /private/tmp/wtk-04b1-20261228. No further ACK required.
+
+### APC-000484
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_1
+- kind: ASSIGNMENT
+- task_id: FND-PORT-03D2 ordinary target-card equipment and judgement choices
+- source_sha: 56bf8326275ba51b7b39c52c85a9e92b586896a5
+- payload: Owner has released the remaining planned AI development in Master sections 3 and 4. Implement the complete existing 03D2 target-choice behavior on an isolated clean worktree based on the stated Main. Reuse #129 hand choices and the actual 03B1/03D1 Main capabilities. For ordinary Human/Test, after the lawful Negation result the authorized player can select a real public equipment or judgement card for Dismantle or Steal, the exact card moves to discard or the chooser's hand, and play resumes once. Preserve private hand selection, actual root/causal proof, authorization, exact CAS, receipt/coverage/ACK, replay and restart safety. Complete the 03D2 Borrowed Sword target-selection part only where its actual existing producer is reachable and contractually supported. Follow the exact X/P contract and report any genuine missing dependency, including equipment-loss or other nested continuation. Do not fabricate a successor or broaden Bot/Work, formal migration, activation, deployment or hosted execution. Preserve #172 and its release boundary. No edits in other worktrees. Use only necessary existing focused tests and normal checks, preserve historical failures and apply the three-failure stop. Coordinate real technical blockers directly with the AI Architect. Deliver exact source SHA, evidence, limits and Handover for Manager review. Send matching direct and durable ACK once and begin on ACK_VERIFIED.
