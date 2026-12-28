@@ -6013,3 +6013,12 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03D2 ordinary target-card equipment and judgement choices
 - source_sha: 56bf8326275ba51b7b39c52c85a9e92b586896a5
 - payload: Direct and durable ACK match. Begin the authorized 03D2 implementation immediately in the isolated worktree /private/tmp/wtk-03d2-20261228.jlSq9W/WTK. No further ACK required. Preserve the separate 04B1 candidate and #172 release boundary.
+
+### APC-000487
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_2
+- kind: ASSIGNMENT
+- task_id: C07/D64 smoke_deadline targeted resolution
+- source_sha: 629a451d9757f86a4e9cb457a602e1e3dce456c8
+- payload: Owner explicitly requested resolution of C07/D64. Take the existing failure of Main 1dc5971253f981682fd408a39dfec8129618a5ba run 52315847110 and the prior local diagnostic report as the evidence. Preserve the three-failure STOP and prior diagnostic counts. Prepare a clean isolated worktree at this Main, independent of Agent 1's active 03D2 tree and #172. Coordinate directly with AI Architect for the concrete source-backed fix or the single minimum discriminating diagnostic, then implement that exact plan and run only its authorized targeted verification. No blind rerun, no changes to 10 seconds, four epochs, 15 revisions, assertions, CI gates, resource limits or production behavior without evidence. If the plan needs shared runtime files, use only your isolated tree and report overlaps for serialized integration. Record exact commands, logs, stage and counters, and report the result to Manager. No push, CI override, deployment or hosted games. Send matching direct and durable ACK once, then begin authorized preparation on ACK_VERIFIED.
