@@ -2529,6 +2529,26 @@ registerProtectedRuntimeTest("FND-PORT-04A2A PROTECTED: ordinary lethal damage s
     const window = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(game.roomId)}`)) ?? null;
     assert.equal(window?.kind === "shared_response_window" && window.continuation?.mode === "DYING_PEACH", true,
       "lethal damage opens the real shared Peach window");
+    if (choice === "no_responder") {
+      // A fresh authorized full read may mark only the exact durably owned window.
+      const query = new URLSearchParams({ code: game.code, token: game.tokensByPlayer.get(target.id), testViewerId: target.id });
+      const untilOwner = Math.min(window.deadline, Date.now() + 2_000);
+      let view;
+      do {
+        const response = await fetch(`${baseUrl}/api/rooms?${query}`, { headers: { "X-WTK-Read-Mode": "v1" } });
+        assert.equal(response.status, 200, "the authorized full read succeeds");
+        view = await response.json();
+        if (view.presentationSnapshot?.sharedResponseWindow?.expiryOwner === "canonical_server_v1") break;
+        await new Promise(resolve => setTimeout(resolve, 25));
+      } while (Date.now() < untilOwner);
+      const projected = view?.presentationSnapshot?.sharedResponseWindow;
+      assert.equal(projected?.expiryOwner === "canonical_server_v1"
+        && projected.windowId === window.windowId && projected.deadline === window.deadline, true,
+      "the exact protected Peach window has a durable server expiry owner");
+      const ordinary = await state(game.code, game.tokensByPlayer.get(target.id), false, target.id);
+      assert.equal(ordinary.data.presentationSnapshot?.sharedResponseWindow?.expiryOwner === undefined, true,
+        "the ordinary read does not claim the opt-in expiry owner");
+    }
     if (choice !== "no_responder") {
       let played = false;
       for (const playerId of window.priorityPlayerIds) {

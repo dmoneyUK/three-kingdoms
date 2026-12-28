@@ -85,7 +85,8 @@ import { readCanonicalHarvestChoice, readCanonicalHarvestWindow } from "./canoni
 import { readCanonicalTargetWindow, selectCanonicalTargetHand } from "./canonical/operations/target-choice";
 import { CanonicalPermitStore } from "./canonical/permit-store";
 import { executeRegisteredCanonicalOperation } from "./canonical/writer";
-import { createCanonicalPermitTransport } from "../../../worker/canonical-permits";
+import { createCanonicalPermitTransport, hasCanonicalDyingWindowOwner } from "../../../worker/canonical-permits";
+import { readCanonicalDyingWindowEvidence } from "./canonical/operations/dying";
 import { executeCanonicalWindowSubmission } from "./canonical/operations/window-submission";
 import { readCanonicalSnapshot } from "./canonical/room-snapshot";
 import type { CanonicalDyingInput, CanonicalSnapshot, CanonicalW04TransitionInput, CanonicalW05PlayInput, CanonicalW05StratagemContinueInput, CanonicalW05StratagemRootInput } from "./canonical/contracts";
@@ -246,6 +247,7 @@ type RoomStateProjectionContext = Readonly<{
   requestedViewerId?: string | null;
   latestBotWorkStatus: ReadonlyMap<string, string>;
   protectedAuthority?: ProtectedProjectionAuthority;
+  canonicalExpiryOwner?: "canonical_server_v1";
 }>;
 type CausalCreation<T> = { value: T; createdEnvelope: CausalEnvelope | null };
 
@@ -4666,7 +4668,7 @@ async function resumeTurnStartEvent(room: RoomRow, continuation: TurnStartTrigge
     return;
   }
   const labels = options.map((option) => option.label).join(" or ");
-  const presentation = addLogWithId(log, `${player.name} may use ${labels}.`, undefined, undefined, eventId);
+  const presentation = addLogWithId(log, `${player.name} may use ${labels}.`);
   const pending: TriggerPending = withPresentationBarrier({
     kind: "trigger",
     event: "turn_start",
@@ -12264,7 +12266,7 @@ async function buildRoomProjection(
   serverNow: number,
   includeAttackDodgeDiagnostics = false,
 ) {
-  const { credentialHash: tokenHash, requestedViewerId, latestBotWorkStatus } = viewerContext;
+  const { credentialHash: tokenHash, requestedViewerId, latestBotWorkStatus, canonicalExpiryOwner } = viewerContext;
   const room = snapshot.room;
   const allPlayers = snapshot.players;
   // An all-Bot Test Mode room keeps its authenticated controller as a
@@ -12504,7 +12506,8 @@ async function buildRoomProjection(
   const publicPresentationTimelineIds = new Set(publicPresentationTimeline.map((event) => event.id));
   const currentTurnPublicTimeline = publicTimeline.filter((event) => publicPresentationTimelineIds.has(event.id));
   const presentationInput = {
-    ...(sharedWindow ? { sharedResponseWindow: { semantics: "PROVEN" as const, windowId: sharedWindow.windowId, mode: sharedWindow.continuation.mode, requesterId: sharedWindow.requesterId, targetId: sharedWindow.targetId, openedAt: sharedWindow.openedAt, deadline: sharedWindow.deadline, stage: sharedWindow.settlement ? "SETTLING" as const : "COLLECTING" as const } } : {}),
+    ...(sharedWindow ? { sharedResponseWindow: { semantics: "PROVEN" as const, windowId: sharedWindow.windowId, mode: sharedWindow.continuation.mode, requesterId: sharedWindow.requesterId, targetId: sharedWindow.targetId, openedAt: sharedWindow.openedAt, deadline: sharedWindow.deadline, stage: sharedWindow.settlement ? "SETTLING" as const : "COLLECTING" as const,
+      ...(sharedWindow.continuation.mode === "DYING_PEACH" && canonicalExpiryOwner ? { expiryOwner: canonicalExpiryOwner } : {}) } } : {}),
     pending: negationWindow ? {
       kind: "response",
       actorId: null,
@@ -19817,10 +19820,30 @@ async function buildProtectedRoomProjection(
     if (selected.kind !== "selected") throw new Error("Invalid protected room action owner");
     actionOwner = selected.facts;
   }
+  let canonicalExpiryOwner: "canonical_server_v1" | undefined;
+  const evidence = snapshot.canonicalEvidence;
+  const namespace = (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
+  if (read.selection === "resolved" && currentGrant.visibilityClass === "seated_private"
+    && currentGrant.controlledSeatIds.includes(effectiveViewerId) && evidence && namespace
+    && room.status === "playing" && room.phase === "dying" && room.turn_seat !== null
+    && read.fence.roomUuid === room.id && read.fence.projectionRevision === evidence.control.projection_revision
+    && evidence.control.reserved_high === evidence.control.sealed_through
+    && evidence.control.sealed_through === evidence.control.acked_through) {
+    // The full room row contains the persisted shared commit fence.
+    const canonicalRoom = room as RoomRow & { shared_response_commit_id: string | null };
+    const window = canonicalRoom.shared_response_commit_id === null ? readCanonicalDyingWindowEvidence({
+      room: canonicalRoom, players, ...evidence,
+    }) : null;
+    if (window && await hasCanonicalDyingWindowOwner(namespace, { roomId: room.id, roomCode: room.code }, {
+      turnEpoch: room.turn_epoch, turnSeat: room.turn_seat, schedulingRevision: evidence.control.scheduling_revision,
+      projectionRevision: evidence.control.projection_revision, ackedThrough: evidence.control.acked_through,
+      windowId: window.windowId, deadlineAt: window.deadline,
+    })) canonicalExpiryOwner = "canonical_server_v1";
+  }
   return buildRoomProjection(snapshot, {
     credentialHash: context.credentialHash,
     latestBotWorkStatus: read.overlay.latestBotWorkStatus,
-    protectedAuthority: { ...currentGrant, actionOwner },
+    protectedAuthority: { ...currentGrant, actionOwner }, canonicalExpiryOwner,
   }, serverNow, includeAttackDodgeDiagnostics);
 }
 
@@ -19918,7 +19941,7 @@ export async function GET(request: Request) {
           if (localCoherentRead) {
             // Reuse this request's metadata; the full reader owns the pinned
             // snapshot and bounded retry. Playing and Test reads bypass U2.
-            const current = await readVersionedRoom<RoomRow, PlayerRow>(env.DB, input, metadata);
+            const current = await readVersionedRoom<RoomRow, PlayerRow>(env.DB, input, metadata, { canonicalEvidence: true });
             if (current.kind !== "protected") {
               return current.kind === "legacy" || current.kind === "missing" || current.kind === "denied"
                 ? current : { kind: "unavailable" as const };

@@ -15,7 +15,7 @@ function ordinary(snapshot: CanonicalSnapshot) {
     && judgementRosterIsHumanOrControlledTest(snapshot);
 }
 
-function directPending(snapshot: CanonicalSnapshot, pending: DyingPending, shared = false) {
+function directPending(snapshot: Pick<CanonicalSnapshot, "room" | "players">, pending: DyingPending, shared = false) {
   if (pending.kind !== "dying" || !shared && pending.sharedRescue || pending.resumePending || pending.resumeTrigger || pending.resumeEffect
     || pending.origin !== "card" || !pending.rootEventId || !pending.sourceId
     || !["play", "play-struck"].includes(pending.resumePhase ?? "")) return false;
@@ -57,14 +57,16 @@ function directPending(snapshot: CanonicalSnapshot, pending: DyingPending, share
     && new Set([pending.actorId, ...pending.remainingIds]).size === 1 + pending.remainingIds.length);
 }
 
-/** Validate the ordinary protected DYING_PEACH window without consulting private availability. */
-export function readCanonicalDyingWindow(snapshot: CanonicalSnapshot): SharedResponseWindowPending | null {
-  const { room, protocol, players } = snapshot;
-  if (protocol.kind !== "protected" || protocol.control.lifecycle !== "active"
-    || protocol.control.scheduler_initialized !== 1 || protocol.control.room_uuid !== room.id
+/** The same narrow predicate is used for writer snapshots and an authorized full read. */
+export function readCanonicalDyingWindowEvidence(snapshot: Pick<CanonicalSnapshot, "room" | "players"> & {
+  control: import("../contracts").CanonicalControlRow;
+  hasWork: boolean; hasScheduler: boolean; hasScratch: boolean;
+}): SharedResponseWindowPending | null {
+  const { room, control, players } = snapshot;
+  if (control.lifecycle !== "active" || control.scheduler_initialized !== 1 || control.room_uuid !== room.id
     || room.write_protocol !== 1 || room.status !== "playing" || room.phase !== "dying"
-    || room.turn_seat === null || room.shared_response_commit_id || snapshot.work.length || snapshot.scheduler
-    || snapshot.scratchCount || !judgementRosterIsHumanOrControlledTest(snapshot)) return null;
+    || room.turn_seat === null || room.shared_response_commit_id || snapshot.hasWork || snapshot.hasScheduler
+    || snapshot.hasScratch || !judgementRosterIsHumanOrControlledTest(snapshot)) return null;
   try {
     const window = JSON.parse(room.pending_json ?? "null") as SharedResponseWindowPending | null;
     if (!window || window.kind !== "shared_response_window" || window.version !== 1
@@ -82,6 +84,14 @@ export function readCanonicalDyingWindow(snapshot: CanonicalSnapshot): SharedRes
       || JSON.stringify(window.priorityPlayerIds) !== JSON.stringify(priority)) return null;
     return window;
   } catch { return null; }
+}
+
+/** Validate the ordinary protected DYING_PEACH window without consulting private availability. */
+export function readCanonicalDyingWindow(snapshot: CanonicalSnapshot): SharedResponseWindowPending | null {
+  if (snapshot.protocol.kind !== "protected") return null;
+  return readCanonicalDyingWindowEvidence({ room: snapshot.room, players: snapshot.players,
+    control: snapshot.protocol.control, hasWork: snapshot.work.length !== 0,
+    hasScheduler: snapshot.scheduler !== null, hasScratch: snapshot.scratchCount !== 0 });
 }
 
 export function readCanonicalDying(snapshot: CanonicalSnapshot): DyingPending | null {

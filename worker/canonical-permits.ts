@@ -1505,6 +1505,47 @@ function runtimeSummary(value: unknown): CanonicalPermitRuntimeSummary | null {
 }
 
 /** Calls only the per-room DO binding's private protocol; no Worker HTTP route is added. */
+export type CanonicalDyingWindowOwnerFence = {
+  turnEpoch: number; turnSeat: number; schedulingRevision: number; projectionRevision: number;
+  ackedThrough: number; windowId: string; deadlineAt: number;
+};
+
+/** A read-only binding query. Missing, stale or malformed ownership is never proof. */
+export async function hasCanonicalDyingWindowOwner(namespace: BotProgressNamespace, identity: BotRoomIdentity,
+  fence: CanonicalDyingWindowOwnerFence): Promise<boolean> {
+  if (!validIdentity(identity)) return false;
+  try {
+    const response = await namespace.get(namespace.idFromName(identity.roomId))
+      .fetch(internalRequest("/canonical/window-owner", identity, { fence }));
+    if (!response.ok) return false;
+    const result: unknown = await response.json();
+    return Boolean(result && typeof result === "object" && !Array.isArray(result)
+      && exactRecord(result as Record<string, unknown>, ["owned"]) && (result as { owned: unknown }).owned === true);
+  } catch { return false; }
+}
+
+export function matchesCanonicalDyingWindowOwner(record: StoredCanonicalPermitState,
+  fence: unknown): boolean {
+  if (!fence || typeof fence !== "object" || Array.isArray(fence)) return false;
+  const f = fence as Record<string, unknown>;
+  if (!exactRecord(f, ["turnEpoch", "turnSeat", "schedulingRevision", "projectionRevision", "ackedThrough", "windowId", "deadlineAt"])
+    || !safeCounter(f.turnEpoch) || !safeCounter(f.turnSeat) || !safeCounter(f.schedulingRevision)
+    || !safeCounter(f.projectionRevision) || !safeCounter(f.ackedThrough) || !safeCounter(f.deadlineAt)
+    || typeof f.windowId !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(f.windowId)) return false;
+  const t = record.serverTransport, d = t.nextWake?.descriptor;
+  return record.initState === "ready" && !record.blocked && record.ackPending === null
+    && record.allocatedHigh === record.coveredThrough && record.coveredThrough === record.confirmedAckThrough
+    && record.confirmedAckThrough === f.ackedThrough && record.coveredS === f.schedulingRevision
+    && record.descriptor.kind === "w07_response_window"
+    && record.descriptor.schedulingRevision === f.schedulingRevision && record.descriptor.projectionRevision === f.projectionRevision
+    && ["scheduled", "issued", "running"].includes(t.state)
+    && d?.kind === "server_window" && d.operation === "claim" && d.windowKind === "shared"
+    && d.roomUuid === record.roomUuid && d.turnEpoch === f.turnEpoch && d.turnSeat === f.turnSeat
+    && d.windowId === f.windowId && d.deadlineAt === f.deadlineAt
+    && d.observedS === f.schedulingRevision && d.observedP === f.projectionRevision
+    && d.leaseUntil === null && d.earlyCause === null;
+}
+
 export function createCanonicalPermitTransport(namespace: BotProgressNamespace): CanonicalPermitTransportBinding {
   return {
     async initialize(identity) {

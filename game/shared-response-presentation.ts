@@ -1,7 +1,7 @@
 export type PublicSharedResponseWindow = {
   semantics: "PROVEN"; windowId: string; mode: "ENTOURAGE_DODGE" | "INFLUENCING_ATTACK" | "DYING_PEACH";
   requesterId: string; targetId: string; openedAt: number; deadline: number;
-  stage: "COLLECTING" | "SETTLING";
+  stage: "COLLECTING" | "SETTLING"; expiryOwner?: "canonical_server_v1";
 };
 /** Public projection whitelist: no participant list, intent, provider or count. */
 export function normalizePublicSharedWindow(value: unknown): PublicSharedResponseWindow | null {
@@ -14,5 +14,6 @@ export function normalizePublicSharedWindow(value: unknown): PublicSharedRespons
     || Number(v.deadline) !== Number(v.openedAt) + 8000 || !["COLLECTING", "SETTLING"].includes(String(v.stage))) return null;
   return { semantics: "PROVEN", windowId: v.windowId, mode: v.mode as PublicSharedResponseWindow["mode"],
     requesterId: v.requesterId, targetId: v.targetId, openedAt: Number(v.openedAt), deadline: Number(v.deadline),
-    stage: v.stage as PublicSharedResponseWindow["stage"] };
+    stage: v.stage as PublicSharedResponseWindow["stage"],
+    ...(v.mode === "DYING_PEACH" && v.expiryOwner === "canonical_server_v1" ? { expiryOwner: "canonical_server_v1" as const } : {}) };
 }

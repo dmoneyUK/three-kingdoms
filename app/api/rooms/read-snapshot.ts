@@ -1,4 +1,4 @@
-import { prepareReadControl, validateReadControl } from "./canonical/read-control";
+import { canonicalReadEvidence, prepareReadControl, validateReadControl, type CanonicalReadEvidence } from "./canonical/read-control";
 import type { Control, ReadControlRow } from "./canonical/types";
 import {
   assembleViewerProjection,
@@ -70,6 +70,7 @@ export type RoomReadSnapshot<TRoom, TPlayer> = {
   room: TRoom;
   players: TPlayer[];
   activeWindowSubmissions: ActiveWindowSubmissionRow[];
+  canonicalEvidence?: CanonicalReadEvidence;
 };
 
 
@@ -347,6 +348,7 @@ export async function loadVersionedReadMetadata(
 export async function loadVersionedRoomSnapshot<TRoom, TPlayer>(
   database: D1Database,
   scope: ReadScope,
+  includeCanonicalEvidence = false,
 ): Promise<VersionedSnapshotResult<TRoom, TPlayer>> {
   if (!isValidReadScope(scope)) return { kind: "invalid_control" };
   if (scope.variant.schemaCapability === "legacy_only") return loadLegacyOnlyRead(database, scope);
@@ -359,7 +361,7 @@ export async function loadVersionedRoomSnapshot<TRoom, TPlayer>(
       scope.code, expectedRoomId, expectedRoomId, scope.credentialHash,
       scope.code, expectedRoomId, expectedRoomId, scope.credentialHash,
     ),
-    prepareReadControl(database, { code: scope.code, expectedRoomId }),
+    prepareReadControl(database, { code: scope.code, expectedRoomId }, includeCanonicalEvidence),
     database.prepare(LATEST_BOT_WORK_STATUS_SQL).bind(scope.code, expectedRoomId, expectedRoomId),
   ]);
   if (batchResults.length !== 5) return { kind: "invalid_control" };
@@ -393,12 +395,14 @@ export async function loadVersionedRoomSnapshot<TRoom, TPlayer>(
     } else if (value.player_id === grant.effectiveViewerId) activeWindowSubmissions.push(value as ActiveWindowSubmissionRow);
   }
 
+  const canonicalEvidence = includeCanonicalEvidence ? canonicalReadEvidence(controlRows, classification.fence.roomUuid) : null;
   return {
     ...metadata,
     snapshot: {
       room: roomRows[0] as TRoom,
       players: playerRows as TPlayer[],
       activeWindowSubmissions,
+      ...(canonicalEvidence ? { canonicalEvidence } : {}),
     },
   };
 }
@@ -429,8 +433,9 @@ type VersionedRawPlayerRow = Omit<VersionedPlayerIdentity, "credential_match" | 
 export async function readVersionedRoom<
   TRoom extends VersionedRoomRow & { phase: string | null; pending_json: string | null },
   TPlayer extends VersionedRawPlayerRow,
->(database: D1Database, input: VersionedReadInput<TRoom, TPlayer>, initialMetadata?: VersionedMetadataResult): Promise<VersionedRoomResult<TRoom, TPlayer>> {
-  return readVersionedRoomFromMetadata(database, input, initialMetadata);
+>(database: D1Database, input: VersionedReadInput<TRoom, TPlayer>, initialMetadata?: VersionedMetadataResult,
+  options: Readonly<{ canonicalEvidence?: boolean }> = {}): Promise<VersionedRoomResult<TRoom, TPlayer>> {
+  return readVersionedRoomFromMetadata(database, input, initialMetadata, options);
 }
 
 // A supplied first batch must have been read with this request's input by the
@@ -438,7 +443,8 @@ export async function readVersionedRoom<
 async function readVersionedRoomFromMetadata<
   TRoom extends VersionedRoomRow & { phase: string | null; pending_json: string | null },
   TPlayer extends VersionedRawPlayerRow,
->(database: D1Database, input: VersionedReadInput<TRoom, TPlayer>, initialMetadata?: VersionedMetadataResult): Promise<VersionedRoomResult<TRoom, TPlayer>> {
+>(database: D1Database, input: VersionedReadInput<TRoom, TPlayer>, initialMetadata?: VersionedMetadataResult,
+  options: Readonly<{ canonicalEvidence?: boolean }> = {}): Promise<VersionedRoomResult<TRoom, TPlayer>> {
   const scope: ReadScope = {
     code: input.code,
     expectedRoomId: input.expectedRoomId,
@@ -470,7 +476,7 @@ async function readVersionedRoomFromMetadata<
     const pinnedScope: ReadScope = { ...scope, expectedRoomId: pinnedRoomId };
     let full: VersionedSnapshotResult<TRoom, TPlayer>;
     try {
-      full = await loadVersionedRoomSnapshot<TRoom, TPlayer>(database, pinnedScope);
+      full = await loadVersionedRoomSnapshot<TRoom, TPlayer>(database, pinnedScope, options.canonicalEvidence === true);
     } catch {
       return unavailableRead("error");
     }

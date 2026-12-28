@@ -274,7 +274,7 @@ function judgementLogRecords(value: string | null): Record<string, unknown>[] | 
   return new Set(records.map(event => event.id)).size === records.length ? records : null;
 }
 
-export function judgementRosterIsHumanOrControlledTest(snapshot: CanonicalSnapshot): boolean {
+export function judgementRosterIsHumanOrControlledTest(snapshot: Pick<CanonicalSnapshot, "room" | "players">): boolean {
   const { room, players } = snapshot;
   const host = players.find(player => player.id === room.host_player_id);
   const seats = new Set(players.map(player => player.seat));
