@@ -2471,6 +2471,100 @@ registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Yin-Yang Swords resolves 
   }
 });
 
+registerProtectedRuntimeTest("FND-PORT-04A2A PROTECTED: ordinary lethal damage settles sequential rescue and defeat", { timeout: 120_000 }, async () => {
+  for (const choice of ["no_responder", "rescue", "decline"]) {
+    const handKinds = choice === "no_responder" ? ["Attack", "Attack", "Attack", "Dodge"]
+      : ["Attack", "Attack", "Attack", "Peach"];
+    const hands = Object.fromEntries([0, 1, 2, 3].map(seat => [seat, handKinds]));
+    const targetHeroes = ["zhou-yu", "zhen-ji", "huang-yueying"];
+    const heroes = (actor, selected) => actor.role === "Lord" ? "zhang-fei"
+      : targetHeroes.find(hero => !selected.has(hero));
+    let game, rows, source, target;
+    for (let attempt = 0; attempt < 16; attempt += 1) {
+      game = await createProtectedPlayGame("Protected sequential rescue " + choice, hands, heroes);
+      rows = protectedRows(game.roomId);
+      source = rows.find(player => player.role === "Lord");
+      target = rows.find(player => player.role !== "Lord" && player.hp === 3
+        && [1, 3].includes(Math.abs(player.seat - source.seat)));
+      if (!target) continue;
+      await enterProtectedPlayPhase(game, source.id);
+      const hasPeach = rows.some(player => JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(player.id)}`))
+        .some(card => card.kind === "Peach"));
+      if (choice !== "no_responder" || !hasPeach) break;
+      target = null;
+    }
+    assert.equal(Boolean(target), true, "a fresh legal fixture has an adjacent three-HP target");
+    const hand = id => JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(id)}`));
+    const send = async (action, actor, values = {}) => {
+      const token = game.tokensByPlayer.get(actor.id);
+      const view = await state(game.code, token, false, actor.id);
+      assert.equal(view.status, 200, "the controlled actor has a lawful view");
+      return requestOnce(action, { code: game.code, token,
+        ...(view.data.currentAction?.sharedWindow?.windowId ? { windowId: view.data.currentAction.sharedWindow.windowId } : {}),
+        ...values, context: {
+        actionRevision: view.data.actionRevision, meId: actor.id, phase: view.data.phase,
+        pendingKind: view.data.pending?.kind ?? null, actorId: view.data.actionPlayerId } });
+    };
+    const ok = (response, label) => assert.equal(response.status, 200, protectedDiagnostic(label, response));
+    const physical = () => {
+      const room = JSON.parse(query(`SELECT json_object('deck',deck_json,'discard',discard_json) FROM rooms WHERE id=${quote(game.roomId)}`));
+      const cards = [...JSON.parse(room.deck), ...JSON.parse(room.discard)];
+      for (const row of protectedRows(game.roomId)) cards.push(...JSON.parse(row.hand), ...Object.values(JSON.parse(row.equipment ?? "{}")).filter(Boolean));
+      const ids = cards.map(card => card.id);
+      assert.equal(new Set(ids).size === ids.length, true, "physical cards occupy unique zones");
+      return ids.sort();
+    };
+    const attacks = hand(source.id).filter(card => card.kind === "Attack");
+    assert.equal(attacks.length >= 3, true, "the Lord owns three physical Attacks");
+    for (const attack of attacks.slice(0, 2)) {
+      ok(await send("play_card", source, { cardId: attack.id, targetId: target.id }), "open ordinary Attack");
+      ok(await send("decline_response", target), "decline ordinary Dodge");
+    }
+    const last = attacks[2];
+    ok(await send("play_card", source, { cardId: last.id, targetId: target.id }), "open lethal Attack");
+    const before = protectedCounters(game.roomId).split(":").map(Number);
+    const identities = physical();
+    ok(await send("decline_response", target), "decline lethal Dodge");
+    let responses = 0;
+    const window = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(game.roomId)}`)) ?? null;
+    assert.equal(window?.kind === "shared_response_window" && window.continuation?.mode === "DYING_PEACH", true,
+      "lethal damage opens the real shared Peach window");
+    if (choice !== "no_responder") {
+      let played = false;
+      for (const playerId of window.priorityPlayerIds) {
+        const responder = rows.find(row => row.id === playerId);
+        assert.equal(Boolean(responder), true, "the shared rescue has a legal participant");
+        const peach = hand(responder.id).find(card => card.kind === "Peach");
+        if (choice === "rescue" && !played && peach) {
+          ok(await send("give_peach", responder, { cardId: peach.id, providerId: "card" }), "submit physical Peach");
+          played = true;
+        } else ok(await send("skip_rescue", responder), "pass shared rescue");
+        responses += 1;
+      }
+      if (choice === "rescue") assert.equal(played, true, "a legal physical Peach was submitted");
+    }
+    const until = Date.now() + 15_000;
+    let after = [], settled = false;
+    while (Date.now() < until) {
+      settled = query(`SELECT phase IN ('play','play-struck','finished') AND pending_json IS NULL FROM rooms WHERE id=${quote(game.roomId)}`) === "1";
+      after = protectedCounters(game.roomId).split(":").map(Number);
+      if (settled && after.length === 5 && after[2] === after[3] && after[3] === after[4]) break;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.equal(settled, true, "the protected rescue or defeat resumes autonomously");
+    assert.equal(after.length === 5 && after[2] === after[3] && after[3] === after[4]
+      && after[0] - before[0] === after[1] - before[1], true, "the exact protected revisions are sealed and acknowledged");
+    // W11, each W07, W08, W09 and the W12 continuation each commit once.
+    const expected = 4 + responses;
+    assert.equal(after[0] - before[0] === expected && after[2] - before[2] === expected, true,
+      "lethal damage and its settlement each commit once");
+    const result = protectedRows(game.roomId).find(row => row.id === target.id);
+    assert.equal(result.hp === (choice === "rescue" ? 1 : 0) && result.alive === (choice === "rescue" ? 1 : 0), true,
+      "the target has the exact rescued or defeated state");
+    assert.equal(physical().join("|") === identities.join("|"), true, "all physical card identities are conserved");
+  }
+});
+
 registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Green Dragon Blade follows a Dodge or declines", { timeout: 120_000 }, async () => {
   for (const choice of ["apply", "decline"]) {
     const heroes = { 0: "sun-quan", 1: "guan-yu", 2: "zhang-fei", 3: "liu-bei" };

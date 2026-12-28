@@ -70,11 +70,14 @@ import { YIN_YANG_PROVIDER, readCanonicalYinYang } from "./canonical/operations/
 import { GREEN_DRAGON_PROVIDER, readCanonicalGreenDragon } from "./canonical/operations/green-dragon-blade";
 import type { CanonicalYinYangInput, CanonicalFrostSwordInput, CanonicalAxeInput, CanonicalGreenDragonInput } from "./canonical/contracts";
 import { AXE_PROVIDER, readCanonicalAxe, selectCanonicalAxeCards } from "./canonical/operations/rock-cleaving-axe";
+import { buildCanonicalRescuePlan } from "./canonical/operations/rescue";
+import { buildCanonicalDefeatPlan, deriveCanonicalDefeatId } from "./canonical/operations/defeat";
+import { readCanonicalDying } from "./canonical/operations/dying";
 import type { CanonicalKirinInput } from "./canonical/contracts";
 import { executeCanonicalStratagemContinueTransition, executeCanonicalStratagemRootTransition } from "./canonical/operations/play-root";
 import { canonicalCultivationHoldsRoot, canonicalCultivationResume, bindPaidHandLossRestore, sameOrderedCards } from "./canonical/registry";
 import { executeCanonicalPaidHandLossRestore } from "./canonical/writer";
-import { hasPaidHandLossResume, isPaidCheckpointRecord, removePrivatePaidContinuations, suspendPaidCheckpoint, type PaidCheckpoint } from "./canonical/paid-checkpoint";
+import { hasPaidHandLossResume, isPaidCheckpointRecord, readPaidCheckpoint, removePrivatePaidContinuations, suspendPaidCheckpoint, type PaidCheckpoint } from "./canonical/paid-checkpoint";
 import { executeCanonicalHeartbeat } from "./canonical/heartbeat";
 import { executeCanonicalInfluencingAttackTransition } from "./canonical/operations/hero-active";
 import { judgementRosterIsHumanOrControlledTest, readCanonicalDelayedJudgementWindow, readCanonicalDelayedPlacementWindow, parseJudgementEffectiveCheckpoint, readCanonicalJudgementCheckpoint, supportsCanonicalJudgementCheckpoint, type JudgementEffectiveCheckpoint } from "./canonical/operations/judgement-checkpoint";
@@ -86,7 +89,7 @@ import { executeRegisteredCanonicalOperation } from "./canonical/writer";
 import { createCanonicalPermitTransport } from "../../../worker/canonical-permits";
 import { executeCanonicalWindowSubmission } from "./canonical/operations/window-submission";
 import { readCanonicalSnapshot } from "./canonical/room-snapshot";
-import type { CanonicalSnapshot, CanonicalW04TransitionInput, CanonicalW05PlayInput, CanonicalW05StratagemContinueInput, CanonicalW05StratagemRootInput } from "./canonical/contracts";
+import type { CanonicalDyingInput, CanonicalSnapshot, CanonicalW04TransitionInput, CanonicalW05PlayInput, CanonicalW05StratagemContinueInput, CanonicalW05StratagemRootInput } from "./canonical/contracts";
 import { allowsLocalProtectedLobbyTest } from "./canonical/protocol";
 import { shouldLookupAuthenticatedSession } from "../internal-bot-session";
 import { emitBotDiagnostic, emitBotDecisionDiagnostic, emitTargetCardIssueDiagnostic, type BotDecisionCard, type BotDecisionDiagnosticContext,
@@ -3142,12 +3145,12 @@ function publicDiscardTransitions(eventId: string, player: PlayerRow, cards: rea
 
 type PublicDiscardContextInput = Omit<PresentationPublicDiscardContext, "semantics" | "eventId">;
 
-function addDiscardEventWithId(log: string[], player: PlayerRow | string, cards: Card[], context?: PublicDiscardContextInput) {
+function addDiscardEventWithId(log: string[], player: PlayerRow | string, cards: Card[], context?: PublicDiscardContextInput, eventId = crypto.randomUUID()) {
   if (!cards.length) return { log, eventId: null as string | null };
   const ownerName = typeof player === "string" ? player : player.name;
-  const eventId = crypto.randomUUID();
   const publicZoneTransitions = typeof player === "string" ? undefined : publicDiscardTransitions(eventId, player, cards, context?.rootEventId ?? eventId);
   const meta: PresentationMeta = {
+    resolutionId: latestResolutionId(log) ?? eventId,
     ...(typeof player === "string" ? {} : { actorId: player.id }),
     ...(publicZoneTransitions ? { publicZoneTransitions } : {}),
     ...(context && publicZoneTransitions ? { publicDiscardContext: { semantics: "PROVEN", eventId, ...context } } : {}),
@@ -4664,7 +4667,7 @@ async function resumeTurnStartEvent(room: RoomRow, continuation: TurnStartTrigge
     return;
   }
   const labels = options.map((option) => option.label).join(" or ");
-  const presentation = addLogWithId(log, `${player.name} may use ${labels}.`);
+  const presentation = addLogWithId(log, `${player.name} may use ${labels}.`, undefined, undefined, eventId);
   const pending: TriggerPending = withPresentationBarrier({
     kind: "trigger",
     event: "turn_start",
@@ -6582,6 +6585,243 @@ export function buildCanonicalYinYang(snapshot: CanonicalSnapshot,
     ids: command.ids };
 }
 
+function canonicalVictoryLog(log: string[], outcome: NonNullable<ReturnType<typeof determineMatchOutcome>>, eventId: string) {
+  const line = outcome === "traitor" ? "Traitor victory! The match is over." : outcome === "rebel"
+    ? "Rebel victory! The match is over." : "Lord and Loyalist victory! The match is over.";
+  return log.some(entry => entry.includes(line)) ? log : addLogWithId(log, line, undefined, undefined, eventId).log;
+}
+
+type DyingCommand = Pick<CanonicalDyingInput, "kind" | "stage" | "actorId" | "tokenHash" | "actionRevision" | "seed" | "now" | "providerId" | "cardId">;
+
+/** Rebuild the complete ordinary damage/rescue result from the fenced snapshot. */
+/** W09 lowers the claimed ordinary Peach window; W12 owns subsequent defeat/continuation. */
+export function buildCanonicalSharedDyingSettlement(snapshot: CanonicalSnapshot, windowId: string, claimId: string,
+  now: number): import("./canonical/contracts").CanonicalW09WindowSettleInput | null {
+  const plan = buildCanonicalRescuePlan(snapshot, { windowId, claimId, now, seed: claimId });
+  if (!plan) return null;
+  const { room, players } = snapshot;
+  const window = parsePersistedPending(room.pending_json);
+  if (window?.kind !== "shared_response_window" || window.continuation.mode !== "DYING_PEACH") return null;
+  const dying = window.continuation.dying;
+  const log = parse<string[]>(room.log_json, []);
+  const id = (index: number) => deriveCanonicalDefeatId(claimId, index)!;
+  const usedIds = new Set(log.flatMap(entry => {
+    if (!/^@(event|card|cards|history):/.test(entry)) return [];
+    try { return [(JSON.parse(entry.slice(entry.indexOf(":") + 1)) as { id?: string }).id]; } catch { return []; }
+  }));
+  if ([id(1), id(2), id(3), id(4)].some(value => usedIds.has(value))) return null;
+  const base = { kind: "w09_window_settle" as const, windowId, claimId, now, deckJson: room.deck_json,
+    discardJson: room.discard_json, skillStateJson: room.skill_state_json, causalEnvelopeJson: room.causal_envelope_json };
+  if (plan.kind === "no_winner") {
+    const checkpoint: PaidCheckpoint = { kind: "canonical_paid_checkpoint", version: 1, id: id(3),
+      roomUuid: room.id, turnEpoch: room.turn_epoch, turnSeat: room.turn_seat!, rootEventId: dying.rootEventId ?? null,
+      paidEventId: id(4), stage: "dying_resume", task: { pending: dying } };
+    const nextLog = addLogWithId(log, "The Peach rescue window ended without a rescue.", undefined, undefined, id(4)).log;
+    return { ...base, transitionKind: "shared_dying_no_winner", phase: "resolving", pendingJson: JSON.stringify(checkpoint),
+      logJson: JSON.stringify(nextLog), playerChanges: [] };
+  }
+  const actor = players.find(p => p.id === plan.actorId), target = players.find(p => p.id === plan.targetId);
+  if (!actor || !target || !dying.causal || !dying.rootEventId) return null;
+  const fact = withCommittedPublicOutcome(publicFactFor(dying.causal, "CARD_PLAYED", {
+    rootEventId: dying.rootEventId, actorId: actor.id, affectedPlayerIds: [target.id], label: "Peach",
+    effect: { kind: "card_play", label: "Peach" },
+  }, parseCausalEnvelope(room.causal_envelope_json)), {
+    outcomeLabel: `recovered ${plan.recovery.amountRecovered} HP`,
+    changes: [{ kind: "HP_RECOVERED", playerId: target.id, amount: plan.recovery.amountRecovered }],
+    source: { kind: "card", label: "Peach" },
+  });
+  if (!fact?.committedIdentity || !fact.committedOutcome) return null;
+  const message = `${actor.name} gave Peach to ${target.name}, restoring ${plan.recovery.amountRecovered} HP.`;
+  const contribution: SharedResponseContribution = { semantics: "PROVEN", eventId: plan.ids.peach, windowId,
+    mode: "DYING_PEACH", actorId: actor.id, requesterId: window.requesterId, targetId: target.id,
+    cardIds: [plan.card.id], effectiveKind: "Peach", message };
+  let nextLog = addCardEventWithId(log, actor.name, plan.card, target.name, "play", true,
+    { resolutionId: latestResolutionId(log) ?? id(4), actorId: actor.id, publicFact: fact, sharedResponseContribution: contribution },
+    plan.ids.peach).log;
+  nextLog = addLogWithId(nextLog, `${actor.name} gives Peach to ${target.name}, restoring ${plan.recovery.amountRecovered} HP.`,
+    undefined, undefined, id(4)).log;
+  const checkpoint: PaidCheckpoint = { kind: "canonical_paid_checkpoint", version: 1, id: plan.ids.checkpoint,
+    roomUuid: room.id, turnEpoch: room.turn_epoch, turnSeat: room.turn_seat!, rootEventId: dying.rootEventId,
+    paidEventId: plan.ids.peach, stage: "recovery", task: {
+      records: [{ ...plan.recovery, publicOutcomeEventId: plan.ids.peach }], resolvedEffectIds: [], resume: plan.resume,
+    } };
+  // Full per-player changes are lowered under the same old-row fence as W12.
+  return { ...base, transitionKind: "shared_dying_peach", phase: "resolving", pendingJson: JSON.stringify(checkpoint),
+    discardJson: plan.discardJson, logJson: JSON.stringify(nextLog), playerChanges: plan.playerChanges };
+}
+
+export function buildCanonicalDying(snapshot: CanonicalSnapshot, command: DyingCommand): CanonicalDyingInput | null {
+  const { room, players, protocol } = snapshot;
+  const id = (index: number) => deriveCanonicalDefeatId(command.seed, index)!;
+  if (!deriveCanonicalDefeatId(command.seed, 0) || !Number.isSafeInteger(command.now) || command.now < 0
+    || !command.actionRevision || command.actionRevision.length > 1024 || protocol.kind !== "protected"
+    || protocol.control.lifecycle !== "active" || protocol.control.scheduler_initialized !== 1
+    || room.status !== "playing" || room.turn_seat === null || !room.pending_json || room.shared_response_commit_id
+    || snapshot.work.length || snapshot.scheduler || snapshot.scratchCount || snapshot.submissions.length
+    || !judgementRosterIsHumanOrControlledTest(snapshot)) return null;
+  const actor = players.find(p => p.id === command.actorId);
+  if (!actor || actor.alive !== 1 || actor.token_hash !== command.tokenHash) return null;
+  const rows = players as PlayerRow[];
+  const r: RoomRow = { ...room, last_activity_at: null };
+  const pending = parsePersistedPending(room.pending_json);
+  let log = parse<string[]>(room.log_json, []);
+  let deckJson = room.deck_json, discardJson = room.discard_json, causalJson = room.causal_envelope_json;
+  let phase = room.phase ?? "", status = room.status, turnSeat = room.turn_seat, turnEpoch = room.turn_epoch;
+  let skillStateJson = room.skill_state_json, turnStartPublicSequence = room.turn_start_public_sequence;
+  const changes = new Map<string, CanonicalDyingInput["playerChanges"][number]>();
+  const change = (p: PlayerRow, fields: Partial<CanonicalDyingInput["playerChanges"][number]>) => {
+    const previous = changes.get(p.id) ?? { playerId: p.id, hp: p.hp, alive: p.alive, handJson: p.hand_json,
+      judgementJson: p.judgement_json, equipmentJson: p.equipment_json };
+    changes.set(p.id, { ...previous, ...fields });
+  };
+  const openDyingWindow = (dying: DyingPending, currentRows: PlayerRow[]) => {
+    const window = createSharedResponseWindow(currentRows, dying.targetId, dying.targetId,
+      { mode: "DYING_PEACH", dying }, command.now, turnSeat);
+    if (!window) return false;
+    window.windowId = id(14);
+    const envelope = causalEnvelopeAtStage(r, dying.causal, "DYING", { currentSourceId: dying.sourceId,
+      currentEffect: dying.origin ?? "damage", currentTargetIds: [dying.targetId], resolvingPlayerId: null }, id(15));
+    if (dying.causal && !envelope) return false;
+    phase = "dying"; pendingJson = serializePending(window);
+    causalJson = envelope ? JSON.stringify(envelope) : null;
+    return true;
+  };
+  let pendingJson: string | null = room.pending_json;
+  const resumeOrDefeat = (dying: DyingPending, currentRows: PlayerRow[]) => {
+    const target = currentRows.find(p => p.id === dying.targetId);
+    if (!target) return false;
+    const virtual: CanonicalSnapshot = { ...snapshot, players: currentRows,
+      room: { ...room, phase: "dying", pending_json: serializePending(dying), deck_json: deckJson,
+        discard_json: discardJson, log_json: JSON.stringify(log), causal_envelope_json: causalJson } };
+    const plan = buildCanonicalDefeatPlan(virtual, dying, command.seed);
+    if (!plan) return false;
+    log = addLogWithId(log, `${target.name} receives no Peach and is defeated.`, undefined, undefined, id(4)).log;
+    log = addLogWithId(log, `${target.name}'s role is revealed: ${publicRoleName(target.role)}.`, undefined, undefined, id(5)).log;
+    for (const zone of [plan.defeated.hand, plan.defeated.judgement, plan.defeated.equipment]) {
+      if (zone.length) log = addDiscardEventWithId(log, target, zone, { mode: "defeat", source: { kind: "other", label: "Defeat" },
+        ...(dying.sourceId ? { activationOwnerId: dying.sourceId } : {}) }, id(11 + [plan.defeated.hand, plan.defeated.judgement, plan.defeated.equipment].indexOf(zone))).log;
+    }
+    if (plan.reward) {
+      const source = currentRows.find(p => p.id === plan.reward!.playerId)!;
+      for (const card of plan.reward.drawn) log = addPrivateHandArrivalEvent(log, source, card,
+        { sourceZone: "deck", ...(dying.rootEventId ? { rootEventId: dying.rootEventId } : {}),
+          ...(dying.causal ? { interactionId: dying.causal.interactionId, frameId: dying.causal.frameId } : {}) },
+        { action: "draw", eventId: id(6 + plan.reward.drawn.indexOf(card)), committedAt: command.now });
+      log = addLogWithId(log, `${source.name} defeated Rebel ${target.name} and draws ${plan.reward.drawn.length} reward cards.`, undefined, undefined, id(9)).log;
+    }
+    if (plan.penalty) {
+      const source = currentRows.find(p => p.id === plan.penalty!.playerId)!;
+      for (const zone of [plan.penalty.hand, plan.penalty.equipment]) if (zone.length)
+        log = addDiscardEventWithId(log, source, zone, { mode: "lord-punishment", source: { kind: "other", label: "Lord's penalty" }, activationOwnerId: source.id }, id(14 + [plan.penalty.hand, plan.penalty.equipment].indexOf(zone))).log;
+      log = addLogWithId(log, `${source.name} defeated Loyalist ${target.name} and discards all cards as the Lord's penalty.`, undefined, undefined, id(10)).log;
+    }
+    for (const c of plan.playerChanges) changes.set(c.playerId, c);
+    deckJson = plan.deckJson; discardJson = plan.discardJson;
+    causalJson = null; pendingJson = null;
+    if (plan.continuation.kind === "finish") {
+      status = "finished"; phase = "finished"; log = canonicalVictoryLog(log, plan.continuation.outcome, id(15));
+    } else if (plan.continuation.kind === "resume_effect") {
+      if (dying.resumePending || dying.resumeTrigger || dying.resumeEffect || !["play", "play-struck"].includes(dying.resumePhase ?? "")) return false;
+      phase = dying.resumePhase ?? "play";
+    } else if (plan.continuation.kind === "advance_turn") {
+      const next = currentRows.find(p => p.seat === plan.continuation.nextSeat && p.alive && p.id !== target.id);
+      if (!next) return false;
+      const start = turnStartTransition(next, log, id(15));
+      // A turn-start trigger needs its own protected continuation.
+      if (start.pending) return false;
+      phase = start.phase; pendingJson = start.pending ? serializePending(start.pending) : null;
+      log = start.log; skillStateJson = start.skillState; turnStartPublicSequence = start.startPublicSequence;
+      turnSeat = next.seat; turnEpoch += 1;
+    } else return false;
+    return true;
+  };
+  if (command.kind === "w11_ordinary_damage" && command.stage === "damage") {
+    if (room.phase !== "response" || pending?.kind !== "response" || pending.delegation
+      || pending.continuation.kind !== "attack" || pending.actorId !== actor.id) return null;
+    const attack = pending.continuation;
+    const source = rows.find(p => p.id === attack.sourceId), target = rows.find(p => p.id === attack.targetId);
+    if (!source || !target || target.id !== actor.id || !source.alive || source.seat !== room.turn_seat
+      || attack.origin !== "card" || attack.requiredDodgeCount !== 1 || attack.damageCards?.length !== 1
+      || attack.damageCards[0].kind !== "Attack" || attack.resumePlayerId !== source.id
+      || !["play", "play-struck"].includes(attack.resumePhase ?? "")) return null;
+    const root = attackHitSettlementProofFor(r, source, target, attack.sequenceStartCardId ?? "",
+      pending.resolutionId ?? attack.resolutionId, attack.causal, log);
+    if (!root) return null;
+    const skill = parse<KingSkillState>(room.skill_state_json, {});
+    const amount = resolveDamageModifiers({ sourceId: source.id, sourceHero: source.hero, cause: "attack", baseAmount: 1, turnState: skill });
+    const hp = applyDamage(target.hp ?? 1, amount);
+    const card = attack.damageCards[0];
+    const recoverable = parse<Card[]>(room.discard_json, []).filter(c => c.id === card.id).length === 1 ? [card.id] : [];
+    if (amount !== 1 || damageTriggerOptions(source, target).length
+      || damageSufferedTriggerOptions(source, { ...target, hp }, amount, undefined, [], [card], [], "attack",
+        attack.physicalSuit, skill, true, recoverable).length) return null;
+    const fact = publicFactFor(attack.causal, "DAMAGE_APPLIED", { rootEventId: root.rootEventId, actorId: source.id,
+      affectedPlayerIds: [target.id], label: "Attack", amount, outcomeLabel: "lost 1 HP to damage",
+      effect: { kind: "damage_applied" }, committedOutcome: { source: { kind: "damage", label: "Attack", cardKind: "Attack" },
+        changes: [{ kind: "DAMAGE_APPLIED", playerId: target.id, amount }] } },
+      parseCausalEnvelope(room.causal_envelope_json), publicIdentityFromCommittedRoot(log, root.rootEventId, attack.causal));
+    if (!fact?.committedIdentity) return null;
+    log = addLogWithId(log, `${target.name} takes 1 damage.`, undefined,
+      { resolutionId: root.rootResolutionId, actorId: source.id, publicFact: fact }, id(0)).log;
+    log = attachAttackHitSettlement(log, root);
+    change(target, { hp });
+    if (!isDying(hp)) { phase = attack.resumePhase!; pendingJson = null; causalJson = null; }
+    else {
+      const updated = rows.map(p => p.id === target.id ? { ...p, hp } : p);
+      const base: DyingPending = { kind: "dying", sourceId: source.id, targetId: target.id, actorId: target.id,
+        remainingIds: [], deadline: 0, resumePlayerId: source.id, resumePhase: attack.resumePhase,
+        rootEventId: root.rootEventId, origin: "card", ...(attack.causal ? { causal: attack.causal } : {}),
+        reason: `Decide whether to give Peach to ${target.name}` };
+      if (!openDyingWindow(base, updated)) return null;
+    }
+  } else if (command.kind === "w12_continue" && command.stage === "continue") {
+    const checkpoint = readPaidCheckpoint(room)?.checkpoint;
+    if (!checkpoint || command.providerId !== null || command.cardId !== null) return null;
+    if (checkpoint.stage === "recovery") {
+      const { records, resume, resolvedEffectIds } = checkpoint.task;
+      if (resume.kind !== "dying" || records.length !== 1 || resolvedEffectIds.length) return null;
+      const record = records[0], target = rows.find(p => p.id === record.playerId);
+      if (!target || !target.alive || record.amountRecovered <= 0 || !record.publicOutcomeEventId) return null;
+      const options = getTriggeredEffects(hpRecoveredTriggerContext(target, record, rows));
+      // Other recovery triggers require their own protected continuation.
+      if (options.length) return null;
+      if (resume.handLoss) {
+        const payer = rows.find(p => p.id === resume.handLoss!.playerId);
+        const handLoss = payer && handLossTriggerTransition(payer, resume.handLoss.beforeHand, parse<Card[]>(payer.hand_json, []),
+          { phase: "resolving", turnSeat, pending: null, log }, undefined, id(14));
+        if (handLoss) {
+          const cleanCheckpoint = { ...checkpoint, task: { ...checkpoint.task,
+            resume: { kind: "dying" as const, pending: resume.pending } } };
+          const suspended = suspendPaidCheckpoint(handLoss.pending, { ...r, pending_json: JSON.stringify(cleanCheckpoint) });
+          if (!suspended) return null;
+          log = handLoss.log; phase = "response"; pendingJson = suspended;
+        } else if (!resumeDying(resume.pending)) return null;
+      } else if (!resumeDying(resume.pending)) return null;
+    } else if (checkpoint.stage === "dying_resume") {
+      if (!resumeOrDefeat(checkpoint.task.pending, rows)) return null;
+    } else return null;
+  } else return null;
+  function resumeDying(dying: DyingPending) {
+    const target = rows.find(p => p.id === dying.targetId);
+    if (!target || target.hp === null || !target.alive) return false;
+    if (isDying(target.hp)) {
+      return openDyingWindow(dying, rows);
+    }
+    const outcome = determineMatchOutcome(rows);
+    if (outcome) { status = "finished"; phase = "finished"; log = canonicalVictoryLog(log, outcome, id(15)); }
+    else {
+      if (dying.resumePending || dying.resumeTrigger || dying.resumeEffect || !["play", "play-struck"].includes(dying.resumePhase ?? "")) return false;
+      phase = dying.resumePhase!;
+    }
+    pendingJson = null; causalJson = null;
+    return true;
+  }
+  return { ...command, expectedTurnSeat: room.turn_seat, expectedTurnEpoch: room.turn_epoch, expectedPhase: room.phase!,
+    expectedPendingJson: room.pending_json, turnSeat, turnEpoch, skillStateJson, turnStartPublicSequence,
+    status, phase, pendingJson, deckJson, discardJson, logJson: JSON.stringify(log), causalEnvelopeJson: causalJson,
+    playerChanges: [...changes.values()] };
+}
+
 export function buildCanonicalKirin(snapshot: CanonicalSnapshot,
   command: Pick<CanonicalKirinInput, "stage" | "actorId" | "tokenHash" | "actionRevision" | "observedAtMs" | "mountId" | "ids">): CanonicalKirinInput | null {
   const stage = command.stage === "apply" || command.stage === "decline" ? "choice" : command.stage;
@@ -6694,6 +6934,18 @@ export function buildCanonicalKirin(snapshot: CanonicalSnapshot,
     expectedPendingJson: room.pending_json, observedAtMs: command.observedAtMs, mountId: command.mountId,
     targetId: target.id, ids: command.ids, phase, pendingJson, discardJson: JSON.stringify(nextDiscard),
     equipmentJson, hp: nextHp, logJson: JSON.stringify(log), causalEnvelopeJson };
+}
+
+async function commitCanonicalDying(room: RoomRow, actor: PlayerRow, kind: CanonicalDyingInput["kind"],
+  stage: CanonicalDyingInput["stage"], providerId: string | null = null, cardId: string | null = null) {
+  const read = await readCanonicalSnapshot(env.DB, room.id, room.code);
+  if (read.kind !== "snapshot" || read.snapshot.protocol.kind !== "protected") return { kind: "blocked" as const, status: 503 as const };
+  const actionRevision = await actionRevisionFor(room, read.snapshot.players as PlayerRow[], actor.id);
+  const input = buildCanonicalDying(read.snapshot, { kind, stage, actorId: actor.id, tokenHash: actor.token_hash,
+    actionRevision, seed: crypto.randomUUID(), now: Date.now(), providerId, cardId });
+  if (!input) return { kind: "blocked" as const, status: 409 as const };
+  return executeCanonicalPlayTransition(env.DB, (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO,
+    room.id, room.code, input);
 }
 
 async function commitCanonicalKirin(room: RoomRow, actor: PlayerRow, stage: CanonicalKirinInput["stage"], mountId: string | null) {
@@ -7799,7 +8051,7 @@ export async function runCanonicalBotHeroSelection(value: unknown): Promise<BotA
 
 function handLossTriggerTransition(player: PlayerRow, beforeHand: Card[], afterHand: Card[],
   state: { phase: string | null; turnSeat: number | null; pending: Pending | null; log: string[] },
-  resumeRecovery?: { records: RecoveryRecord[]; resume: RecoveryResume }) {
+  resumeRecovery?: { records: RecoveryRecord[]; resume: RecoveryResume }, eventId?: string) {
   if (!beforeHand.length || afterHand.length) return null;
   const existing = state.pending;
   if (existing?.kind === "trigger" && existing.event === "hand_lost" && existing.continuation.kind === "hand_loss_event" && existing.continuation.playerId === player.id) return null;
@@ -7814,7 +8066,7 @@ function handLossTriggerTransition(player: PlayerRow, beforeHand: Card[], afterH
     hero: player.hero,
   };
   if (!getTriggeredEffects(context).length) return null;
-  const presentation = addLogWithId(state.log, `${player.name} may use Second Wind to draw 1 card, or decline.`);
+  const presentation = addLogWithId(state.log, `${player.name} may use Second Wind to draw 1 card, or decline.`, undefined, undefined, eventId);
   const pending: TriggerPending = withPresentationBarrier({
     kind: "trigger",
     event: "hand_lost",
@@ -8583,7 +8835,7 @@ function nextDyingResponder(players: PlayerRow[], pending: DyingPending, candida
 type DyingTransition = { pending: DyingPending | null; causalEnvelope: CausalEnvelope | null };
 
 /** Construct only a final, publishable Dying blocker; never a raw candidate. */
-function nextDyingTransition(room: RoomRow, pending: DyingPending, players: PlayerRow[], candidateIds: string[]): DyingTransition {
+function nextDyingTransition(room: RoomRow, pending: DyingPending, players: PlayerRow[], candidateIds: string[], checkpointId?: string): DyingTransition {
   const next = nextDyingResponder(players, pending, candidateIds, room.turn_seat);
   if (!next.actor) return { pending: null, causalEnvelope: null };
   const target = players.find((player) => player.id === pending.targetId);
@@ -8601,7 +8853,7 @@ function nextDyingTransition(room: RoomRow, pending: DyingPending, players: Play
       currentEffect: nextPending.origin ?? "damage",
       currentTargetIds: [nextPending.targetId],
       resolvingPlayerId: next.actor.id,
-    }),
+    }, checkpointId),
   };
 }
 
@@ -13154,6 +13406,13 @@ async function commitCanonicalResponse(input: {
       if (result.kind !== "committed") return json({ error: "That protected damage could not be committed.", stale: result.status === 409 }, result.status);
       return json({ room: await roomState(code, token) });
     }
+    if (liveRoom.write_protocol === 1 && canonicalResponseDeclined && continuation.origin === "card" && !protectedYinYangResponse) {
+      if (botContext || response.delegation || !semanticTarget || me.id !== semanticTarget.id || !liveRoom.pending_json)
+        return json({ error: "That protected damage is unavailable.", stale: true }, 409);
+      const result = await commitCanonicalDying(liveRoom, me, "w11_ordinary_damage", "damage");
+      if (result.kind !== "committed") return json({ error: "That protected damage could not be committed.", stale: true }, result.status);
+      return json({ room: await roomState(code, token) });
+    }
     if (!semanticTarget) {
       const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run();
       if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Attack response has already resolved.", stale: true, room: await roomState(code, token) }, 409);
@@ -13320,6 +13579,13 @@ async function commitCanonicalResponse(input: {
     const selectedPeach = action === "give_peach" ? hand.find((card) => card.id === String(body.cardId ?? "")) ?? null : null;
     const peach = selectedPeach && (!canonicalResponseSatisfied || selectedExecution?.status === "satisfied" && selectedExecution.satisfies === "peach" && selectedExecution.consumeCardIds?.length === 1 && selectedExecution.consumeCardIds[0] === selectedPeach.id) ? selectedPeach : null;
     if (action === "give_peach" && !peach) return json({ error: "Select a valid Peach or First Aid card for this rescue." }, 409);
+    if (liveRoom.write_protocol === 1) {
+      if (botContext || isSharedDomainResolution(liveRoom)) return json({ error: "That protected rescue is unavailable." }, 409);
+      const result = await commitCanonicalDying(liveRoom, liveActor, "w12_dying", action === "give_peach" ? "peach" : "decline",
+        action === "give_peach" ? (selectedExecution?.providerId ?? null) : null, peach?.id ?? null);
+      if (result.kind !== "committed") return json({ error: "That protected rescue could not be committed.", stale: true }, result.status);
+      return json({ room: await roomState(code, token) });
+    }
     const claim = await db.prepare("UPDATE rooms SET phase = 'resolving' WHERE id = ? AND phase = 'dying' AND pending_json = ?").bind(room.id, liveRoom.pending_json).run(); if ((claim.meta.changes ?? 0) <= 0) return json({ error: "That Peach rescue decision has already moved on." }, 409);
     recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
     if (peach) {

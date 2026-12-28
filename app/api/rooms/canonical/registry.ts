@@ -55,6 +55,7 @@ import { paidCheckpointHeldCardIds, readPaidCheckpoint, readPaidHandLossResume, 
 import { canonicalJudgementRecordAllowed, canonicalJudgementDestinationAllowed, canonicalJudgementResumeAllowed, readCanonicalDelayedJudgementWindow, readCanonicalDelayedPlacementWindow, readCanonicalEightTrigramsResolution } from "./operations/judgement-checkpoint";
 import { readCanonicalHarvestWindow } from "./operations/choices";
 import { readCanonicalTargetWindow } from "./operations/target-choice";
+import { readCanonicalDyingWindow } from "./operations/dying";
 export { readPaidCheckpoint, suspendPaidCheckpoint } from "./paid-checkpoint";
 
 const OPERATION_KIND: Record<CanonicalOperationInput["kind"], CanonicalOperationKind> = {
@@ -73,6 +74,9 @@ const OPERATION_KIND: Record<CanonicalOperationInput["kind"], CanonicalOperation
   w03_initial_deal: "f1.w03.initial_deal",
   w04_transition: "f1.w04.transition",
   w05_play: "f1.w05.play",
+  w11_ordinary_damage: "f1.w11.ordinary_damage",
+  w12_dying: "f1.w12.dying",
+  w12_continue: "f1.w12.continue",
   w11_jijiang_damage: "f1.w11.damage",
   w11_yin_yang_damage: "f1.w11.damage",
   w11_kirin: "f1.w11.kirin",
@@ -1849,6 +1853,7 @@ function submissionAllowed(snapshot: CanonicalSnapshot, input: Extract<Canonical
   const continuation = pending.continuation as Record<string, unknown> | undefined;
   const effect = continuation?.effect as Record<string, unknown> | undefined;
   if (input.kind === "w07_shared_submission" && continuation?.mode !== "INFLUENCING_ATTACK"
+    && !(continuation?.mode === "DYING_PEACH" && readCanonicalDyingWindow(snapshot))
     || input.kind === "w07_negation_submission" && effect?.kind !== "draw_two"
       && !readCanonicalHarvestWindow(snapshot, continuation as unknown as NegationContinuation)
       && !readCanonicalTargetWindow(snapshot, continuation as unknown as NegationContinuation)
@@ -1900,7 +1905,8 @@ function canonicalWindowForClaim(snapshot: CanonicalSnapshot, input: CanonicalW0
   const negation = pending?.kind === "negation_window";
   const continuation = pending?.continuation as Record<string, unknown> | undefined;
   const effect = continuation?.effect as Record<string, unknown> | undefined;
-  if (shared && continuation?.mode !== "INFLUENCING_ATTACK" || negation && effect?.kind !== "draw_two"
+  if (shared && continuation?.mode !== "INFLUENCING_ATTACK"
+    && !(continuation?.mode === "DYING_PEACH" && readCanonicalDyingWindow(snapshot)) || negation && effect?.kind !== "draw_two"
     && !readCanonicalHarvestWindow(snapshot, continuation as unknown as NegationContinuation)
     && !readCanonicalTargetWindow(snapshot, continuation as unknown as NegationContinuation)
     && !(effect?.kind === "judgement" && readCanonicalDelayedJudgementWindow(snapshot, continuation as unknown as NegationContinuation))
@@ -1920,7 +1926,9 @@ function canonicalWindowForClaim(snapshot: CanonicalSnapshot, input: CanonicalW0
     || snapshot.protocol.control.scheduler_initialized !== 1 || snapshot.scratchCount !== 0) return null;
   if (shared) {
     const priority = typeof pending.requesterId === "string"
-      ? sharedResponsePriority(snapshot.players, pending.requesterId, "INFLUENCING_ATTACK") : [];
+      ? continuation?.mode === "DYING_PEACH"
+        ? sharedResponsePriority(snapshot.players, pending.requesterId, "DYING_PEACH", snapshot.room.turn_seat ?? undefined)
+        : sharedResponsePriority(snapshot.players, pending.requesterId, "INFLUENCING_ATTACK") : [];
     if (canonicalJson(participantIds) !== canonicalJson(priority)
       || canonicalJson(pending.priorityPlayerIds) !== canonicalJson(priority)) return null;
   } else {
@@ -1999,7 +2007,7 @@ function claimedW09Window(snapshot: CanonicalSnapshot, windowId: string, claimId
   const openPending = { ...pending };
   delete openPending.settlement;
   const openSnapshot: CanonicalSnapshot = { ...snapshot,
-    room: { ...snapshot.room, phase: "response", pending_json: JSON.stringify(openPending) } };
+    room: { ...snapshot.room, phase: (openPending.continuation as Record<string, unknown> | undefined)?.mode === "DYING_PEACH" ? "dying" : "response", pending_json: JSON.stringify(openPending) } };
   const claimProbe: CanonicalW08WindowClaimInput = { kind: "w08_window_claim", windowId, claimId, now,
     leaseUntil: now + SHARED_RESPONSE_SETTLEMENT_LEASE_MS, claimedPendingJson: "" };
   const window = canonicalWindowForClaim(openSnapshot, claimProbe);
@@ -2120,10 +2128,14 @@ function sharedInfluencingWinnerOperation(snapshot: CanonicalSnapshot, context: 
     playerChanges: [{ playerId: actor.id, handJson: JSON.stringify(hand.filter((card) => card.id !== selected.id)) }] };
 }
 
-export function buildCanonicalW09SharedWindowSettleInput(snapshot: CanonicalSnapshot, windowId: string,
-  claimId: string, now: number): CanonicalW09WindowSettleInput | null {
+export async function buildCanonicalW09SharedWindowSettleInput(snapshot: CanonicalSnapshot, windowId: string,
+  claimId: string, now: number): Promise<CanonicalW09WindowSettleInput | null> {
   const context = claimedW09Window(snapshot, windowId, claimId, now);
   if (!context || context.pending.kind !== "shared_response_window") return null;
+  if ((context.pending.continuation as Record<string, unknown> | undefined)?.mode === "DYING_PEACH") {
+    const { buildCanonicalSharedDyingSettlement } = await import("../route");
+    return buildCanonicalSharedDyingSettlement(snapshot, windowId, claimId, now);
+  }
   const domain = context.pending.continuation as Record<string, unknown> | undefined;
   const response = domain?.response as Record<string, unknown> | undefined;
   const attack = response?.continuation as Record<string, unknown> | undefined;
@@ -2516,10 +2528,14 @@ async function w09WindowSettleAllowed(snapshot: CanonicalSnapshot, input: Canoni
   if (!context) return false;
   const { pending, openSnapshot, window } = context;
   if (pending.kind === "shared_response_window") {
+    if ((pending.continuation as Record<string, unknown> | undefined)?.mode === "DYING_PEACH") {
+      const expected = await buildCanonicalW09SharedWindowSettleInput(snapshot, input.windowId, input.claimId, input.now);
+      return expected !== null && canonicalJson(input) === canonicalJson(expected);
+    }
     const winner = canonicalWindowWinner(openSnapshot, window);
     const expected = winner
       ? sharedInfluencingWinnerOperation(snapshot, context, input.windowId, input.claimId, input.now)
-      : buildCanonicalW09SharedWindowSettleInput(snapshot, input.windowId, input.claimId, input.now);
+      : await buildCanonicalW09SharedWindowSettleInput(snapshot, input.windowId, input.claimId, input.now);
     return expected !== null && canonicalJson(input) === canonicalJson(expected);
   }
   if (pending.kind === "negation_window") {
@@ -2938,6 +2954,11 @@ async function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPe
     const expected = buildCanonicalAxe(snapshot, input);
     return expected && canonicalJson(expected) === canonicalJson(input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
   }
+  if (input.kind === "w11_ordinary_damage" || input.kind === "w12_dying" || input.kind === "w12_continue") {
+    const { buildCanonicalDying } = await import("../route");
+    const expected = buildCanonicalDying(snapshot, input);
+    return expected && canonicalJson(expected) === canonicalJson(input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
+  }
   if (input.kind === "w11_frost") {
     const { buildCanonicalFrostSword } = await import("../route");
     const expected = buildCanonicalFrostSword(snapshot, input);
@@ -3149,7 +3170,7 @@ function digestSnapshot(snapshot: CanonicalSnapshot, permit: CanonicalPermit): u
 }
 
 function normalizedInput(input: CanonicalOperationInput): unknown {
-  if (input.kind === "w09_private_choice" || input.kind === "w11_green_dragon" || input.kind === "w05_yin_yang_choice" || input.kind === "w11_yin_yang_damage" || input.kind === "w05_influencing_attack" || input.kind === "w08_window_claim" || input.kind === "w11_jijiang_damage" || input.kind === "w11_kirin" || input.kind === "w09_harvest_step" || input.kind === "w11_frost" || input.kind === "w11_axe" || input.kind === "w09_target_hand") return { ...input };
+  if (input.kind === "w11_ordinary_damage" || input.kind === "w12_dying" || input.kind === "w12_continue" || input.kind === "w09_private_choice" || input.kind === "w11_green_dragon" || input.kind === "w05_yin_yang_choice" || input.kind === "w11_yin_yang_damage" || input.kind === "w05_influencing_attack" || input.kind === "w08_window_claim" || input.kind === "w11_jijiang_damage" || input.kind === "w11_kirin" || input.kind === "w09_harvest_step" || input.kind === "w11_frost" || input.kind === "w11_axe" || input.kind === "w09_target_hand") return { ...input };
   if (input.kind === "w09_window_settle") return { ...input, playerChanges: input.playerChanges.map(change => ({ ...change })) };
   if (input.kind === "w06_paid_hand_loss_restore" || input.kind === "w10_judgement_record") return omitFields(input, ["tokenHash"]);
   if (input.kind === "w10_judgement_step") return omitFields(input, ["tokenHash"]);

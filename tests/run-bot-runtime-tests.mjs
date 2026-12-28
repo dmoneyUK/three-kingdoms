@@ -64,7 +64,7 @@ const runGroups = mode === "all"
     { label: "port-02b-protected", files: ["tests/api/normal-draw-public-outcome.test.mjs"],
       namePattern: protectedPort02bNamePattern },
     { label: "port-02c-protected", files: ["tests/api/equipment.test.mjs"],
-      namePattern: "^(?:FND-PORT-02C PROTECTED:|FND-PORT-03E1 PROTECTED: Jijiang declined Dodge commits one ordinary damage and resumes$|FND-PORT-03E2 PROTECTED:)" },
+      namePattern: "^(?:FND-PORT-02C PROTECTED:|FND-PORT-03E1 PROTECTED: Jijiang declined Dodge commits one ordinary damage and resumes$|FND-PORT-03E2 PROTECTED:|FND-PORT-04A2A PROTECTED: ordinary lethal damage settles sequential rescue and defeat$)" },
   ]
   : [{ label: mode, files, namePattern: requestedNamePattern }];
 

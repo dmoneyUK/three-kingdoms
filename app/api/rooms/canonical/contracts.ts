@@ -173,7 +173,7 @@ export type CanonicalJudgementStepInput = {
   discardJson: string | null;
   logJson: string;
   causalEnvelopeJson: string | null;
-  playerChanges: readonly { playerId: string; handJson?: string; judgementJson?: string; hp?: number }[];
+  playerChanges: readonly { playerId: string; handJson?: string | null; judgementJson?: string | null; hp?: number | null; alive?: number; equipmentJson?: string | null }[];
 };
 
 export type CanonicalJudgementDestinationInput = {
@@ -239,7 +239,10 @@ export type CanonicalOperationKind =
   | "f1.w04.transition"
   | "f1.w13.turn_end"
   | "f1.w05.play"
+  | "f1.w11.ordinary_damage"
   | "f1.w11.damage"
+  | "f1.w12.dying"
+  | "f1.w12.continue"
   | "f1.w11.kirin"
   | "f1.w11.kirin_resume"
   | "f1.w11.frost"
@@ -340,6 +343,38 @@ export type CanonicalW05PlayInput = {
   equipmentJson: string;
   hp: number | null;
   runtimeFence: CanonicalHeroRuntimeFence | null;
+};
+
+/** A complete, fixed-column result of the ordinary protected damage/rescue plan. */
+export type CanonicalDyingInput = {
+  kind: "w11_ordinary_damage" | "w12_dying" | "w12_continue";
+  stage: "damage" | "peach" | "decline" | "continue";
+  actorId: string;
+  tokenHash: string;
+  actionRevision: string;
+  seed: string;
+  now: number;
+  providerId: string | null;
+  cardId: string | null;
+  expectedTurnSeat: number;
+  expectedTurnEpoch: number;
+  expectedPhase: string;
+  expectedPendingJson: string;
+  turnSeat: number;
+  turnEpoch: number;
+  skillStateJson: string | null;
+  turnStartPublicSequence: number | null;
+  status: string;
+  phase: string;
+  pendingJson: string | null;
+  deckJson: string | null;
+  discardJson: string | null;
+  logJson: string;
+  causalEnvelopeJson: string | null;
+  playerChanges: readonly {
+    playerId: string; hp: number | null; alive: number; handJson: string | null;
+    judgementJson: string | null; equipmentJson: string | null;
+  }[];
 };
 
 export type CanonicalJijiangDamageInput = {
@@ -476,7 +511,7 @@ export type CanonicalW09WindowSettleInput = {
   windowId: string;
   claimId: string;
   now: number;
-  transitionKind: "shared_no_winner" | "shared_attack_winner" | "negation_no_winner" | "negation_winner";
+  transitionKind: "shared_no_winner" | "shared_attack_winner" | "shared_dying_peach" | "shared_dying_no_winner" | "negation_no_winner" | "negation_winner";
   phase: string;
   pendingJson: string | null;
   deckJson: string | null;
@@ -652,6 +687,7 @@ export type CanonicalOperationInput =
   | CanonicalW04TransitionInput
   | CanonicalW05PlayInput
   | CanonicalJijiangDamageInput
+  | CanonicalDyingInput
   | CanonicalKirinInput
   | CanonicalFrostSwordInput
   | CanonicalAxeInput
