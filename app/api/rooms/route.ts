@@ -80,9 +80,9 @@ import { hasPaidHandLossResume, isPaidCheckpointRecord, readPaidCheckpoint, remo
 import { executeCanonicalHeartbeat } from "./canonical/heartbeat";
 import { executeCanonicalInfluencingAttackTransition } from "./canonical/operations/hero-active";
 import { judgementRosterIsHumanOrControlledTest, readCanonicalDelayedJudgementWindow, readCanonicalDelayedPlacementWindow, parseJudgementEffectiveCheckpoint, readCanonicalJudgementCheckpoint, supportsCanonicalJudgementCheckpoint, type JudgementEffectiveCheckpoint } from "./canonical/operations/judgement-checkpoint";
-import type { CanonicalPrivateChoiceInput, CanonicalJudgementRecordInput, CanonicalJudgementStepInput, CanonicalJudgementDestinationInput, CanonicalJudgementResumeInput, CanonicalW09WindowSettleInput, CanonicalHarvestStepInput, CanonicalTargetHandInput } from "./canonical/contracts";
+import type { CanonicalPrivateChoiceInput, CanonicalJudgementRecordInput, CanonicalJudgementStepInput, CanonicalJudgementDestinationInput, CanonicalJudgementResumeInput, CanonicalW09WindowSettleInput, CanonicalHarvestStepInput, CanonicalTargetHandInput, CanonicalTargetCardInput } from "./canonical/contracts";
 import { readCanonicalHarvestChoice, readCanonicalHarvestWindow } from "./canonical/operations/choices";
-import { readCanonicalTargetWindow, selectCanonicalTargetHand } from "./canonical/operations/target-choice";
+import { readCanonicalTargetWindow, selectCanonicalTargetHand, selectCanonicalTargetCard } from "./canonical/operations/target-choice";
 import { CanonicalPermitStore } from "./canonical/permit-store";
 import { executeRegisteredCanonicalOperation } from "./canonical/writer";
 import { createCanonicalPermitTransport, hasCanonicalDyingWindowOwner } from "../../../worker/canonical-permits";
@@ -12008,8 +12008,6 @@ export function buildCanonicalTargetNegationSettlement(snapshot: CanonicalSnapsh
       discardJson: JSON.stringify([...parse<Card[]>(room.discard_json, []), read.root]),
       logJson: JSON.stringify(nextLog), causalEnvelopeJson: null };
   }
-  // Equipment and judgement selections require their own loss continuations.
-  if (!parse<Card[]>(read.target.hand_json, []).length) return null;
   const causal = continuation.causal;
   if (!causal) return null;
   const envelope = harvestStepEnvelope(advanceCausalSemanticCheckpoint(read.envelope, causal.frameId, {
@@ -12079,6 +12077,60 @@ export function buildCanonicalTargetHandChoice(snapshot: CanonicalSnapshot, acto
     phase: pending.resumePhase, deckJson: room.deck_json ?? "[]", discardJson: JSON.stringify(read.discard),
     logJson: JSON.stringify(nextLog), skillStateJson: room.skill_state_json, causalEnvelopeJson: null,
     sourceHandJson: JSON.stringify(read.sourceHand), targetHandJson: JSON.stringify(read.targetHand) };
+}
+
+/** Resolves a public target zone through the same paid root and proof as the hand choice. */
+export function buildCanonicalTargetCardChoice(snapshot: CanonicalSnapshot, actorId: string, tokenHash: string,
+  zone: "equipment" | "judgement", cardId: string, seed: string, now: number): CanonicalTargetCardInput | null {
+  const room: RoomRow = { ...snapshot.room, last_activity_at: null };
+  const log = parse<string[]>(room.log_json, []);
+  if (!room.pending_json || room.turn_seat === null || !Number.isSafeInteger(now) || now < 0
+    || !harvestStepIdsAvailable(log, seed)) return null;
+  const read = selectCanonicalTargetCard(snapshot, actorId, tokenHash, zone, cardId);
+  if (!read) return null;
+  const { source, target, chosen, pending } = read;
+  let nextLog: string[];
+  if (read.kind === "Dismantle") {
+    const proof = dismantleSettlementProofFor(room, pending, zone, chosen, log);
+    const eventId = harvestStepId(seed, 1);
+    const transitions = proof && publicDiscardTransitions(eventId, target as PlayerRow, [chosen], proof.rootEventId);
+    if (!proof || !transitions) return null;
+    const label = cardDefinition(read.kind).name;
+    const outcomeLabel = `${target.name} discarded one card`;
+    const fact = withCommittedPublicOutcome(publicFactFor(pending.causal, "CARD_DISCARDED", {
+      rootEventId: proof.rootEventId, actorId: target.id, affectedPlayerIds: [target.id], label, outcomeLabel,
+    }, read.envelope), { outcomeLabel, changes: [{ kind: "CARD_DISCARDED", playerId: target.id,
+      amount: 1, fromZone: zone === "equipment" ? "EQUIPMENT" : "JUDGEMENT", toZone: "DISCARD" }], source: { kind: "card", label } });
+    if (!fact) return null;
+    nextLog = addCardEvent(log, target.name, chosen, target.name, "discard", true, {
+      resolutionId: proof.rootResolutionId, importance: "essential", finalResult: true, actorId: target.id,
+      publicZoneTransitions: transitions, publicFact: fact, publicDismantleSettlement: proof,
+    }, eventId);
+  } else {
+    const proof = stealSettlementProofFor(room, pending, zone, chosen, log);
+    if (!proof) return null;
+    const label = cardDefinition(read.kind).name;
+    const outcomeLabel = "transferred one card";
+    const fact = withCommittedPublicOutcome(publicFactFor(pending.causal, "CARD_TRANSFERRED", {
+      rootEventId: proof.rootEventId, actorId: source.id, affectedPlayerIds: [source.id, target.id], label, outcomeLabel,
+    }, read.envelope), { outcomeLabel, changes: [{ kind: "CARD_TRANSFERRED", fromPlayerId: target.id,
+      toPlayerId: source.id, amount: 1, fromZone: zone === "equipment" ? "EQUIPMENT" : "JUDGEMENT", toZone: "HAND" }],
+      source: { kind: "card", label } });
+    if (!fact) return null;
+    const settlement = addLogWithId(log, `${source.name} uses Steal to obtain one ${zone} card from ${target.name}.`,
+      undefined, { resolutionId: proof.rootResolutionId, importance: "essential", finalResult: true,
+        actorId: source.id, publicFact: fact, publicStealSettlement: proof }, harvestStepId(seed, 1));
+    nextLog = addPrivateHandArrivalEvent(settlement.log, source as PlayerRow, chosen, {
+      sourceZone: zone, sourcePlayerId: target.id, rootEventId: proof.rootEventId,
+      rootResolutionId: proof.rootResolutionId,
+    }, { eventId: harvestStepId(seed, 2), committedAt: now });
+  }
+  return { kind: "w09_target_card", actorId, tokenHash, targetId: target.id, zone, cardId, seed, observedAtMs: now,
+    expectedTurnSeat: room.turn_seat, expectedTurnEpoch: room.turn_epoch, expectedPendingJson: room.pending_json,
+    phase: pending.resumePhase, deckJson: room.deck_json ?? "[]", discardJson: JSON.stringify(read.discard),
+    logJson: JSON.stringify(nextLog), skillStateJson: room.skill_state_json, causalEnvelopeJson: null,
+    sourceHandJson: JSON.stringify(read.sourceHand), targetHandJson: JSON.stringify(read.targetHand),
+    targetEquipmentJson: JSON.stringify(read.targetEquipment), targetJudgementJson: JSON.stringify(read.targetJudgement) };
 }
 
 async function resolveHarvestChoice(room: RoomRow, pending: HarvestPending, actor: PlayerRow, players: PlayerRow[], chosen: Card) {
@@ -18878,10 +18930,14 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       return json({ error: "Choose one of the target's current cards." }, 400);
     }
     if (liveRoom.write_protocol === 1) {
-      if (internalBot || zone !== "hand") return json({ error: "This protected choice requires a supported Human or Test hand selection." }, 409);
+      if (internalBot) return json({ error: "This protected choice requires a supported Human or Test selection." }, 409);
       const read = await readCanonicalSnapshot(env.DB, liveRoom.id, liveRoom.code);
-      const input = read.kind === "snapshot" ? buildCanonicalTargetHandChoice(read.snapshot, me.id, me.token_hash,
-        Number(body.targetCardIndex), crypto.randomUUID(), Date.now()) : null;
+      const seed = crypto.randomUUID();
+      const now = Date.now();
+      const input = read.kind !== "snapshot" ? null : zone === "hand"
+        ? buildCanonicalTargetHandChoice(read.snapshot, me.id, me.token_hash, Number(body.targetCardIndex), seed, now)
+        : zone === "equipment" || zone === "judgement"
+          ? buildCanonicalTargetCardChoice(read.snapshot, me.id, me.token_hash, zone, chosen.id, seed, now) : null;
       if (!input) return json({ error: "The protected target card choice changed or cannot be resolved." }, 409);
       const result = await executeCanonicalPlayTransition(env.DB,
         (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO, liveRoom.id, liveRoom.code, input);
@@ -19034,6 +19090,9 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     const liveRoom = await db.prepare("SELECT * FROM rooms WHERE id = ?").bind(room.id).first<RoomRow>();
     const pending = parse<Pending | null>(liveRoom?.pending_json ?? null, null) as BorrowedSwordPending | null;
     if (!liveRoom || liveRoom.phase !== "response" || pending?.kind !== "borrowed_sword" || pending.stage !== "choose_target" || pending.actorId !== me.id) return json({ error: "Wait until Borrowed Sword asks you to choose its Attack target." }, 409);
+    // The protected Borrowed Sword target producer/consumer is not released here.
+    // Never let an existing protected pending enter the legacy room writes below.
+    if (liveRoom.write_protocol === 1) return json({ error: "This protected Borrowed Sword continuation is not supported." }, 503);
     const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
     const players = rows.results ?? [];
     const holder = players.find((player) => player.id === pending.holderId && player.alive);

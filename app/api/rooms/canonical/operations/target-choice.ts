@@ -131,3 +131,38 @@ export function selectCanonicalTargetHand(snapshot: CanonicalSnapshot, actorId: 
     sourceHand: read.kind === "Steal" ? [...sourceHand, chosen] : sourceHand,
     discard: [...discard, read.root, ...(read.kind === "Dismantle" ? [chosen] : [])] };
 }
+
+/** Resolves a public card against the same authenticated, complete physical snapshot. */
+export function selectCanonicalTargetCard(snapshot: CanonicalSnapshot, actorId: string, tokenHash: string,
+  zone: "equipment" | "judgement", cardId: string) {
+  const read = readCanonicalTargetChoice(snapshot);
+  if (!read || read.source.id !== actorId || !/^[0-9a-f]{64}$/i.test(tokenHash)
+    || read.source.token_hash !== tokenHash || !["equipment", "judgement"].includes(zone)
+    || typeof cardId !== "string" || !cardId) return null;
+  const sourceHand = cards(parse(read.source.hand_json) ?? []);
+  const targetHand = cards(parse(read.target.hand_json) ?? []);
+  const discard = cards(parse(snapshot.room.discard_json) ?? []);
+  const judgement = cards(parse(read.target.judgement_json) ?? []);
+  const equipment = object(parse(read.target.equipment_json) ?? {});
+  const slots = ["weapon", "armor", "offensiveHorse", "defensiveHorse"];
+  if (!sourceHand || !targetHand || !discard || !judgement || !equipment
+    || Object.entries(equipment).some(([slot, card]) => !slots.includes(slot)
+      || card != null && (!isCard(card) || cardDefinition(card.kind).equipmentSlot !== slot))) return null;
+  const matches = zone === "equipment"
+    ? Object.entries(equipment).filter(([, card]) => isCard(card) && card.id === cardId)
+    : judgement.filter(card => card.id === cardId).map(card => ["judgement", card] as const);
+  if (matches.length !== 1 || !isCard(matches[0]![1])) return null;
+  const chosen = matches[0]![1] as Card;
+  const nextEquipment = { ...equipment };
+  if (zone === "equipment") {
+    delete nextEquipment[matches[0]![0]];
+    // The actual post-loss state can open Daredevil. Its protected consumer is not yet available.
+    if (getTriggeredEffects({ event: "equipment_lost", sourceId: read.target.id, playerId: read.target.id,
+      hero: read.target.hero, sourceEquipment: Object.values(nextEquipment).filter(isCard),
+      sourceHand: targetHand, sourceJudgement: judgement, lostCards: [chosen] }).length) return null;
+  }
+  return { ...read, chosen, sourceHand: read.kind === "Steal" ? [...sourceHand, chosen] : sourceHand,
+    targetHand, targetEquipment: nextEquipment,
+    targetJudgement: zone === "judgement" ? judgement.filter(card => card.id !== cardId) : judgement,
+    discard: [...discard, read.root, ...(read.kind === "Dismantle" ? [chosen] : [])] };
+}

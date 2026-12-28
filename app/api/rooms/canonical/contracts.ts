@@ -258,6 +258,7 @@ export type CanonicalOperationKind =
   | "f1.w09.window_settle"
   | "f1.w09.harvest_step"
   | "f1.w09.target_hand"
+  | "f1.w09.target_card"
   | "f1.w09.private_choice"
   | "f1.w06.paid_hand_loss_restore"
   | "f1.w10.judgement_record"
@@ -595,6 +596,16 @@ export type CanonicalTargetHandInput = {
   targetHandJson: string;
 };
 
+/** One authenticated selection from a target's public Equipment or Judgement zone. */
+export type CanonicalTargetCardInput = Omit<CanonicalTargetHandInput, "kind" | "handIndex" | "targetHandJson"> & {
+  kind: "w09_target_card";
+  zone: "equipment" | "judgement";
+  cardId: string;
+  targetHandJson: string;
+  targetEquipmentJson: string;
+  targetJudgementJson: string;
+};
+
 export type CanonicalW05StratagemEffectKind =
   | "draw_two" | "oath" | "harvest" | "borrowed_sword" | "dismantle" | "steal"
   | "duel" | "group" | "overindulgence" | "lightning" | "rations_depleted";
@@ -704,6 +715,7 @@ export type CanonicalOperationInput =
   | CanonicalW09WindowSettleInput
   | CanonicalHarvestStepInput
   | CanonicalTargetHandInput
+  | CanonicalTargetCardInput
   | CanonicalPrivateChoiceInput
   | CanonicalW05StratagemRootInput
   | CanonicalW05StratagemContinueInput

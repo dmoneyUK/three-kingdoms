@@ -452,7 +452,7 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
         AND actor_snapshot.sequence = ?2 AND actor_snapshot.step_id = ${actorSnapshotStep}
         AND actor_snapshot.ok = 1)`;
     extra.push(input.targetId);
-  } else if (input.kind === "w09_target_hand") {
+  } else if (input.kind === "w09_target_hand" || input.kind === "w09_target_card") {
     const actorIndex = snapshot.players.findIndex(player => player.id === input.actorId);
     const targetIndex = snapshot.players.findIndex(player => player.id === input.targetId);
     if (actorIndex < 0 || targetIndex < 0 || actorIndex === targetIndex) throw new TypeError("The target choice is unavailable.");
@@ -2052,7 +2052,7 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
       input.phase, input.pendingJson, input.deckJson, input.discardJson, input.logJson,
       input.skillStateJson, input.causalEnvelopeJson, actor.id, input.tokenHash,
       input.handJson, input.judgementJson, permit.sequence]));
-  } else if (input.kind === "w09_target_hand") {
+  } else if (input.kind === "w09_target_hand" || input.kind === "w09_target_card") {
     const actorIndex = snapshot.players.findIndex(player => player.id === input.actorId);
     const targetIndex = snapshot.players.findIndex(player => player.id === input.targetId);
     if (actorIndex < 0 || targetIndex < 0 || actorIndex === targetIndex) throw new TypeError("The target choice is unavailable.");
@@ -2073,29 +2073,51 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
       snapshot.room.deck_json, snapshot.room.discard_json, snapshot.room.log_json,
       snapshot.room.skill_state_json, snapshot.room.causal_envelope_json, permit.sequence]));
     statements.push(guardChanges(snapshot.room.id, permit.sequence, 30, 1));
-    for (const [player, index, hand, step] of [
-      [target, targetIndex, input.targetHandJson, 40], [actor, actorIndex, input.sourceHandJson, 50],
-    ] as const) {
+    if (input.kind === "w09_target_card") {
+      statements.push(spec(`UPDATE players SET equipment_json = ?1, judgement_json = ?2
+        WHERE id = ?3 AND room_id = ?4 AND hand_json IS ?5 AND equipment_json IS ?6 AND judgement_json IS ?7
+        AND EXISTS(SELECT 1 FROM canonical_tx_step changed WHERE changed.room_uuid = ?4
+          AND changed.sequence = ?8 AND changed.step_id = 30 AND changed.value = 1 AND changed.ok = 1)
+        AND EXISTS(SELECT 1 FROM canonical_tx_step player_snapshot WHERE player_snapshot.room_uuid = ?4
+          AND player_snapshot.sequence = ?8 AND player_snapshot.step_id = ${10 + targetIndex} AND player_snapshot.ok = 1)`,
+      [input.targetEquipmentJson, input.targetJudgementJson, target.id, snapshot.room.id,
+        target.hand_json, target.equipment_json, target.judgement_json, permit.sequence]));
+      statements.push(guardChanges(snapshot.room.id, permit.sequence, 40, 1));
       statements.push(spec(`UPDATE players SET hand_json = ?1 WHERE id = ?2 AND room_id = ?3 AND hand_json IS ?4
         AND EXISTS(SELECT 1 FROM canonical_tx_step changed WHERE changed.room_uuid = ?3
-          AND changed.sequence = ?5 AND changed.step_id = 30 AND changed.value = 1 AND changed.ok = 1)
+          AND changed.sequence = ?5 AND changed.step_id = 40 AND changed.value = 1 AND changed.ok = 1)
         AND EXISTS(SELECT 1 FROM canonical_tx_step player_snapshot WHERE player_snapshot.room_uuid = ?3
-          AND player_snapshot.sequence = ?5 AND player_snapshot.step_id = ${10 + index} AND player_snapshot.ok = 1)`,
-      [hand, player.id, snapshot.room.id, player.hand_json, permit.sequence]));
-      statements.push(guardChanges(snapshot.room.id, permit.sequence, step, 1));
+          AND player_snapshot.sequence = ?5 AND player_snapshot.step_id = ${10 + actorIndex} AND player_snapshot.ok = 1)`,
+      [input.sourceHandJson, actor.id, snapshot.room.id, actor.hand_json, permit.sequence]));
+      statements.push(guardChanges(snapshot.room.id, permit.sequence, 50, 1));
+    } else {
+      for (const [player, index, hand, step] of [
+        [target, targetIndex, input.targetHandJson, 40], [actor, actorIndex, input.sourceHandJson, 50],
+      ] as const) {
+        statements.push(spec(`UPDATE players SET hand_json = ?1 WHERE id = ?2 AND room_id = ?3 AND hand_json IS ?4
+          AND EXISTS(SELECT 1 FROM canonical_tx_step changed WHERE changed.room_uuid = ?3
+            AND changed.sequence = ?5 AND changed.step_id = 30 AND changed.value = 1 AND changed.ok = 1)
+          AND EXISTS(SELECT 1 FROM canonical_tx_step player_snapshot WHERE player_snapshot.room_uuid = ?3
+            AND player_snapshot.sequence = ?5 AND player_snapshot.step_id = ${10 + index} AND player_snapshot.ok = 1)`,
+        [hand, player.id, snapshot.room.id, player.hand_json, permit.sequence]));
+        statements.push(guardChanges(snapshot.room.id, permit.sequence, step, 1));
+      }
     }
+    const publicPost = input.kind === "w09_target_card";
     statements.push(guardStep(snapshot.room.id, permit.sequence, 51,
       `EXISTS(SELECT 1 FROM rooms r WHERE r.id = ?4 AND r.code = ?5 AND r.write_protocol = 1
         AND r.status = 'playing' AND r.turn_seat IS ?6 AND r.turn_epoch = ?7 AND r.phase = ?8
         AND r.pending_json IS NULL AND r.deck_json IS ?9 AND r.discard_json IS ?10 AND r.log_json IS ?11
         AND r.skill_state_json IS ?12 AND r.causal_envelope_json IS NULL)
         AND EXISTS(SELECT 1 FROM players p WHERE p.room_id = ?4 AND p.id = ?13 AND p.token_hash = ?14 AND p.hand_json IS ?15)
-        AND EXISTS(SELECT 1 FROM players p WHERE p.room_id = ?4 AND p.id = ?16 AND p.hand_json IS ?17)
+        AND EXISTS(SELECT 1 FROM players p WHERE p.room_id = ?4 AND p.id = ?16 AND p.hand_json IS ?17
+          ${publicPost ? "AND p.equipment_json IS ?19 AND p.judgement_json IS ?20" : ""})
         AND EXISTS(SELECT 1 FROM canonical_tx_step s WHERE s.room_uuid = ?4 AND s.sequence = ?18
           AND s.step_id = 50 AND s.value = 1 AND s.ok = 1)`,
     [snapshot.room.id, snapshot.room.code, input.expectedTurnSeat, input.expectedTurnEpoch, input.phase,
       input.deckJson, input.discardJson, input.logJson, input.skillStateJson, actor.id, input.tokenHash,
-      input.sourceHandJson, target.id, input.targetHandJson, permit.sequence]));
+      input.sourceHandJson, target.id, input.targetHandJson, permit.sequence,
+      ...(publicPost ? [input.targetEquipmentJson, input.targetJudgementJson] : [])]));
   } else if (input.kind === "w09_private_choice") {
     const { room } = snapshot;
     statements.push(spec(`UPDATE rooms SET phase = ?1, pending_json = ?2, deck_json = ?3, discard_json = ?4,
