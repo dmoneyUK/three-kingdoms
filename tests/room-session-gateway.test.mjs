@@ -10,6 +10,8 @@ import { isLocalStargazingPostHint, isLocalStargazingSuccessor } from "../app/ro
 import { isLocalYinYangPostHint, isLocalYinYangSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalTargetHandPostHint, isLocalTargetHandSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalAxePending, isLocalAxePostHint, isLocalAxeSuccessor } from "../app/room-session/local-room-read-capability.ts";
+import { isLocalDyingPostHint, isLocalDyingWindowRead, ownsCanonicalDyingExpiry } from "../app/room-session/local-room-read-capability.ts";
+import { runSharedResponseExpiryAttempt } from "../game/shared-response-expiry.ts";
 import { projectPublicJudgementPresentations } from "../game/public-judgement-presentation.ts";
 import { reducePublicGameHistory } from "../app/room-session/public-game-history.ts";
 import {
@@ -1081,7 +1083,7 @@ function v1Response({ status = 200, value = room(), headers = {}, onJson } = {})
   return response;
 }
 
-function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherentResult, retainLocalAxeResult, canRefreshLocalAxeFromPost, canWaitForLocalAxeRead, allowLegacyDrawTwoRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalEquipmentFromPost, canRefreshLocalTargetHandFromPost, canRefreshLocalYinYangFromPost, canRefreshLocalGreenDragonFromPost, canRefreshLocalGuoJiaLegacyFromPost, canRefreshLocalStargazingFromPost, canWaitForLocalEquipmentRead } = {}) {
+function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherentResult, retainLocalAxeResult, canRefreshLocalAxeFromPost, canWaitForLocalAxeRead, allowLegacyDrawTwoRead, allowLegacyDyingRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalDyingFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalEquipmentFromPost, canRefreshLocalTargetHandFromPost, canRefreshLocalYinYangFromPost, canRefreshLocalGreenDragonFromPost, canRefreshLocalGuoJiaLegacyFromPost, canRefreshLocalStargazingFromPost, canWaitForLocalEquipmentRead } = {}) {
   const steps = [];
   const requests = [];
   const roomCalls = [];
@@ -1104,8 +1106,10 @@ function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherent
     canRefreshLocalAxeFromPost,
     canWaitForLocalAxeRead,
     allowLegacyDrawTwoRead,
+    allowLegacyDyingRead,
     canRefreshLocalJijiangDamageFromPost,
     canRefreshLocalDrawTwoFromPost,
+    canRefreshLocalDyingFromPost,
     canRefreshLocalLightningFromPost,
     canRefreshLocalEightTrigramsFromPost,
     canRefreshLocalEquipmentFromPost,
@@ -1825,6 +1829,101 @@ test("local DrawTwo legacy probe keeps the authorized legacy session usable", as
   h.queue(json(current));
   assert.ok(await h.gateway.refresh());
   assert.equal(h.requests.at(-1).mode, null);
+});
+
+test("canonical dying expiry requires the fresh scoped owner and preserves legacy timer behavior", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { body: { dataset: { wtkLocalRoomRead: "v1" } } } });
+  try {
+    const window = { semantics: "PROVEN", mode: "DYING_PEACH", windowId: "window",
+      requesterId: "player-2", targetId: "player-2", openedAt: wireNow - 8000, deadline: wireNow, stage: "COLLECTING" };
+    const current = room("ABCDE", "player-1", {
+      phase: "dying", players: [{ id: "player-1", name: "One" }, { id: "player-2", name: "Two" }],
+      pending: { kind: "dying" }, pendingDying: { kind: "dying", targetId: "player-2", deadline: wireNow },
+      currentAction: { version: 3, kind: "dying", actorId: "player-1", deadline: wireNow,
+        sharedWindow: { windowId: "window", locked: false, choice: null }, legalActions: ["respond", "skip_rescue"] },
+      presentationSnapshot: { sharedResponseWindow: window },
+    });
+    const marked = { ...current, presentationSnapshot: {
+      sharedResponseWindow: { ...window, expiryOwner: "canonical_server_v1" },
+    } };
+    assert.equal(localRoomReadCapability(current), "local-coherent", "an unmarked window can negotiate its first scoped read");
+    assert.equal(isLocalDyingWindowRead({ ...current, currentAction: { ...current.currentAction, deadline: wireNow + 1 } }), false);
+    const h = v1Harness({ readCapability: (candidate) => localRoomReadCapability(candidate ?? h.store.getSnapshot()),
+      allowLegacyDyingRead: isLocalDyingWindowRead,
+      canRefreshLocalDyingFromPost: (current, candidate, view, action) => view.active && Boolean(view.instance)
+        && view.roomCode === current.code && view.viewerId === current.meId && isLocalDyingPostHint(current, candidate, action) });
+    h.queue(json(current));
+    await h.gateway.restoreSavedSession();
+    h.queue(v1Response({ value: marked }));
+    await h.gateway.refresh({ forceFresh: true });
+    assert.equal(h.requests.at(-1).mode, "v1");
+    assert.ok(h.gateway.view.instance);
+    let fresh = null;
+    let advances = 0;
+    const owns = () => {
+      const paired = h.store.getPairedSnapshot();
+      const sample = h.store.getClockSnapshot();
+      const reading = estimateRoomClock(sample, h.now(), true);
+      return ownsCanonicalDyingExpiry({ expected: window, freshRoom: fresh, clockRoom: paired.room,
+        session: paired.sessionView, clock: reading && sample ? { ...reading, generation: sample.generation } : null });
+    };
+    const attempt = () => runSharedResponseExpiryAttempt({
+      expected: window, readCurrentWindow: async () => {
+        const result = await h.gateway.refresh({ forceFresh: true, reason: "shared-response-expiry" });
+        if (!result) return false;
+        fresh = result;
+        return result.presentationSnapshot.sharedResponseWindow;
+      },
+      serverOwnsExpiry: owns, advanceTimers: async () => { advances++; }, isCurrent: () => true,
+      now: () => wireNow, scheduleDeadline: () => {}, retry: () => {},
+    });
+    h.queue(v1Response({ value: marked }));
+    assert.equal(await attempt(), "retry");
+    assert.equal(advances, 0);
+    const paired = h.store.getPairedSnapshot();
+    const clock = { lower: wireNow, generation: 0 };
+    const proof = { expected: window, freshRoom: paired.room, clockRoom: paired.room, session: paired.sessionView, clock };
+    assert.equal(ownsCanonicalDyingExpiry(proof), true);
+    assert.equal(ownsCanonicalDyingExpiry({ ...proof, clock: null }), false);
+    assert.equal(ownsCanonicalDyingExpiry({ ...proof, clockRoom: { ...paired.room } }), false);
+    assert.equal(ownsCanonicalDyingExpiry({ ...proof, session: { ...paired.sessionView, viewerId: "player-2" } }), false);
+    assert.equal(ownsCanonicalDyingExpiry({ ...proof, expected: { ...window, windowId: "other" } }), false);
+    assert.equal(ownsCanonicalDyingExpiry({ ...proof, expected: { ...window, deadline: wireNow + 1 } }), false);
+    assert.equal(isLocalDyingPostHint(paired.room, current, "respond"), true);
+    assert.equal(isLocalDyingPostHint(paired.room, current, "skip_rescue"), true);
+    assert.equal(isLocalDyingPostHint(current, current, "skip_rescue"), false, "unmarked POSTs keep the original path");
+    const locked = { ...current, currentAction: { ...current.currentAction, actorId: null, legalActions: [],
+      sharedWindow: { windowId: "window", locked: true, choice: "pass" } } };
+    h.queue(json({ room: locked }), () => {
+      assert.strictEqual(h.store.getSnapshot(), paired.room, "the private POST hint was not published");
+      assert.equal(h.store.getClockSnapshot(), null, "the POST invalidated the previous clock");
+      return v1Response({ value: locked });
+    });
+    assert.equal(await h.gateway.command({ action: "skip_rescue", name: "One", code: "ABCDE", room: paired.room }), true);
+    assert.equal(h.store.getSnapshot().currentAction.sharedWindow.locked, true);
+    assert.ok(h.store.getClockSnapshot());
+    assert.equal(h.gateway.view.instance, paired.sessionView.instance);
+    h.queue(v1Response({ value: marked }));
+    await h.gateway.refresh({ forceFresh: true });
+    h.queue(v1Response({ value: current }), v1Response({ value: current }));
+    assert.equal(await attempt(), "retry");
+    assert.equal(advances, 1, "unmarked windows keep the original timer path");
+
+    const legacy = v1Harness({ readCapability: (candidate) => localRoomReadCapability(candidate ?? legacy.store.getSnapshot()),
+      allowLegacyDyingRead: isLocalDyingWindowRead });
+    legacy.queue(json(current));
+    await legacy.gateway.restoreSavedSession();
+    legacy.queue(json(current));
+    assert.ok(await legacy.gateway.refresh({ forceFresh: true }));
+    assert.equal(legacy.gateway.view.instance, null);
+    legacy.queue(json(current));
+    assert.ok(await legacy.gateway.refresh());
+    assert.equal(legacy.requests.at(-1).mode, null, "legacy servers retain an unnegotiated session");
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else delete globalThis.document;
+  }
 });
 
 test("local Jijiang physical Dodge waits for the same scoped successor read", async () => {

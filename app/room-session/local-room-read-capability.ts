@@ -1,8 +1,9 @@
 import type { Room } from "./room-contracts";
-import type { LocalAxeReadIntent } from "./room-command-gateway";
+import type { LocalAxeReadIntent, RoomSessionView } from "./room-command-gateway";
 import { PRIVATE_HAND_REVEAL_DURATION_MS } from "../../game/private-hand.js";
 import { privateProofWindowContains } from "../../game/room-safety.js";
 import { cardDefinition } from "../../game/cards";
+import { normalizePublicSharedWindow, type PublicSharedResponseWindow } from "../../game/shared-response-presentation";
 
 function localReadEnabled() {
   return typeof document !== "undefined" && document.body?.dataset.wtkLocalRoomRead === "v1";
@@ -1142,11 +1143,63 @@ export function isLocalEightTrigramsResponseSuccessor(current: Room | null, cand
     && Boolean(hit.eventId) && hit.rootResolutionId === resolutionId && hit.sourceId === root.sourceId && hit.targetId === root.targetId;
 }
 
+/** A candidate for a scoped read, including the first read before ownership is known. */
+function localDyingSharedWindow(room: Room | null) {
+  if (room?.status !== "playing" || room.phase !== "dying" || room.pending?.kind !== "dying"
+    || !room.meId || !room.players.some((player) => player.id === room.meId)) return null;
+  const window = normalizePublicSharedWindow(
+    room.presentationV2?.sharedResponseWindow ?? room.presentationSnapshot?.sharedResponseWindow,
+  );
+  const action = room.currentAction;
+  const dying = room.pendingDying;
+  if (!window || window.mode !== "DYING_PEACH" || window.requesterId !== window.targetId
+    || action?.version !== 3 || action.kind !== "dying" || action.deadline !== window.deadline
+    || action.sharedWindow?.windowId !== window.windowId || (action.actorId !== null && action.actorId !== room.meId)
+    || !dying || dying.targetId !== window.targetId || dying.deadline !== window.deadline) return null;
+  return window;
+}
+
+export function isLocalDyingWindowRead(room: Room | null): boolean {
+  return localReadEnabled() && Boolean(localDyingSharedWindow(room));
+}
+
+/** A successful private submission is a hint until the scoped GET confirms it. */
+export function isLocalDyingPostHint(current: Room, candidate: Room, action: string): boolean {
+  const window = localDyingSharedWindow(current);
+  const decision = current.currentAction;
+  return Boolean(localReadEnabled() && window?.expiryOwner === "canonical_server_v1" && window.stage === "COLLECTING"
+    && decision?.actorId === current.meId && !decision.sharedWindow?.locked
+    && (action === "respond" || action === "skip_rescue")
+    && decision.legalActions.includes(action)
+    && candidate.code === current.code && candidate.status === "playing"
+    && (candidate.meId === current.meId || current.isTestController && candidate.isTestController));
+}
+
+/** Only a fresh, paired, server-marked window can retire its own timer mutation. */
+export function ownsCanonicalDyingExpiry(options: {
+  expected: PublicSharedResponseWindow;
+  freshRoom: Room | null;
+  clockRoom: Room | null;
+  session: RoomSessionView;
+  clock: { lower: number; generation: number } | null | undefined;
+}): boolean {
+  const { expected, freshRoom, clockRoom, session, clock } = options;
+  if (!localReadEnabled() || !session.active || !session.instance || !session.viewerId || !clock
+    || !Number.isFinite(clock.lower) || !freshRoom || freshRoom !== clockRoom
+    || freshRoom.code !== session.roomCode || freshRoom.meId !== session.viewerId) return false;
+  const window = localDyingSharedWindow(freshRoom);
+  return Boolean(window?.expiryOwner === "canonical_server_v1" && window.stage === "COLLECTING"
+    && expected.semantics === "PROVEN" && expected.mode === "DYING_PEACH" && expected.stage === "COLLECTING"
+    && window.windowId === expected.windowId && window.deadline === expected.deadline
+    && window.openedAt === expected.openedAt && window.requesterId === expected.requesterId
+    && window.targetId === expected.targetId);
+}
+
 export function localRoomReadCapability(room: Room | null): "v1" | "local-coherent" | undefined {
   if (!localReadEnabled()) return undefined;
   if (room?.status === "lobby" && !room.isTestRoom && !room.isTestController) return "v1";
   if (room?.status !== "playing") return undefined;
-  if (isLocalBumperHarvestFinalHold(room)) return "local-coherent";
+  if (isLocalBumperHarvestFinalHold(room) || isLocalDyingWindowRead(room)) return "local-coherent";
   if (localZhugeStargazing(room) || localGuoJiaJudgement(room) || localGuoJiaArrival(room) || localGuoJiaLegacyWindow(room) || localGuoJiaLegacyArrival(room) || localLightningJudgement(room) || isLocalEightTrigramsWindow(room)
     || localKirinChoice(room) || localFrostChoice(room) || localAxeChoice(room) || localTargetHandChoice(room) || localYinYangChoice(room) || localGreenDragonChoice(room)) return "local-coherent";
   const window = room.presentationV2?.sharedResponseWindow ?? room.presentationSnapshot?.sharedResponseWindow;
