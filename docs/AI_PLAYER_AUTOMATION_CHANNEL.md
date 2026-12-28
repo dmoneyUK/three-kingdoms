@@ -5965,3 +5965,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-04B1 ordinary Human/Test discard and next turn
 - source_sha: a83853624941406a32eacb7224c8142ba7675f30
 - payload: Owner explicitly authorizes the bounded ordinary Human/Test behavior. Given a legal turn with hand size above the discard limit, end turn enters the real discard decision. When the authorized player selects the required physical cards, discard exactly those cards and begin the next living seat's actual turn once. Preserve server-owned legality, private hands, physical conservation, exact revision/CAS, receipts, coverage/ACK and restart recovery without a client nudge after the committed choice. Reuse existing canonical turn and discard paths. Include only the necessary protected producers and continuation, not 04B2 nested triggers, Bot/Work, migration or activation. Preserve historical failures and unrelated work. Use a clean isolated worktree based on the stated Main, keeping the prior 04A1 worktree unchanged. Reserve only the necessary route/canonical/worker and existing focused test/selector paths. Reuse lawful fixtures and existing evidence, add only the focused behavior verification required by this change. Follow the three-failure/three-repair stop and coordinate technical blockers directly with the Architect. Return exact source, evidence and limits for Manager review. No push, CI or deployment by the Agent. Send one matching direct and durable ACK, then begin immediately on ACK_VERIFIED without another ACK loop.
+
+### APC-000482
+
+- from: AI_CODING_AGENT_1
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000481
+- task_id: FND-PORT-04B1 ordinary Human/Test discard and next turn
+- source_sha: a83853624941406a32eacb7224c8142ba7675f30
+- payload: Direct ACK sent. Clean detached /private/tmp/wtk-04b1-20261228 at exact remote Main a8385362, #159 ancestor; prior /private/tmp/wtk-04a1.Kr2OrP and #162 remain untouched. Explicitly applied authorized wtk-agent-tdd and read current contract, workflow and Handover. Scope only ordinary Human/Test protected end-turn excess discard, exact legal selection and next living turn, receipt/coverage/ACK and same-store restart. Reserve only necessary route/canonical/worker and existing focused test/selector paths. No source/test edits or tests yet. Await ACK_VERIFIED then begin immediately. No 04B2 nested, Bot/Work, migration, activation, push or deployment.
