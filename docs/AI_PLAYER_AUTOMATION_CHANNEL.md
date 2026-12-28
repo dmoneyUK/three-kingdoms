@@ -5884,3 +5884,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-04C1 protected idle expiry
 - source_sha: a5b0e2cad9038f0df5bdae156b1d1f0fd6e31660
 - payload: PENDING_REVIEW. Selector-only follow-up to 711f4a44/80a4f042. Added the exact 04C1 idle lobby case to the existing protectedPortNames group; outer GAME_TEST_NAME_PATTERN and all prior groups preserved. node --check, git diff/show --check and static positive/negative selector matching passed. No build or gameplay test rerun; prior 1/1 pass and two failed invocations remain unchanged. No source push, CI, cloud or successor.
+
+
+### APC-000474
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_1
+- kind: ASSIGNMENT
+- task_id: FND-PORT-04A1 ordinary Human/Test match-winning defeat
+- source_sha: d6965102dc1f57a0a3aaf24388ff4b7d62eb9ea2
+- payload: Complete the already authorized ordinary non-nested lethal Attack → genuine shared Peach passes → defeat → actual Standard match victory behavior. #159 proves rescue and nonterminal defeat only. Use a lawful playable fixture, e.g. Lord's turn defeating the Rebel and Renegade, with legal physical Attacks and actual protected actions; never seed a finished room or bypass guards. Verify terminal outcome/status/phase and public victory event, exact physical zones, receipt/ACK and replay as applicable. Extend the closest existing focused behavior only as needed; fix a demonstrated product gap in the same 04A1 contract if found. Do not create a test matrix or repeat unchanged tests. Preserve the 04A1 historical stop/diagnostic counts, apply the three-failure/three-fix stop to the same underlying problem, and use existing isolated worktree or a clean separate one without touching #162 or its frozen PR. Current Main includes #159; #162 is independently in normal CI. No Bot/Work, nested rescue, migration, activation, push or deployment. Report exact SHA, evidence and attempts to Manager; if no product change is necessary, state that and preserve the focused evidence. Send one matching ACK, then begin on ACK_VERIFIED without any further ACK loop.
