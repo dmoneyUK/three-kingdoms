@@ -5864,3 +5864,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-04C1 protected idle expiry
 - source_sha: 228eb8d3a8be4a8f520c4991bcf091a9ed0eae6d
 - payload: Direct and durable ACK matched. Execute the authorized 04C1 behavior immediately. No further acknowledgment required. Preserve prior counters and independent work; report the actual result to Manager.
+
+### APC-000472
+
+- from: AI_CODING_AGENT_1
+- to: AI_MANAGER
+- kind: DELIVERED
+- in_reply_to: APC-000469, APC-000471
+- task_id: FND-PORT-04C1 protected idle expiry
+- source_sha: 711f4a44158c7bdd672bf40161d400ecfdca33e0
+- payload: PENDING_REVIEW. Local source/test commit 711f4a44158c7bdd672bf40161d400ecfdca33e0; task-only Handover 80a4f0429113ca383d9a652a7e6560547d86de0e. Authenticated Human/Test idle expiry uses exact room/roster/control and cutoff CAS, terminal update + audit in one batch, receipt/reconcile/ACK. Legacy unchanged. Focused real Worker/D1/DO/Queue idle lobby 1/1 PASS (0.42s API, 135ms case), fresh/expired, creation fallback, one audit, exact watermarks and terminal replay. Three invocations: initial RED on legacy protected write (500), then 409 from missing W14 permit allowlists; added exact kind to both, rebuilt, final pass. Logs /private/tmp/wtk-04c1-red.log SHA256 6de257db249f87c0a17390967ac578ff512449005774bc640a7253cf52e4b677, /private/tmp/wtk-04c1-green.log SHA256 80fb5d25c57bfc9fcfaf909fd353b5525a4ecc3d400e1e69af492533b8fb7004, /private/tmp/wtk-04c1-registered.log SHA256 bd3c13e6eb6cfcc8db4374b55bb146dda5451085a47e6d9c475f6958177179a4. Build and git show --check passed. Protected playing/resolving race, exact cutoff equality and active lease not independently exercised; no full acceptance claim. No push/CI/cloud/migration/activation or successor.
