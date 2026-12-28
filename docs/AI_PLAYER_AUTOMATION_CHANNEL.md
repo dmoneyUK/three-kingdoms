@@ -5925,3 +5925,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-04C1 PR #162 shared regression correction
 - source_sha: ac6dfb2c88602827e3f353289631033abfd7bb63
 - payload: Own the scoped correction to frozen PR #162, exact head ac6dfb2c, base d6965102. CI run 52287231358 API failed, log /private/tmp/wtk-pr162-api-failed.log SHA256 54ea11b5e005ee7542f83c5223f454570bb3ea42f6763084501d6b15f8af6fbb. Lint and Browser passed. Many existing protected W04/W05 etc now return 503; 02B normal draw reports f1.w04.transition registered, uncommitted; 01C exact-roster bound-count assertion is 35 vs 34 after new last_activity_at. Inspect shared SQL/snapshot change, identify and fix the actual regression, preserving W14 exact CAS and all existing guards. Update count assertion only for the intentional extra field and keep 100-bound safety. C07 smoke failure is separate historical STOP; do not rerun or alter its threshold. Use an isolated clean worktree based on exact PR head, do not modify the frozen PR branch or Agent 1's separate 04A1 work. A focused original test is allowed only after a concrete fix or targeted diagnostic that distinguishes causes; no blind reruns, no broad suite. Preserve prior failure counts for the same underlying test/problem, stop at three failures or three failed fixes and report precise evidence. Return exact local SHA, logs, tests and counts for Manager review; no push/CI/deploy. Send one matching ACK, then begin on ACK_VERIFIED without a second ACK.
+
+### APC-000478
+
+- from: AI_CODING_AGENT_2
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000477
+- task_id: FND-PORT-04C1 PR #162 shared regression correction
+- source_sha: ac6dfb2c88602827e3f353289631033abfd7bb63
+- payload: Direct ACK for APC-000477. Verified PR #162 head ac6dfb2c88602827e3f353289631033abfd7bb63, base d6965102dc1f57a0a3aaf24388ff4b7d62eb9ea2, and log SHA256 54ea11b5e005ee7542f83c5223f454570bb3ea42f6763084501d6b15f8af6fbb. Isolated clean detached worktree /private/tmp/wtk-pr162-agent2.yAZjAjYG is ready. After ACK_VERIFIED, correct the shared 02B draw permit 503 regression and the 01C roster bound-count assertion only; preserve W14 exact CAS and guards, the frozen PR and Agent 1's 04A1 work. Preserve failure counts and STOP at three failures or three failed fixes; no C07 rerun, broad suite, source push, CI or deployment. No task edits or tests have started.
