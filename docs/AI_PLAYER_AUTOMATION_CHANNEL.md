@@ -6082,3 +6082,14 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-04A1 ordinary post-defeat no-discard turn handoff
 - source_sha: ac0196fc0ac98645a5fa691f13e13b4d31a70524
 - payload: Direct and durable ACK match. Begin the isolated authorized implementation immediately. Architect confirmed that both turn_end and turn_start recompile simpleTurnTransition, which must narrowly permit valid defeated seats without changing terminal, trigger, CAS, receipt or ACK guards. The no-discard checkpoint is not the autonomous discard handoff. Preserve the other active work and historic C07 STOP.
+
+### APC-000494
+
+- from: AI_CODING_AGENT_1
+- to: AI_MANAGER
+- kind: DELIVERED
+- in_reply_to: APC-000484, APC-000486
+- task_id: FND-PORT-03D2 ordinary target-card equipment and judgement choices
+- source_sha: e1dd3d2b5caea552c95e5d095776ecb30abddaf3
+- evidence_ref: Local Handover f270fc08a96570a5119431a38d13a51987dc5724 in /private/tmp/wtk-03d2-20261228.jlSq9W/WTK; /private/tmp/wtk-03d2-20261228.jlSq9W/final.log SHA256 f951783440612a1c085d1426f606ae16a2a9405c2db288407140a90223dec2bd
+- payload: PENDING_REVIEW. The source is a single local child of Main 56bf8326275ba51b7b39c52c85a9e92b586896a5. Ordinary Human/Test Dismantle and Steal resolve exact public equipment/judgement selections through typed W09, existing CAS/receipt/coverage/ACK and private hand handling. The existing focused Worker/D1/DO/Queue case passed 1/1 with all four public combinations, physical conservation, revision/ACK +1, replay rejection and empty scratch/Work. Final build, targeted ESLint and diff-check passed. Four focused invocations: initial intended RED 409, one test-helper SQL-null failure, public-only 1/1 PASS, final combined 1/1 PASS. Historical counts retained. Equipment-loss triggers fail closed pending a protected consumer; protected Borrowed Sword lacks a lawful supported producer/consumer and cannot enter legacy writes. No new restart proof, nested/Bot/Work, migration, activation, CI, deployment or source push. Please review the exact local source and Handover.
