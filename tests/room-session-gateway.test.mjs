@@ -1205,6 +1205,46 @@ test("local lobby capability retires its instance before publishing a non-lobby 
   assert.equal(h.roomCalls.filter(({ value }) => value.status === "heroes").length, 1);
 });
 
+test("bound legacy retirement requires a fresh read and ignores trace and late responses", async () => {
+  let capability = "v1";
+  const h = v1Harness({ readCapability: () => capability });
+  const accepted = await establishV1(h);
+  const previous = h.gateway.view;
+  const hint = room("ABCDE", "player-1", { status: "heroes", actionRevision: "hint" });
+  const fresh = { ...hint, actionRevision: "fresh" };
+
+  capability = undefined;
+  h.setTrace("explicit-trace");
+  h.queue(json({ room: hint, attackDodgeUxTrace: { stage: "test" } }));
+  assert.equal(await h.gateway.refresh(), false);
+  assert.equal(h.requests.at(-1).url.searchParams.get("uxTraceId"), "explicit-trace");
+  assert.deepEqual(h.gateway.view, previous);
+  assert.strictEqual(h.store.getSnapshot(), accepted);
+  h.setTrace(null);
+
+  const late = deferred();
+  const jsonStarted = deferred();
+  capability = "v1";
+  h.queue(v1Response({ onJson: () => { jsonStarted.resolve(); return late.promise; } }));
+  const oldRead = h.gateway.refresh();
+  await jsonStarted.promise;
+  capability = undefined;
+  h.queue(json(hint), () => {
+    assert.equal(h.gateway.view.instance, null);
+    assert.ok(h.gateway.view.epoch > previous.epoch);
+    assert.equal(h.store.getClockSnapshot(), null);
+    assert.equal(h.store.getSnapshot(), null, "the retirement hint was not published");
+    return json(fresh);
+  });
+  const recovered = await h.gateway.refresh({ forceFresh: true });
+  assert.equal(recovered.actionRevision, "fresh");
+  late.resolve(room("ABCDE", "player-1", { actionRevision: "late" }));
+  assert.equal(await oldRead, false);
+  assert.strictEqual(h.store.getSnapshot(), recovered);
+  assert.equal(h.roomCalls.some(({ value }) => value.actionRevision === "hint" || value.actionRevision === "late"), false);
+  assert.deepEqual(h.requests.slice(-2).map(({ mode, tag }) => [mode, tag]), [[null, null], [null, null]]);
+});
+
 test("local coherent reads require an advertised clock and retain POST and trace barriers", async () => {
   const h = v1Harness({
     readCapability: (candidate) => {

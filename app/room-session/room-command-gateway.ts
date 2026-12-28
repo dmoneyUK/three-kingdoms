@@ -729,7 +729,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
               this.validator = null;
               throw new RoomGetError("temporary", response.status);
             }
-            if (capture.instance && scope && response.status === 200 && room?.code === capture.code
+            if (capture.instance && !traceId && capture.viewerId && response.status === 200 && room?.code === capture.code
               && room.meId === capture.viewerId && this.readMode(room) !== "v1") {
               // A noneligible response is only a retirement hint. Reauthorize a
               // new, unconditional read before publishing any replacement Room.
