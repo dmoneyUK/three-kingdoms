@@ -9,11 +9,14 @@ import {
   deriveOrdinaryTargetEligibilityActionAvailable,
   inspectionCardAfterHandChange,
   noticeAfterTargetModeChange,
+  ordinaryDiscardDraftContext,
+  ordinaryDiscardSelectionComplete,
   ordinaryPlayDraftScopeKey,
   ordinaryPlayDraftValuesForScope,
   ordinaryPlayTargetModeKey,
   ordinaryPlayTargetsAreValid,
   reconcileOrdinaryTargetIdentity,
+  reconcileOrdinaryDiscardSelection,
   reduceOrdinaryPlayDraft,
   sameOrdinaryPlayDraftScope,
   toggleOrdinaryPlayTarget,
@@ -28,6 +31,35 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const gameRoomSource = readFileSync(new URL("../app/components/game/game-room.tsx", import.meta.url), "utf8");
 const hookSource = readFileSync(new URL("../app/interaction/use-ordinary-play-draft.ts", import.meta.url), "utf8");
 const responseDraftSource = readFileSync(new URL("../app/interaction/use-response-draft.ts", import.meta.url), "utf8");
+
+test("ordinary discard drafts retain only current cards in the same authorized decision", () => {
+  const room = {
+    code: "ABCDE", status: "playing", phase: "discard", meId: "p1", isMyTurn: true, isMyAction: true,
+    turnSeat: 0, publicPresentationTurn: { epoch: 7 }, actionRevision: "r1",
+    currentAction: { kind: "turn", actorId: "p1", legalActions: ["discard_cards"] },
+    players: [{ id: "p1", seat: 0, hp: 2 }], myHand: ["a", "b", "c", "d"].map((id) => ({ id })),
+  };
+  const context = ordinaryDiscardDraftContext(room, 3, "instance-1");
+  assert.equal(context.required, 2);
+  assert.equal(ordinaryDiscardSelectionComplete(["a", "b"], context), true);
+  assert.equal(ordinaryDiscardSelectionComplete(["a", "a"], context), false);
+  assert.equal(ordinaryDiscardSelectionComplete(["a", "missing"], context), false);
+
+  const changedHand = ordinaryDiscardDraftContext({ ...room, myHand: ["a", "c", "d", "e"].map((id) => ({ id })) }, 3, "instance-1");
+  assert.equal(changedHand.scopeKey, context.scopeKey);
+  assert.deepEqual(reconcileOrdinaryDiscardSelection(["a", "b"], changedHand), ["a"]);
+  assert.equal(ordinaryDiscardSelectionComplete(["a", "b"], changedHand), false);
+  assert.equal(ordinaryDiscardDraftContext({ ...room }, 3, "instance-1").scopeKey, context.scopeKey);
+  for (const next of [
+    ordinaryDiscardDraftContext({ ...room, actionRevision: "r2" }, 3, "instance-1"),
+    ordinaryDiscardDraftContext({ ...room, publicPresentationTurn: { epoch: 8 } }, 3, "instance-1"),
+    ordinaryDiscardDraftContext(room, 4, "instance-1"),
+    ordinaryDiscardDraftContext(room, 3, "instance-2"),
+  ]) assert.notEqual(next.scopeKey, context.scopeKey);
+  assert.equal(ordinaryDiscardDraftContext({ ...room, isMyAction: false }, 3, "instance-1"), null);
+  assert.equal(ordinaryDiscardDraftContext({ ...room, currentAction: { ...room.currentAction, actorId: "p2" } }, 3, "instance-1"), null);
+  assert.equal(ordinaryDiscardDraftContext({ ...room, currentAction: { ...room.currentAction, legalActions: [] } }, 3, "instance-1"), null);
+});
 
 function scope(overrides = {}) {
   return {

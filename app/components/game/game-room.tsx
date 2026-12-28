@@ -114,7 +114,7 @@ import { endTurnConfirmationScopeFor, useEndTurnConfirmation } from "../../inter
 import { useActiveSkillDraftController } from "../../interaction/active-skill-draft";
 import { commitNextOperationIfReady, completeNextOperationJourneyReport, createNextOperationJourneyClaimsForAction, derivePublicForegroundArbitration, deriveNextOperationCommitGate, nextOperationJourneyActivationForIdentity, nextOperationCommitExpectationMatches, nextOperationJourneyClaimMatches, nextOperationJourneyParkLedgerForScope, nextOperationForegroundEventObligations, pendingNextOperationJourneyClaims, reconcileNextOperationJourneyReports, type NextOperationCommitAction, type NextOperationCommitExpectation, type NextOperationCommitGate, type NextOperationJourneyClaim, type NextOperationJourneyReportRecord, type NextOperationPresentationObligation } from "../../interaction/next-operation-commit-gate";
 import { useTargetCardDraft } from "../../interaction/use-target-card-draft";
-import { deriveOrdinaryTargetEligibilityActionAvailable, ordinaryPlayTargetModeKey, ordinaryPlayTargetsAreValid, toggleOrdinaryPlayTarget, toggleSingleSelection } from "../../interaction/ordinary-play-draft";
+import { deriveOrdinaryTargetEligibilityActionAvailable, ordinaryDiscardDraftContext, ordinaryDiscardSelectionComplete, ordinaryPlayTargetModeKey, ordinaryPlayTargetsAreValid, reconcileOrdinaryDiscardSelection, toggleOrderedSelection, toggleOrdinaryPlayTarget, toggleSingleSelection } from "../../interaction/ordinary-play-draft";
 import { useOrdinaryPlayDraft, type OrdinaryPlayDraftTargetLifecycleInput } from "../../interaction/use-ordinary-play-draft";
 import { useResponseDraft } from "../../interaction/use-response-draft";
 import { routePublicHandRevealTransition, type PublicHandRevealTimelineEvent, type PublicHandRevealTransitionRoute } from "../../public-hand-reveal-transition";
@@ -574,7 +574,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
   const targetCardPickerSubmissionRef = useRef("");
   const triggerChoiceSubmissionRef = useRef("");
   const [triggerChoice, setTriggerChoice] = useState("");
-  const [discardSelected, setDiscardSelected] = useState<string[]>([]);
+  const [discardDraft, setDiscardDraft] = useState<{ scopeKey: string | null; ids: string[] }>({ scopeKey: null, ids: [] });
   // Equipment cost selections use the selected-cost visual state.
   // Equipment cost selection remains presentation-compatible with the compact
   // visible dock while preserving the existing card IDs and callbacks.
@@ -989,6 +989,39 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
   } = usePublicSelfTargetWindowState(initialSelfTargetWindow, room.timeline);
   const card = room.myHand.find((item) => item.id === selected); const current = room.players.find((player) => player.seat === room.turnSeat); const me = room.players.find((player) => player.id === room.meId); const localHero = heroDefinition(me?.hero); const targetPlayer = room.players.find((player) => player.id === target); const pendingTargetPlayer = room.players.find((player) => player.id === room.pendingTargetCard?.targetId); const pickerTarget = pendingTargetPlayer ?? targetPlayer;
   const excessCards = Math.max(0, room.myHand.length - (me?.hp ?? 0));
+  const discardContext = useMemo(() => ordinaryDiscardDraftContext(room, sessionEpoch, sessionInstance), [room, sessionEpoch, sessionInstance]);
+  const discardScopeKey = discardContext?.scopeKey ?? null;
+  const discardSelected = discardDraft.scopeKey === discardScopeKey
+    ? reconcileOrdinaryDiscardSelection(discardDraft.ids, discardContext) : [];
+  useLayoutEffect(() => {
+    setDiscardDraft((previous) => {
+      if (previous.scopeKey !== discardScopeKey) return { scopeKey: discardScopeKey, ids: [] };
+      const ids = reconcileOrdinaryDiscardSelection(previous.ids, discardContext);
+      return ids.length === previous.ids.length && ids.every((id, index) => id === previous.ids[index])
+        ? previous : { scopeKey: discardScopeKey, ids };
+    });
+  }, [discardContext, discardScopeKey]);
+  const currentDiscardContext = () => {
+    const { room: latest, sessionView } = roomSessionStore.getPairedSnapshot();
+    if (!sessionView.active || sessionView.roomCode !== room.code || sessionView.viewerId !== room.meId
+      || sessionView.epoch !== sessionEpoch || sessionView.instance !== sessionInstance) return null;
+    const current = ordinaryDiscardDraftContext(latest, sessionView.epoch, sessionView.instance);
+    return current?.scopeKey === discardScopeKey ? current : null;
+  };
+  const toggleDiscardCard = (id: string) => {
+    const current = currentDiscardContext();
+    if (!current?.handIds.has(id)) return;
+    setDiscardDraft((previous) => {
+      if (previous.scopeKey !== current.scopeKey) return previous;
+      const ids = reconcileOrdinaryDiscardSelection(previous.ids, current);
+      return { scopeKey: current.scopeKey, ids: toggleOrderedSelection(ids, id, current.required) };
+    });
+  };
+  const submitDiscard = () => {
+    const current = currentDiscardContext();
+    if (busy || !ordinaryDiscardSelectionComplete(discardSelected, current)) return;
+    void onAction("discard_cards", { cardIds: discardSelected });
+  };
   // Zone-transition presenters index the server-ordered player snapshot.
   // Keep that contract separate from the seat-sorted mobile projection below.
   const myTableIndex = Math.max(0, room.players.findIndex((player) => player.id === room.meId));
@@ -3084,7 +3117,6 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
     heroInfoReturnFocusRef,
     setInfoHero,
   });
-  useEffect(() => { const timer = setTimeout(() => { setDiscardSelected([]); }, 0); return () => clearTimeout(timer); }, [room.code, room.turnSeat, room.phase, room.meId]);
   useEffect(() => {
     if (stauchnessChoiceSelectionIdentityRef.current === stauchnessChoiceSelectionIdentity) return;
     stauchnessChoiceSelectionIdentityRef.current = stauchnessChoiceSelectionIdentity;
@@ -6013,7 +6045,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
     firstAid: { visible: dyingFirstAidSelectionActive, label: "Confirm", enabled: canUseAction(room.currentAction, "respond") && responseSelectionComplete },
     sharedDyingPeach: { visible: sharedDyingPeachAvailable, label: "Confirm", enabled: sharedDyingPeachSelectionComplete },
     rescue: { visible: Boolean(rescueDecisionReady && !canRespond && !sharedDyingPeachWindowActive), label: "Peach", enabled: canUseAction(room.currentAction, "give_peach") && card?.kind === "Peach" },
-    discard: { visible: Boolean(room.isMyTurn && room.phase === "discard" && currentActionOwnedByViewer), label: "Discard " + excessCards + " selected", enabled: canUseAction(room.currentAction, "discard_cards") && discardSelected.length === excessCards },
+    discard: { visible: Boolean(room.isMyTurn && room.phase === "discard" && currentActionOwnedByViewer), label: "Discard " + excessCards + " selected", enabled: ordinaryDiscardSelectionComplete(discardSelected, discardContext) },
     turn: { visible: consoleKind === "turn" && ordinaryTurnActionSurfaceAuthorized, label: turnConversionPrecommitControls?.primaryLabel ?? (normalTargetSelectionActive ? "Confirm" : "Play"), enabled: ordinaryTurnCardActionAuthorized && turnActionCommitGate.allowed && (turnConversionPrecommitControls?.primaryEnabled ?? (serpentMode ? canDeclareAttack && serpentSelected.length === 2 && attackTargetsValid : Boolean(card) && (!selectedCanPlayAsAttack || canDeclareAttack) && (!selectedCardNeedsTarget || selectedPlayTargetsValid) && (!(["Dodge", "Negation"].includes(card?.kind ?? "")) || selectedCanPlayAsAttack))) },
   });
   const consoleIsDecisionActor = currentActionOwnedByViewer;
@@ -6413,8 +6445,8 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
     } : null,
     discard: room.isMyTurn && room.phase === "discard" && consolePrimaryId === "discard" ? {
       label: busy ? "Discarding…" : `Discard ${excessCards} selected`,
-      disabled: busy || discardSelected.length !== excessCards || !consoleDecision.primary?.enabled,
-      onClick: () => onAction("discard_cards", { cardIds: discardSelected }),
+      disabled: busy || !ordinaryDiscardSelectionComplete(discardSelected, discardContext) || !consoleDecision.primary?.enabled,
+      onClick: submitDiscard,
     } : null,
     ordinaryTurn: ordinaryTurnCardActionAuthorized && consoleKind === "turn" && consolePrimaryId === "turn" ? {
       label: busy ? "Playing…" : turnConversionPrecommitControls?.primaryLabel ?? (normalTargetSelectionActive ? "Confirm" : "Play"),
@@ -6945,7 +6977,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
             const multiSelectMode = room.phase === "discard" || Boolean(activeSkillSelection || serpentMode || responseSelectionMax > 1 || triggerSelectionMax > 1 || stauchnessChoiceActive);
             const responseSelectionLimit = triggerResponse && triggerSelectionUsesCards ? triggerSelection.max : responseSelectionUsesCards ? responseSelection.max : 2;
             const toggleHandCard = (item: Card) => {
-              const discardSelectionAuthorized = room.phase === "discard" && currentActionOwnedByViewer && canUseAction(room.currentAction, "discard_cards");
+              const discardSelectionAuthorized = Boolean(discardContext);
               const ordinarySelectionAuthorized = serpentMode
                 ? ordinaryTurnActionAuthorized("serpent_spear_attack")
                 : ordinaryTurnPlayAuthorized;
@@ -6955,7 +6987,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
               setInspectOnlyHandCardId("");
               if (infoCard && infoCardContext === "private-hand") closeCardDetails(false);
               const costSelection = serpentMode || canRespond && responseSelectionUsesCards && responseSelectionMax > 1 || triggerResponse && triggerSelectionUsesCards && triggerSelectionMax > 1;
-              if (room.phase === "discard") setDiscardSelected((ids) => ids.includes(item.id) ? ids.filter((id) => id !== item.id) : ids.length < excessCards ? [...ids, item.id] : ids);
+              if (room.phase === "discard") toggleDiscardCard(item.id);
               else if (stauchnessChoiceActive) {
                 const key = stauchnessEligibleKeyByCardId.get(item.id);
                 if (key && triggerChoice === "discard_two") {
@@ -6982,10 +7014,11 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
                 ? ordinaryTurnActionAuthorized("serpent_spear_attack")
                 : ordinaryTurnPlayAuthorized;
               const activeSkillSelectionAuthorized = Boolean(activeSkillSelection && ordinaryTurnActionAuthorized("trigger"));
-              const discardSelectionAuthorized = room.phase === "discard" && currentActionOwnedByViewer && canUseAction(room.currentAction, "discard_cards");
+              const discardSelectionAuthorized = Boolean(discardContext);
               const maySelect = discardSelectionAuthorized || ordinarySelectionAuthorized || activeSkillSelectionAuthorized || responseCardSelectionReady || rescueDecisionReady;
               const skillModeCardDisabled = Boolean(activeSkillTargetSelection || wushengMode && !wushengEligibleCardIds.has(item.id) || longdanMode && !longdanEligibleCardIds.has(item.id) || activeSkillSelection && !activeSkillSelection.eligibleCardIds.includes(item.id));
-              const cardActionDisabled = !maySelect || skillModeCardDisabled || responseCardDisabled(item) || stauchnessCardDisabled;
+              const discardCardDisabled = Boolean(discardContext && !isSelected && discardSelected.length >= discardContext.required);
+              const cardActionDisabled = !maySelect || skillModeCardDisabled || responseCardDisabled(item) || stauchnessCardDisabled || discardCardDisabled;
               const inspectionAvailable = (room.status === "playing" || room.status === "finished") && cardActionDisabled && !isSelected;
               const inspectFocused = inspectionAvailable && inspectOnlyHandCardId === item.id;
               const actionDetailsSelected = selectedHandDetailsCard?.id === item.id;
