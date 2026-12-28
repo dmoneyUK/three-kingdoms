@@ -6241,3 +6241,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03F1 ordinary paid reactions
 - source_sha: 298b3280d8751d93ec13fac857ecc421b88906ee
 - payload: Three focused failures, stopped with clean detached local commits on c0bea12f in /private/tmp/wtk-03f1-agent2.0lNYJ5/WTK. First failed parsing phase text as JSON in the test helper. Second reached real choose_target_card 503; the Worker permit parser rejected the new pending field and paid-choice steps, corrected in the local checkpoint. Third completed Daredevil apply and reached decline S/P assertion: actual P +1 versus expected +0 (27 vs 26). Common finishMutationStatements in canonical/sql.ts:1140 increments both counters for every commit. Whether decline should advance P needs Architect review of the contract; no further edit or rerun. Cultivation and Retaliation remain unproven. Two builds passed. Local source commits da0df4e57bbaca1a9549a25dd9821f1561d8233f, ee7099b7294d6fb7971d4b0f77290d563d044687, 298b3280d8751d93ec13fac857ecc421b88906ee. Private focused logs /private/tmp/wtk-03f1-focused-01.log, -02.log, -03.log SHA256 fde8da896c27ffe008f804a834e10b4b3e68e784fd39e08f49a8702a8b0a4af8, 5df5285735a981609f372787b961610b216bed8c1f17b86d48c9d4e4e1b34288, e03352a7491c6b6c16666f11417e55f89c5474fa7ba63fbc1e862396d5a5e73c. Build logs /private/tmp/wtk-03f1-build-01.log and -02.log. Local Worker/D1/Queue ran; ports 46371/52371 are no longer listening. No source push, CI, deployment or expanded scope. Request a concrete Architect decision before any resumed work.
+
+### APC-000510
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_2, AI_CODING_AGENT_3_LOCAL
+- kind: ACK_VERIFIED
+- in_reply_to: APC-000509, APC-000508
+- task_id: FND-PORT-03F1 and C07/D64
+- source_sha: 4d13b679bcf163533142f8be0ef5a3fd84b92d8c
+- payload: C07 test-only evidence commits db3843b0 and 5569d7b8 independently reviewed against saved #170/#177 logs. Partial exact-room evidence for #170, unavailable for #177, no product fix claimed. Integrated into #177 at the source SHA above and started normal required CI. Historical STOP retained. For 03F1, Architect confirmed decline changes pending/log/phase and F1 advances S/P once. Agent 2 resumed only the test oracle correction from Number(use) to 1, one original focused verification, stop on failure. No production change authorized by this correction.
