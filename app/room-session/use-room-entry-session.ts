@@ -9,6 +9,7 @@ import { isLocalGreenDragonPostHint, isLocalGreenDragonSuccessor } from "./local
 import { isLocalTargetHandPostHint, isLocalTargetHandSuccessor, isLocalYinYangPostHint, isLocalYinYangSuccessor } from "./local-room-read-capability";
 import { isLocalDrawTwoNegation, isLocalDrawTwoPostHint, isLocalDrawTwoSuccessor, isLocalEightTrigramsPostHint, isLocalEightTrigramsResponsePostHint, isLocalEightTrigramsResponseSuccessor, isLocalEightTrigramsSuccessor, isLocalEightTrigramsWindow, isLocalGuoJiaPostHint, isLocalGuoJiaSuccessor, isLocalJijiangDamagePostHint, isLocalJijiangDamageSuccessor, isLocalJijiangDodge, isLocalJijiangDodgeSuccessor, isLocalLightningPostHint, isLocalLightningSuccessor, localRoomReadCapability, isLocalKirinPending, isLocalKirinPostHint, isLocalKirinSuccessor, isLocalBumperHarvestFinalHold, isLocalBumperHarvestSuccessor, localBumperHarvestFinalHoldIdentity, isLocalFrostPending, isLocalFrostPostHint, isLocalFrostSuccessor } from "./local-room-read-capability";
 import { isLocalAxePending, isLocalAxePostHint, isLocalAxeSuccessor } from "./local-room-read-capability";
+import { isLocalDyingPostHint, isLocalDyingWindowRead, ownsCanonicalDyingExpiry } from "./local-room-read-capability";
 import { resolveTestControllerHeroViewer, RoomCommandGateway, type RoomSessionView, type TestControllerHeroViewerReturn } from "./room-command-gateway";
 import { RoomSessionStore, useRoomActionClock, type RoomActionClock } from "./room-session-store";
 import { reducePublicGameHistory } from "./public-game-history";
@@ -123,6 +124,7 @@ export function useRoomEntrySession(): RoomEntrySession {
       allowLegacyDrawTwoRead: (candidate) => isLocalDrawTwoNegation(candidate ?? null),
       allowLegacyEightTrigramsRead: (candidate) => isLocalEightTrigramsWindow(candidate ?? null),
       allowLegacyHarvestRead: (candidate) => isLocalBumperHarvestFinalHold(candidate ?? null),
+      allowLegacyDyingRead: (candidate) => isLocalDyingWindowRead(candidate ?? null),
       canRefreshLocalJijiangDodgeFromPost: (current, candidate, view) => {
         const pair = roomSessionStore.getPairedSnapshot();
         return pair.room === current && view.active && Boolean(view.instance) && view.roomCode === current.code
@@ -136,6 +138,13 @@ export function useRoomEntrySession(): RoomEntrySession {
           && view.viewerId === current.meId && pair.sessionView.epoch === view.epoch
           && pair.sessionView.instance === view.instance && pair.sessionView.viewerId === view.viewerId
           && isLocalDrawTwoPostHint(current, candidate);
+      },
+      canRefreshLocalDyingFromPost: (current, candidate, view, action) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        return pair.room === current && view.active && Boolean(view.instance) && view.roomCode === current.code
+          && view.viewerId === current.meId && pair.sessionView.epoch === view.epoch
+          && pair.sessionView.instance === view.instance && pair.sessionView.viewerId === view.viewerId
+          && isLocalDyingPostHint(current, candidate, action);
       },
       canRefreshLocalGuoJiaFromPost: (current, candidate, view) => {
         const pair = roomSessionStore.getPairedSnapshot();
@@ -476,11 +485,12 @@ export function useRoomEntrySession(): RoomEntrySession {
   const refreshClock = useCallback(() => fetchRoom({ forceFresh: true, reason: "room-clock-recovery" }), [fetchRoom]);
   const { clock: actionClock } = useRoomActionClock(
     roomSessionStore, sessionView, refreshClock, localRoomReadCapability(room) === "local-coherent"
-      && (!(isLocalDrawTwoNegation(room) || isLocalBumperHarvestFinalHold(room)) || sessionView.instance !== null),
+      && (!(isLocalDrawTwoNegation(room) || isLocalDyingWindowRead(room))
+        || isLocalBumperHarvestFinalHold(room) || sessionView.instance !== null),
   );
 
   const advanceTimers = useCallback(() => sharedResponseExpiryAdvanceRef.current(), []);
-  useRoomDeadlineWatchers({ room, sessionView, pageVisible, actionClock, fetchRoom, advanceTimers });
+  useRoomDeadlineWatchers({ room, sessionView, sessionStore: roomSessionStore, pageVisible, actionClock, fetchRoom, advanceTimers });
 
   async function retryGameScreen() {
     return Boolean(await fetchRoom({ viewerId: sessionView.viewerId ?? room?.meId, forceFresh: true, reason: "game-screen-recovery" }));
@@ -517,10 +527,11 @@ export function useRoomEntrySession(): RoomEntrySession {
 
 /** The existing Home watchers retain their timers and recovery ownership. */
 export function useRoomDeadlineWatchers({
-  room, sessionView, pageVisible, actionClock, fetchRoom, advanceTimers,
+  room, sessionView, sessionStore, pageVisible, actionClock, fetchRoom, advanceTimers,
 }: {
   room: Room | null;
   sessionView: RoomSessionView;
+  sessionStore?: RoomSessionStore<Room>;
   pageVisible: boolean;
   actionClock: RoomActionClock<Room> | undefined;
   fetchRoom: RoomEntrySession["fetchRoom"];
@@ -672,6 +683,10 @@ export function useRoomDeadlineWatchers({
     };
     const isCurrent = () => {
       if (cancelled || sharedResponseExpiryWatcherRef.current !== watcher) return false;
+      const liveView = sessionStore?.getPairedSnapshot().sessionView;
+      if (validWindow.mode === "DYING_PEACH" && liveView && (!liveView.active
+        || liveView.roomCode !== sessionView.roomCode || liveView.viewerId !== sessionView.viewerId
+        || liveView.epoch !== sessionView.epoch || liveView.instance !== sessionView.instance)) return false;
       if (!actionClock) return true;
       const window = currentWindow();
       return window?.semantics === "PROVEN" && window.windowId === windowId && window.deadline === deadline;
@@ -713,6 +728,12 @@ export function useRoomDeadlineWatchers({
             // A bound instance and valid scoped clock come only from the
             // protected read. Legacy/unconfirmed sessions retain timer POSTs.
             const currentRoom = actionClock?.getRoom();
+            if (validWindow.mode === "DYING_PEACH") {
+              return ownsCanonicalDyingExpiry({
+                expected: validWindow, freshRoom: read.room, clockRoom: currentRoom ?? null,
+                session: sessionView, clock: actionClock?.read(),
+              });
+            }
             return Boolean(sessionView.instance && sessionView.viewerId && actionClock?.read()
               && currentRoom && currentRoom === read.room && currentRoom.code === roomCode
               && currentRoom.meId === sessionView.viewerId
@@ -756,7 +777,7 @@ export function useRoomDeadlineWatchers({
     };
   // The public window identity, not the selected viewer or action revision, owns this timer.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [actionClock, advanceTimers, roomCode, sessionView.active, sessionView.epoch, sessionView.instance, sessionView.viewerId, pageVisible, sharedWindow?.windowId, sharedWindow?.deadline, sharedWindow?.stage, fetchRoom]);
+  }, [actionClock, advanceTimers, roomCode, sessionView, sessionStore, pageVisible, sharedWindow?.windowId, sharedWindow?.deadline, sharedWindow?.stage, sharedWindow?.mode, sharedWindow?.requesterId, sharedWindow?.targetId, sharedWindow?.openedAt, sharedWindow?.expiryOwner, fetchRoom]);
 
   const negationDeadline = room?.pendingNegation?.deadline ?? 0;
   const negationWindowId = actionClock ? room?.currentAction?.negationWindowId : undefined;
