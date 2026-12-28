@@ -1,4 +1,4 @@
-import type { Card, EquipmentZone } from "../../../../../game/model";
+import type { Card } from "../../../../../game/model";
 import type { CanonicalSnapshot } from "../contracts";
 import { judgementRosterIsHumanOrControlledTest } from "./judgement-checkpoint";
 
