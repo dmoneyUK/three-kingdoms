@@ -1,6 +1,18 @@
 # WTK AI Player — Roadmap
 
-Revision R80 · Manager-owned · 2026-12-21
+## R82 · 2026-12-28 · Manager delivery record
+
+- **Main:** [#140](https://github.com/dmoneyUK/three-kingdoms/pull/140) delivers the selected Human/Test Guo Jia Legacy behavior; [#143](https://github.com/dmoneyUK/three-kingdoms/pull/143) delivers the selected Zhuge Liang Stargazing behavior. Their client counterparts are [#142](https://github.com/dmoneyUK/three-kingdoms/pull/142) and [#147](https://github.com/dmoneyUK/three-kingdoms/pull/147). These scoped deliveries do not close the full technical leaves or enable other modes. The [product scorecard](WTK_PRODUCT_DELIVERY_SCORECARD.md) owns current coverage and the [GPP status](GAME_PRODUCT_PLANNER_STATUS.md) records release observations.
+- **Current AI work:** the approved ordinary Human/Test lethal, rescue or decline, defeat or recovery behavior is being integrated through the actual shared DYING_PEACH window. The protected W11 → W07/W08/W09 → W12 and continuation must preserve priority, physical cards, private choices, receipts and ACK. The local rescue/defeat planner is an integration input, not a Main capability or a completed acceptance. The Manager reviews the combined behavior before a scoped PR; UX consumes the actual viewer-scoped interface when available.
+- **Next:** retain the existing isolated implementation and failure counts, resolve only the concrete integration issues, then review the exact source and focused evidence and use normal R7 PR/CI. Nested rescue, Bot/Work, migrations and activation remain outside this scope. Keep the three-failure/three-repair stop and preserve unrelated work.
+
+This record does not grant implementation or activation authority. Current Master §2.2, direct Owner decisions and the AI Design govern scope. The preceding [R81 feature-branch record](https://github.com/dmoneyUK/three-kingdoms/blob/5f5c90d7f3f696a6f09095204e460bb45d034c7a/docs/AI_PLAYER_ROADMAP.md) retains the earlier local evidence; its pending statuses are historical.
+
+---
+
+## Historical R80 record · 2026-12-21
+
+The following R80 record is historical. Its execution order, reservations, and counts describe that checkpoint only.
 
 ## R80 · Current execution order
 
