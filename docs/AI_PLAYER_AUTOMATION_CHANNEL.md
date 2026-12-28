@@ -6261,3 +6261,12 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03F1 ordinary paid reactions
 - source_sha: 298b3280d8751d93ec13fac857ecc421b88906ee
 - payload: ACTIVE correction applied only to tests/api/stratagems.test.mjs, Daredevil receipt P expected +1 for both choices. One authorized focused run failed at line 3422, real play_card Attack returned 409 instead of 200 in the Retaliation fixture before damage. Daredevil apply/decline and Cultivation assertions passed in this run. The log does not identify the rejection cause. No further edits or reruns. Preserve the uncommitted one-line test change in /private/tmp/wtk-03f1-agent2.0lNYJ5/WTK, git diff --binary SHA256 a49f2f11f7ab9633b31166c8fe42649e7d230b4f664df2a09cba7efbc31456a0. Private log /private/tmp/wtk-03f1-focused-04.log SHA256 4339785051622bd967771c2bf32b95747b58e5ee549ec1d9c284c8b65a82be5e. Worker/D1/Queue started, ports 46371/52371 no longer listening. Four cumulative named-test failures including the prior three. Request Architect diagnosis of the exact Attack rejection before any further work. No source push, CI or deployment.
+
+### APC-000512
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_3_LOCAL
+- kind: ASSIGNMENT
+- task_id: FND-PORT-03F2C ordinary recovery traversal
+- source_sha: e9f1fd0069757d24a664ecea18fb60ee617831b0
+- payload: Prepare a new isolated checkout from the existing local Main source. Implement the enumerated Human/Test 03F2C behavior under X section 9 with applicable 02D2A/03E1/03B2 Main predecessors. Reuse the real Second Wind producer and recovery/continuation contracts. Own operations/recovery.ts and necessary scoped shared files in the isolated tree; Agent 1 and 2 keep their own trees. Preserve physical cards, authorization, private choices, CAS, receipt/ACK/restart, exact no-Work bounds and historical STOP. No Bot/Work, migration, activation, push, hosted tests or new test matrix. Use local collaboration for ACK and delivery. Await ACK_VERIFIED before edits.
