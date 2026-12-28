@@ -485,8 +485,8 @@ export function useRoomEntrySession(): RoomEntrySession {
   const refreshClock = useCallback(() => fetchRoom({ forceFresh: true, reason: "room-clock-recovery" }), [fetchRoom]);
   const { clock: actionClock } = useRoomActionClock(
     roomSessionStore, sessionView, refreshClock, localRoomReadCapability(room) === "local-coherent"
-      && (!(isLocalDrawTwoNegation(room) || isLocalDyingWindowRead(room))
-        || isLocalBumperHarvestFinalHold(room) || sessionView.instance !== null),
+      && (!(isLocalDrawTwoNegation(room) || isLocalBumperHarvestFinalHold(room) || isLocalDyingWindowRead(room))
+        || sessionView.instance !== null),
   );
 
   const advanceTimers = useCallback(() => sharedResponseExpiryAdvanceRef.current(), []);
