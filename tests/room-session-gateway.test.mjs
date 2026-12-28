@@ -8,11 +8,12 @@ import { isLocalFrostPending, isLocalFrostPostHint, isLocalFrostSuccessor, isLoc
 import { isLocalGuoJiaLegacyPostHint, isLocalGuoJiaLegacySuccessor, isLocalGreenDragonPostHint, isLocalGreenDragonSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalStargazingPostHint, isLocalStargazingSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalYinYangPostHint, isLocalYinYangSuccessor } from "../app/room-session/local-room-read-capability.ts";
-import { isLocalTargetHandPostHint, isLocalTargetHandSuccessor } from "../app/room-session/local-room-read-capability.ts";
+import { isLocalTargetHandPostHint, isLocalTargetHandSuccessor, isLocalTargetPublicRead, isLocalTargetPublicPostHint, isLocalTargetPublicSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalAxePending, isLocalAxePostHint, isLocalAxeSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalDyingPostHint, isLocalDyingWindowRead, ownsCanonicalDyingExpiry } from "../app/room-session/local-room-read-capability.ts";
 import { runSharedResponseExpiryAttempt } from "../game/shared-response-expiry.ts";
 import { projectPublicJudgementPresentations } from "../game/public-judgement-presentation.ts";
+import { PRIVATE_HAND_REVEAL_DURATION_MS } from "../game/private-hand.js";
 import { reducePublicGameHistory } from "../app/room-session/public-game-history.ts";
 import {
   decideRoomReadResponse,
@@ -1083,7 +1084,7 @@ function v1Response({ status = 200, value = room(), headers = {}, onJson } = {})
   return response;
 }
 
-function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherentResult, retainLocalAxeResult, canRefreshLocalAxeFromPost, canWaitForLocalAxeRead, allowLegacyDrawTwoRead, allowLegacyDyingRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalDyingFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalEquipmentFromPost, canRefreshLocalTargetHandFromPost, canRefreshLocalYinYangFromPost, canRefreshLocalGreenDragonFromPost, canRefreshLocalGuoJiaLegacyFromPost, canRefreshLocalStargazingFromPost, canWaitForLocalEquipmentRead } = {}) {
+function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherentResult, retainLocalAxeResult, canRefreshLocalAxeFromPost, canWaitForLocalAxeRead, allowLegacyDrawTwoRead, allowLegacyDyingRead, allowLegacyTargetPublicRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalDyingFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalEquipmentFromPost, canRefreshLocalTargetHandFromPost, canRefreshLocalTargetPublicFromPost, retainLocalTargetPublicResult, canRefreshLocalYinYangFromPost, canRefreshLocalGreenDragonFromPost, canRefreshLocalGuoJiaLegacyFromPost, canRefreshLocalStargazingFromPost, canWaitForLocalEquipmentRead } = {}) {
   const steps = [];
   const requests = [];
   const roomCalls = [];
@@ -1107,6 +1108,7 @@ function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherent
     canWaitForLocalAxeRead,
     allowLegacyDrawTwoRead,
     allowLegacyDyingRead,
+    allowLegacyTargetPublicRead,
     canRefreshLocalJijiangDamageFromPost,
     canRefreshLocalDrawTwoFromPost,
     canRefreshLocalDyingFromPost,
@@ -1114,6 +1116,8 @@ function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherent
     canRefreshLocalEightTrigramsFromPost,
     canRefreshLocalEquipmentFromPost,
     canRefreshLocalTargetHandFromPost,
+    canRefreshLocalTargetPublicFromPost,
+    retainLocalTargetPublicResult,
     canRefreshLocalYinYangFromPost,
     canRefreshLocalGreenDragonFromPost,
     canRefreshLocalGuoJiaLegacyFromPost,
@@ -2471,6 +2475,93 @@ test("local target hand choices publish only the authorized public discard or pr
       assert.equal(h.roomCalls.length, before + 1);
       assert.equal(h.store.getSnapshot().actionRevision, "resumed");
       assert.ok(h.store.getClockSnapshot());
+    }
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else delete globalThis.document;
+  }
+});
+
+test("local public target choices publish only the selected movement from a fresh scoped read", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { body: { dataset: { wtkLocalRoomRead: "v1" } } } });
+  try {
+    for (const [kind, zone] of [["Dismantle", "equipment"], ["Steal", "judgement"]]) {
+      const card = { id: "selected", kind: zone === "equipment" ? "FrostSword" : "Lightning", suit: "♠", rank: "A" };
+      const rootCard = { id: "root-card", kind, suit: "♥", rank: "5" };
+      const rootEvent = { type: "card", id: "root", resolutionId: "resolution", action: "play", card: rootCard };
+      const identity = { interactionId: "interaction", rootFrameId: "frame", checkpointId: "checkpoint", presentationRevision: 2 };
+      const root = { semantics: "PROVEN", action: "STRATAGEM", cardKind: kind, sourceId: "source", targetId: "target",
+        rootEventId: "root", interactionId: "interaction", rootFrameId: "frame", activeFrameId: "frame", checkpointId: "checkpoint", presentationRevision: 2 };
+      const scene = { semantics: "PROVEN", stage: "SETTLEMENT", interactionId: "interaction", rootFrameId: "frame", activeFrameId: "frame",
+        checkpointId: "checkpoint", presentationRevision: 2, sourceId: "source", activeSourceId: "source", decisionActorId: "source",
+        activeResolverId: "source", targetIds: ["target"], activeTargetIds: ["target"], continuity: { relation: "ROOT_FRAME" } };
+      const players = [{ id: "source", name: "Source", alive: true, equipmentCards: [], judgementCards: [] },
+        { id: "target", name: "Target", alive: true, equipmentCards: zone === "equipment" ? [card] : [], judgementCards: zone === "judgement" ? [card] : [] }];
+      const current = room("ABCDE", "source", { isTestRoom: true, isTestController: true, phase: "response", players,
+        actionRevision: "choice", timeline: [rootEvent], pendingTargetCard: { kind: "target_card", sourceId: "source", actorId: "source", targetId: "target", cardKind: kind },
+        currentAction: { version: 3, kind: "target_card", actorId: "source", legalActions: ["choose_target_card"],
+          targetCardSelection: { targetId: "target", eligibleKeys: [card.id] } }, presentationSnapshot: { identity, interaction: scene, rootAction: root } });
+      const proof = { semantics: "PROVEN", eventId: "settlement", rootEventId: "root", rootResolutionId: "resolution", sourceId: "source", targetId: "target",
+        sourceZone: zone, affectedCardOwnerId: zone === "equipment" ? "target" : null, affectedCardFace: card,
+        destinationZone: kind === "Steal" ? "hand" : "discard", destinationOwnerId: kind === "Steal" ? "source" : null,
+        outcome: kind === "Steal" ? "STEAL_RESOLVED" : "DISMANTLE_RESOLVED",
+        ...(kind === "Dismantle" ? { rootInteractionId: "interaction", rootFrameId: "frame", rootPhysicalCard: rootCard, resultingCardKind: kind } : {}) };
+      const settlement = kind === "Dismantle" ? { type: "card", id: "settlement", action: "discard", actorId: "target", resolutionId: "resolution", card,
+        publicZoneTransitions: [{ semantics: "PROVEN", visibility: "PUBLIC", eventId: "settlement", sourceEventId: "settlement", rootEventId: "root",
+          physicalCardId: card.id, from: { zone: "EQUIPMENT", ownerId: "target" }, to: { zone: "DISCARD", ownerId: null } }] }
+        : { type: "message", id: "settlement", actorId: "source", resolutionId: "resolution", message: "Transferred" };
+      const transfer = { type: "card", id: "transfer", action: "gain", presentation: false, privateToPlayerId: "source", card,
+        privateHandTransfer: { semantics: "PRIVATE_PROVEN", transferId: "transfer", cardId: card.id, recipientId: "source", sourceZone: zone,
+          sourcePlayerId: "target", destinationZone: "hand", rootEventId: "root", rootResolutionId: "resolution", committedAt: wireNow,
+          revealUntil: wireNow + PRIVATE_HAND_REVEAL_DURATION_MS } };
+      const successor = { ...current, phase: "play", actionRevision: "resumed", currentAction: { version: 3, kind: "turn", actorId: "source" },
+        players: [players[0], { ...players[1], equipmentCards: [], judgementCards: [] }], myHand: kind === "Steal" ? [card] : [],
+        timeline: [rootEvent, settlement, ...(kind === "Steal" ? [transfer] : [])],
+        presentationSnapshot: { dismantleSettlements: kind === "Dismantle" ? [proof] : [], stealSettlements: kind === "Steal" ? [proof] : [] } };
+      const intent = { zone, cardId: card.id };
+      assert.equal(isLocalTargetPublicRead(current), true);
+      assert.equal(isLocalTargetPublicSuccessor(current, successor, intent), true);
+      assert.equal(isLocalTargetPublicSuccessor(current, { ...successor, meId: "other" }, intent), false);
+      assert.equal(isLocalTargetPublicSuccessor(current, successor, { ...intent, cardId: "other" }), false);
+      if (kind === "Steal") assert.equal(isLocalTargetPublicSuccessor(current, { ...successor, timeline: [rootEvent, settlement] }, intent), false);
+      const h = v1Harness({ readCapability: (candidate) => {
+        const value = candidate ?? h.store.getSnapshot();
+        return localRoomReadCapability(value) ?? (isLocalTargetPublicRead(value) ? "local-coherent" : undefined);
+      }, allowLegacyTargetPublicRead: isLocalTargetPublicRead,
+      canRefreshLocalTargetPublicFromPost: (before, after, _view, selected) => isLocalTargetPublicPostHint(before, after, selected),
+      retainLocalTargetPublicResult: (after, _view, selected) => isLocalTargetPublicSuccessor(h.store.getSnapshot(), after, selected) });
+      h.queue(json(current));
+      assert.ok(await h.gateway.restoreSavedSession());
+      h.queue(v1Response({ value: current }));
+      const unbound = h.store.getSnapshot();
+      assert.equal(await h.gateway.command({ action: "choose_target_card", name: "Player One", code: "ABCDE", room: unbound,
+        extra: { targetCardZone: zone, targetCardId: card.id } }), false);
+      assert.equal(h.requests.at(-1).method, "GET");
+      assert.ok(h.store.getPairedSnapshot().sessionView.instance, "the probe must bind the current instance");
+      const before = h.store.getSnapshot(), count = h.roomCalls.length, fresh = deferred(), recovery = deferred();
+      h.queue(json({ room: successor }), () => fresh.promise, () => recovery.promise);
+      const command = h.gateway.command({ action: "choose_target_card", name: "Player One", code: "ABCDE", room: before,
+        extra: { targetCardZone: zone, targetCardId: card.id } });
+      await nextTurn();
+      assert.equal(h.store.getSnapshot(), before);
+      assert.equal(h.roomCalls.length, count);
+      assert.deepEqual([h.requests.at(-1).mode, h.requests.at(-1).tag], ["v1", null]);
+      if (kind === "Dismantle") {
+        const finished = { ...successor, status: "finished", phase: "finished", actionRevision: "finished", currentAction: null, presentationSnapshot: null };
+        fresh.resolve(v1Response({ value: finished }));
+        await nextTurn();
+        assert.equal(h.store.getSnapshot(), null, "the unproved response must not publish");
+        assert.equal(h.roomCalls.length, count);
+        assert.deepEqual([h.requests.at(-1).method, h.requests.at(-1).mode], ["GET", null]);
+        recovery.resolve(json({ ...finished, actionRevision: "fresh-finished" }));
+      } else {
+        fresh.resolve(v1Response({ value: successor }));
+      }
+      assert.equal(await command, true);
+      assert.equal(h.roomCalls.length, count + 1);
+      assert.equal(h.store.getSnapshot().actionRevision, kind === "Dismantle" ? "fresh-finished" : "resumed");
+      if (kind === "Steal") assert.ok(h.store.getClockSnapshot());
     }
   } finally {
     if (previous) Object.defineProperty(globalThis, "document", previous);
