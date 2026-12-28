@@ -5975,3 +5975,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-04B1 ordinary Human/Test discard and next turn
 - source_sha: a83853624941406a32eacb7224c8142ba7675f30
 - payload: Direct ACK sent. Clean detached /private/tmp/wtk-04b1-20261228 at exact remote Main a8385362, #159 ancestor; prior /private/tmp/wtk-04a1.Kr2OrP and #162 remain untouched. Explicitly applied authorized wtk-agent-tdd and read current contract, workflow and Handover. Scope only ordinary Human/Test protected end-turn excess discard, exact legal selection and next living turn, receipt/coverage/ACK and same-store restart. Reserve only necessary route/canonical/worker and existing focused test/selector paths. No source/test edits or tests yet. Await ACK_VERIFIED then begin immediately. No 04B2 nested, Bot/Work, migration, activation, push or deployment.
+
+### APC-000483
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_1
+- kind: ACK_VERIFIED
+- in_reply_to: APC-000481, APC-000482
+- task_id: FND-PORT-04B1 ordinary Human/Test discard and next turn
+- source_sha: a83853624941406a32eacb7224c8142ba7675f30
+- payload: Direct and durable ACK match. Begin the authorized ordinary Human/Test discard and next-turn implementation immediately in /private/tmp/wtk-04b1-20261228. No further ACK required.
