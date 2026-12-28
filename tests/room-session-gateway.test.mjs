@@ -6,6 +6,7 @@ import { RoomSessionStore } from "../app/room-session/room-session-store.ts";
 import { estimateRoomClock } from "../app/room-session/room-clock.ts";
 import { isLocalFrostPending, isLocalFrostPostHint, isLocalFrostSuccessor, isLocalDrawTwoPostHint, isLocalDrawTwoSuccessor, isLocalEightTrigramsPostHint, isLocalEightTrigramsResponsePostHint, isLocalEightTrigramsResponseSuccessor, isLocalEightTrigramsSuccessor, isLocalJijiangDamagePostHint, isLocalJijiangDamageSuccessor, isLocalJijiangDodgeSuccessor, isLocalLightningPostHint, isLocalLightningSuccessor, localRoomReadCapability, isLocalKirinPending, isLocalKirinPostHint, isLocalKirinSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalGuoJiaLegacyPostHint, isLocalGuoJiaLegacySuccessor, isLocalGreenDragonPostHint, isLocalGreenDragonSuccessor } from "../app/room-session/local-room-read-capability.ts";
+import { isLocalStargazingPostHint, isLocalStargazingSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalYinYangPostHint, isLocalYinYangSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalTargetHandPostHint, isLocalTargetHandSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalAxePending, isLocalAxePostHint, isLocalAxeSuccessor } from "../app/room-session/local-room-read-capability.ts";
@@ -1080,7 +1081,7 @@ function v1Response({ status = 200, value = room(), headers = {}, onJson } = {})
   return response;
 }
 
-function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherentResult, retainLocalAxeResult, canRefreshLocalAxeFromPost, canWaitForLocalAxeRead, allowLegacyDrawTwoRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalEquipmentFromPost, canRefreshLocalTargetHandFromPost, canRefreshLocalYinYangFromPost, canRefreshLocalGreenDragonFromPost, canRefreshLocalGuoJiaLegacyFromPost, canWaitForLocalEquipmentRead } = {}) {
+function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherentResult, retainLocalAxeResult, canRefreshLocalAxeFromPost, canWaitForLocalAxeRead, allowLegacyDrawTwoRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalEquipmentFromPost, canRefreshLocalTargetHandFromPost, canRefreshLocalYinYangFromPost, canRefreshLocalGreenDragonFromPost, canRefreshLocalGuoJiaLegacyFromPost, canRefreshLocalStargazingFromPost, canWaitForLocalEquipmentRead } = {}) {
   const steps = [];
   const requests = [];
   const roomCalls = [];
@@ -1112,6 +1113,7 @@ function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherent
     canRefreshLocalYinYangFromPost,
     canRefreshLocalGreenDragonFromPost,
     canRefreshLocalGuoJiaLegacyFromPost,
+    canRefreshLocalStargazingFromPost,
     canWaitForLocalEquipmentRead,
     storage: () => storage,
     now: () => wall,
@@ -2602,6 +2604,57 @@ test("local Guo Jia Legacy uses the viewer's clocked private distribution and re
       assert.ok(h.store.getClockSnapshot());
     }
     assert.equal(h.store.getSnapshot().myHand[0].id, card.id);
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else delete globalThis.document;
+  }
+});
+
+test("local Stargazing uses the viewer's clocked private reorder and resumes", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { body: { dataset: { wtkLocalRoomRead: "v1" } } } });
+  try {
+    const cards = ["A", "2", "3", "4"].map((rank) => ({ id: `deck-${rank}`, kind: "Attack", suit: "♠", rank }));
+    const players = [{ id: "zhuge", name: "Zhuge", hero: "zhuge-liang", seat: 0, alive: true, isTestPlayer: true },
+      ...[1, 2, 3].map((seat) => ({ id: `p${seat}`, name: `P${seat}`, seat, alive: true, isTestPlayer: true }))];
+    const choice = room("ABCDE", "zhuge", { isTestRoom: true, isTestController: true, isMyTurn: true, isMyAction: true,
+      turnSeat: 0, phase: "response", players, actionRevision: "choice", myHand: [],
+      currentAction: { version: 3, kind: "trigger", actorId: "zhuge", triggerEvent: "turn_start", legalActions: ["trigger", "decline_trigger"],
+        triggerOptions: [{ effectId: "zhuge_liang_stargazing", label: "Stargazing", selection: null }] } });
+    const reorder = { ...choice, actionRevision: "reorder", currentAction: { version: 3, kind: "deck_reorder", actorId: "zhuge",
+      legalActions: ["trigger"], deckReorder: { cards, minTop: 0, maxTop: 4 } } };
+    const resumed = { ...choice, phase: "draw", actionRevision: "draw", currentAction: { version: 3, kind: "turn", actorId: "zhuge", legalActions: [] } };
+    assert.equal(localRoomReadCapability(choice), "local-coherent");
+    assert.equal(localRoomReadCapability(reorder), "local-coherent");
+    assert.equal(localRoomReadCapability({ ...reorder, meId: "p1" }), undefined);
+    assert.equal(localRoomReadCapability({ ...reorder, currentAction: { ...reorder.currentAction,
+      deckReorder: { ...reorder.currentAction.deckReorder, cards: [cards[0], cards[0], ...cards.slice(2)] } } }), undefined);
+    assert.equal(isLocalStargazingPostHint(choice, choice, "decline_trigger", undefined), true);
+    assert.equal(isLocalStargazingSuccessor(choice, resumed), true);
+    assert.equal(isLocalStargazingSuccessor(reorder, resumed), true);
+    assert.equal(isLocalStargazingSuccessor(reorder, { ...resumed, meId: "p1" }), false);
+    const h = v1Harness({ readCapability: (candidate) => localRoomReadCapability(candidate ?? h.store.getSnapshot()),
+      canRefreshLocalStargazingFromPost: (before, after, _view, action, provider) => isLocalStargazingPostHint(before, after, action, provider),
+      retainLocalCoherentResult: (candidate) => isLocalStargazingSuccessor(h.store.getSnapshot(), candidate) });
+    h.queue(json(choice)); assert.ok(await h.gateway.restoreSavedSession());
+    h.queue(v1Response({ value: choice })); assert.ok(await h.gateway.refresh());
+    for (const [provider, successor] of [["zhuge_liang_stargazing", reorder], ["private_deck_reorder", resumed]]) {
+      const before = h.store.getSnapshot(), count = h.roomCalls.length, fresh = deferred();
+      h.queue(json({ room: { ...before, meId: "p1" } }), () => fresh.promise);
+      const command = h.gateway.command({ action: "trigger", name: "Zhuge", code: "ABCDE", room: before,
+        extra: { providerId: provider, ...(provider === "private_deck_reorder" ? { topCardIds: [cards[0].id], bottomCardIds: cards.slice(1).map((card) => card.id) } : {}) } });
+      await nextTurn();
+      try {
+        assert.equal(h.store.getSnapshot(), before);
+        assert.equal(h.roomCalls.length, count);
+        assert.equal(h.store.getClockSnapshot(), null);
+        assert.deepEqual([h.requests.at(-1).mode, h.requests.at(-1).tag], ["v1", null]);
+      } finally { fresh.resolve(v1Response({ value: successor })); }
+      assert.equal(await command, true);
+      assert.equal(h.roomCalls.length, count + 1);
+      assert.ok(h.store.getClockSnapshot());
+    }
+    assert.equal(h.store.getSnapshot().phase, "draw");
   } finally {
     if (previous) Object.defineProperty(globalThis, "document", previous);
     else delete globalThis.document;
