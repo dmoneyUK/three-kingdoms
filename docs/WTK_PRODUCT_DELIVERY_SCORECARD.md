@@ -1,6 +1,6 @@
 # WTK 产品交付清单与进度
 
-**R2 · 2026-12-28 · 基线 Main 5d15a2c4**
+**R2 · 2026-12-28 · 基线 Main d6965102**
 
 本清单衡量现有 Master 路线图的独立交付结果。原 53 个 AI 和 19 个 UX 技术项仍作为设计与执行合同，不再用其整项关闭数代表产品进度。清单把已交付的有限行为和剩余范围分开，技术项映射见文末。
 
@@ -67,10 +67,10 @@ R1 的 31.6% 是整项完成率。R2 新增覆盖率，展示整项尚未关闭�
 | UX-04 | **房间实例与请求隔离**。切换房间或身份时清除旧实例状态、忽略旧请求结果，已接入的条件读取与写屏障保持一致。 | 已合入 | [#48](https://github.com/dmoneyUK/three-kingdoms/pull/48) [#58](https://github.com/dmoneyUK/three-kingdoms/pull/58) |
 | UX-05 | **完整授权读取批次**。实际授权的元数据和完整画面在同一请求范围内一致，变更时按原边界重读，不泄露其他座位。 | 推进中 | [#88](https://github.com/dmoneyUK/three-kingdoms/pull/88) 仅覆盖限定大厅。补齐其余实际读取、权限与批次场景。 |
 | UX-06 | **游戏画面投影与安全缓存**。进行中的授权画面与原展示一致，缓存仅在完整当前权限与版本成立时复用，否则读取新画面。 | 推进中 | [#86](https://github.com/dmoneyUK/three-kingdoms/pull/86) [#88](https://github.com/dmoneyUK/three-kingdoms/pull/88) 已覆盖 fresh 与限定大厅。其余游戏场景按实际写入版本和授权覆盖推进。 |
-| UX-07 | **其余私有展示与计时**。后续真实技能、判定和救援的私牌、到牌提示与倒计时遵循对应房间及当前选择。 | 推进中 | [#142](https://github.com/dmoneyUK/three-kingdoms/pull/142) 已覆盖限定郭嘉遗计私牌到达与授权时钟续读；[#147](https://github.com/dmoneyUK/three-kingdoms/pull/147) 已覆盖限定诸葛亮观星私有排序与 Draw 续读。其余私牌到达、救援和计时范围仍待完成，不重复计分。 |
+| UX-07 | **其余私有展示与计时**。后续真实技能、判定和救援的私牌、到牌提示与倒计时遵循对应房间及当前选择。 | 推进中 | [#142](https://github.com/dmoneyUK/three-kingdoms/pull/142) 已覆盖限定郭嘉遗计私牌到达与授权时钟续读；[#147](https://github.com/dmoneyUK/three-kingdoms/pull/147) 已覆盖限定诸葛亮观星私有排序与 Draw 续读。[#161](https://github.com/dmoneyUK/three-kingdoms/pull/161) 已覆盖普通 Human/Test 受保护救援的授权时钟续读；其余私牌到达与救援范围仍待完成。 |
 | UX-08 | **真实进行中房间的条件刷新**。受支持的游戏画面在真实请求中完成 200/304、权限变化、写后刷新与实例隔离。 | 待前置 | [#94](https://github.com/dmoneyUK/three-kingdoms/pull/94) 已覆盖限定大厅，[#108](https://github.com/dmoneyUK/three-kingdoms/pull/108) 已覆盖选定激将出闪后的授权刷新，[#116](https://github.com/dmoneyUK/three-kingdoms/pull/116) 已覆盖选定激将不出闪后的伤害续读。[#111](https://github.com/dmoneyUK/three-kingdoms/pull/111) 已覆盖选定无中生有续读，[#118](https://github.com/dmoneyUK/three-kingdoms/pull/118) 已覆盖选定郭嘉判定取牌续读。[#123](https://github.com/dmoneyUK/three-kingdoms/pull/123) 已覆盖选定闪电、八卦及麒麟弓的授权时钟续读。[#130](https://github.com/dmoneyUK/three-kingdoms/pull/130) 已覆盖选定寒冰剑防止或拒绝后的授权续读。[#134](https://github.com/dmoneyUK/three-kingdoms/pull/134) 已覆盖选定贯石斧支付或拒绝后的授权续读。[#138](https://github.com/dmoneyUK/three-kingdoms/pull/138) 已覆盖选定拆迁、偷取手牌及雌雄双股剑的授权续读。[#139](https://github.com/dmoneyUK/three-kingdoms/pull/139) 已覆盖选定青龙偃月刀跟随或放弃后的授权续读。其他进行中场景与条件刷新、权限和实例隔离仍待联调。 |
 | UX-09 | **共享窗口由服务器可靠结束**。已覆盖的共享响应、五谷牌池与无懈窗口到期后由正确一方推进，旧客户端不重复提交。 | 推进中 | [#106](https://github.com/dmoneyUK/three-kingdoms/pull/106) 已合入选定无中生有到期的服务器处理。[#127](https://github.com/dmoneyUK/three-kingdoms/pull/127) 已覆盖选定五谷丰登最终结果的客户端保留与续读；其余窗口按实际覆盖处理。 |
-| UX-10 | **救援与摸牌计时兼容**。濒死、强制选择和普通摸牌在有真实服务器替代时才调整旧计时路径，仍需人工选择的保持可用。 | 待前置 | 保留要求继续存在的计时路径，完成实际可替代范围后再退休。 |
+| UX-10 | **救援与摸牌计时兼容**。濒死、强制选择和普通摸牌在有真实服务器替代时才调整旧计时路径，仍需人工选择的保持可用。 | 推进中 | [#161](https://github.com/dmoneyUK/three-kingdoms/pull/161) 已覆盖普通受保护救援的时钟所有权与授权续读。其余救援、强制选择和普通摸牌计时仍待完成。 |
 | UX-11 | **完整浏览器与设备验收**。实际房间组合覆盖所选游戏路径的读取、呈现、切换与恢复，记录保留路径和待 Owner 设备验收范围。 | 待前置 | 按真实可用的服务器与客户端组合完成浏览器联调，设备结论由 Owner 另行确认。 |
 
 ## 固定场景覆盖表
@@ -100,10 +100,10 @@ R1 的 31.6% 是整项完成率。R2 新增覆盖率，展示整项尚未关闭�
 | AI-27 | — | 按授权环境启用已覆盖能力并可安全回退 | 0/1 |
 | UX-05 | [限定大厅同次授权读取](https://github.com/dmoneyUK/three-kingdoms/pull/88) | 实际游戏读取的元数据与画面一致、权限变更后重读 | 1/2 |
 | UX-06 | — | 进行中授权画面与原展示一致 / 进行中画面仅在当前权限与版本匹配时复用 | 0/2 |
-| UX-07 | — | 其余技能与判定的私牌到达及计时（[#142](https://github.com/dmoneyUK/three-kingdoms/pull/142) 已覆盖限定郭嘉遗计，[#147](https://github.com/dmoneyUK/three-kingdoms/pull/147) 已覆盖限定观星私有排序与续读） / 救援等后继的私有展示与计时 | 0/2 |
+| UX-07 | — | 其余技能与判定的私牌到达及计时（[#142](https://github.com/dmoneyUK/three-kingdoms/pull/142) 已覆盖限定郭嘉遗计，[#147](https://github.com/dmoneyUK/three-kingdoms/pull/147) 已覆盖限定观星私有排序与续读） / 救援等后继的私有展示与计时（[#161](https://github.com/dmoneyUK/three-kingdoms/pull/161) 仅覆盖普通受保护救援） | 0/2 |
 | UX-08 | [激将出闪续读](https://github.com/dmoneyUK/three-kingdoms/pull/108) / [激将伤害续读](https://github.com/dmoneyUK/three-kingdoms/pull/116) / [无中生有续读](https://github.com/dmoneyUK/three-kingdoms/pull/111) / [郭嘉判定取牌续读](https://github.com/dmoneyUK/three-kingdoms/pull/118) | 进行中房间的条件刷新、权限与实例隔离 / 其余受支持游戏路径的写后刷新与恢复，其中 [#123](https://github.com/dmoneyUK/three-kingdoms/pull/123) 已覆盖选定闪电、八卦与麒麟弓，[#130](https://github.com/dmoneyUK/three-kingdoms/pull/130) 已覆盖选定寒冰剑，[#134](https://github.com/dmoneyUK/three-kingdoms/pull/134) 已覆盖选定贯石斧，[#138](https://github.com/dmoneyUK/three-kingdoms/pull/138) 已覆盖选定拆迁、偷取手牌及雌雄双股剑，[#139](https://github.com/dmoneyUK/three-kingdoms/pull/139) 已覆盖选定青龙偃月刀，整组尚未完成 | 4/6 |
 | UX-09 | [选定无中生有无懈窗口由服务器到期](https://github.com/dmoneyUK/three-kingdoms/pull/106) | 其余共享响应由正确一方结束 / 五谷牌池到期与收尾（[#127](https://github.com/dmoneyUK/three-kingdoms/pull/127) 已覆盖选定最终结果保留与续读，其他到期路径仍待完成） / 其余无懈窗口由正确一方结束 | 1/4 |
-| UX-10 | — | 救援计时兼容 / 强制选择计时兼容 / 普通摸牌计时兼容 | 0/3 |
+| UX-10 | — | 救援计时兼容（[#161](https://github.com/dmoneyUK/three-kingdoms/pull/161) 已覆盖普通受保护救援，其余救援路径仍待完成） / 强制选择计时兼容 / 普通摸牌计时兼容 | 0/3 |
 | UX-11 | — | 真实浏览器游戏组合与待设备验收范围交付 | 0/1 |
 
 表内分数仅反映固定场景覆盖。整项关闭仍以原行全部范围和独立验收为准。维护、重试和重复证据不新增覆盖分。
