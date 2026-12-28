@@ -935,6 +935,45 @@ registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: creates a canonical lobby 
   assert.equal(query(`SELECT COUNT(*) FROM bot_room_scheduler WHERE room_id=${quote(roomId)}`), "0");
 });
 
+registerProtectedRuntimeTest("FND-PORT-04C1 PROTECTED: idle lobby closes once through its canonical receipt", async () => {
+  async function createAt(now) {
+    const response = await fetch(`${baseUrl}/__test/canonical`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "create-protected-lobby", hostName: "Idle Host", now }),
+    });
+    assert.equal(response.status, 201, protectedApiStatusDiagnostic("create idle fixture", response));
+    const data = await response.json();
+    return data;
+  }
+  async function expire({ room, token }) {
+    const response = await fetch(`${baseUrl}/api/rooms`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "expire_inactive_room", code: room.code, token }),
+    });
+    assert.equal(response.status, 200, protectedApiStatusDiagnostic("expire idle fixture", response));
+    const data = await response.json();
+    return data.room;
+  }
+  const fresh = await createAt(Date.now());
+  assert.equal((await expire(fresh)).status, "lobby", "a fresh lobby remains active");
+  const idle = await createAt(Date.now() - 300_001);
+  const roomId = query(`SELECT id FROM rooms WHERE code=${quote(idle.room.code)}`);
+  const closed = await expire(idle);
+  assert.equal(closed.status, "finished");
+  assert.equal(closed.phase, "finished");
+  assert.equal(closed.pending, null);
+  const state = () => query(`SELECT scheduling_revision||':'||projection_revision||':'||reserved_high||':'||sealed_through||':'||acked_through FROM canonical_room_control WHERE room_uuid=${quote(roomId)}`);
+  const after = state();
+  assert.equal(after, "2:2:1:1:1", "one closure is committed and acknowledged");
+  const auditCount = () => query(`SELECT COUNT(*) FROM game_audit WHERE room_id=${quote(roomId)} AND event_type='room_idle_expired'`);
+  assert.equal(auditCount(), "1", "the closure has one audit marker");
+  assert.equal((await expire(idle)).status, "finished");
+  assert.equal(state(), after, "a terminal retry does not create another mutation");
+  assert.equal(auditCount(), "1", "a terminal retry does not repeat the audit");
+  assert.equal(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(roomId)}`), "0");
+  assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(roomId)}`), "0");
+});
+
 registerProtectedRuntimeTest("FND-PORT-01A PROTECTED: joins a canonical lobby through its atomic writer", async () => {
   const createdResponse = await fetch(`${baseUrl}/__test/canonical`, {
     method: "POST", headers: { "content-type": "application/json" },

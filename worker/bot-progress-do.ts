@@ -2019,6 +2019,12 @@ export class BotProgressAlarm {
       || lastPermit?.operationKind === "f1.w12.continue" && dyingOwner
         && control.scheduling_revision === dyingOwner.observedS + 1 && control.projection_revision === dyingOwner.observedP + 1
       || lastPermit?.operationKind === "f1.w06.paid_hand_loss_restore" && previous.kind === "w05_paid_hand_loss");
+    const idleExpiryCommit = exactCommit && lastPermit?.operationKind === "f1.w14.idle_expiry";
+    const exactIdleExpiryTerminal = snapshot.room.status === "finished" && snapshot.room.phase === "finished"
+      && snapshot.room.pending_json === null && snapshot.work.length === 0 && snapshot.scheduler === null;
+    if (idleExpiryCommit && exactIdleExpiryTerminal || !lastPermit && previous.kind === "w14_finished"
+      && previous.schedulingRevision === control.scheduling_revision
+      && previous.projectionRevision === control.projection_revision && exactIdleExpiryTerminal) coverageKind = "w14_finished";
     const sameDyingCoverage = previous.schedulingRevision === control.scheduling_revision
       && previous.projectionRevision === control.projection_revision;
     if (dyingObligation || directDying || dyingHandLoss) {

@@ -17,7 +17,7 @@ import { MAX_AVAILABLE_CLASSIC_PLAYERS, MAX_BOT_DEMO_ACTIVE_ROOMS, MAX_BOT_SEATS
 import { IMPLEMENTED_STANDARD_HEROES } from "../../../../game/heroes";
 
 const ROOM_COLUMNS = [
-  "id", "code", "host_player_id", "status", "max_players", "created_at", "turn_seat", "turn_epoch",
+  "id", "code", "host_player_id", "status", "max_players", "created_at", "last_activity_at", "turn_seat", "turn_epoch",
   "turn_start_public_sequence", "phase", "deck_json", "discard_json", "log_json", "pending_json",
   "shared_response_commit_id", "skill_state_json", "causal_envelope_json", "test_room",
   "test_hand_preset_json", "test_hand_config_revision", "write_protocol",
@@ -30,7 +30,7 @@ const PLAYER_COLUMNS = [
 ] as const;
 
 const ROOM_VALUES = (room: CanonicalRoomRow): readonly (string | number | null)[] => [
-  room.id, room.code, room.host_player_id, room.status, room.max_players, room.created_at, room.turn_seat,
+  room.id, room.code, room.host_player_id, room.status, room.max_players, room.created_at, room.last_activity_at, room.turn_seat,
   room.turn_epoch, room.turn_start_public_sequence, room.phase, room.deck_json, room.discard_json,
   room.log_json, room.pending_json, room.shared_response_commit_id, room.skill_state_json,
   room.causal_envelope_json, room.test_room, room.test_hand_preset_json, room.test_hand_config_revision,
@@ -111,7 +111,17 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
   const extra: (string | number | null)[] = [];
   let operation = "";
 
-  if (input.kind === "w10_judgement_step") {
+  if (input.kind === "w14_idle_expiry") {
+    extra.push(input.actorId, input.tokenHash, input.now - 300_000);
+    operation = `r.write_protocol = 1 AND r.status IN ('lobby', 'playing') AND (r.phase IS NULL OR r.phase <> 'resolving')
+      AND (CASE WHEN r.last_activity_at > 0 THEN r.last_activity_at ELSE r.created_at END) <= ?${next + 2}
+      AND EXISTS(SELECT 1 FROM players actor WHERE actor.room_id = r.id AND actor.id = ?${next}
+        AND actor.token_hash = ?${next + 1} AND ((actor.controller_type = 'human' AND actor.is_test_player = 0)
+          OR (r.test_room = 1 AND actor.controller_type = 'test' AND actor.is_test_player = 1)))
+      AND NOT EXISTS(SELECT 1 FROM players p WHERE p.room_id = r.id AND p.controller_type = 'bot')
+      AND NOT EXISTS(SELECT 1 FROM bot_work w WHERE w.room_id = r.id)
+      AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = r.id)`;
+  } else if (input.kind === "w10_judgement_step") {
     extra.push(input.actorId, input.tokenHash, input.expectedPendingJson);
     operation = `r.status = 'playing' AND r.write_protocol = 1 AND r.phase ${input.step === "open" ? "LIKE 'draw%'" : "= 'response'"}
       AND r.pending_json IS ?${next + 2}
@@ -1155,7 +1165,30 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
   } else if (input.kind === "w08_window_claim" || input.kind === "w09_window_settle") {
     statements.push(...settledWindowSubmissionSnapshotStatements(snapshot, permit, input));
   }
-  if (input.kind === "w03_start_heroes") {
+  if (input.kind === "w14_idle_expiry") {
+    statements.push(spec(`UPDATE rooms SET status = 'finished', phase = 'finished', pending_json = NULL, log_json = ?1
+      WHERE id = ?2 AND code = ?3 AND write_protocol = 1 AND status = ?4 AND phase IS ?5
+        AND turn_epoch = ?6 AND turn_seat IS ?7 AND pending_json IS ?8 AND log_json IS ?9
+        AND last_activity_at IS ?10 AND created_at = ?11
+        AND (CASE WHEN last_activity_at > 0 THEN last_activity_at ELSE created_at END) <= ?12
+        AND EXISTS(SELECT 1 FROM canonical_tx_step WHERE room_uuid = ?2 AND sequence = ?13 AND step_id = 0 AND ok = 1)`,
+      [input.logJson, snapshot.room.id, snapshot.room.code, snapshot.room.status, snapshot.room.phase,
+        snapshot.room.turn_epoch, snapshot.room.turn_seat, snapshot.room.pending_json, snapshot.room.log_json,
+        snapshot.room.last_activity_at, snapshot.room.created_at, input.now - 300_000, permit.sequence]));
+    statements.push(guardChanges(snapshot.room.id, permit.sequence, 30, 1));
+    statements.push(spec(`INSERT INTO game_audit(room_id, event_key, event_type, actor_id, action, phase_before, phase_after,
+        turn_seat_before, turn_seat_after, detail_json, created_at)
+      SELECT ?1, 'idle:' || ?2, 'room_idle_expired', ?3, 'expire_inactive_room', ?4, 'finished', ?5, ?5,
+        json_object('statusBefore', ?6, 'statusAfter', 'finished'), ?7
+      WHERE EXISTS(SELECT 1 FROM canonical_tx_step WHERE room_uuid = ?1 AND sequence = ?8 AND step_id = 30 AND value = 1 AND ok = 1)`,
+      [snapshot.room.id, input.eventId, input.actorId, snapshot.room.phase, snapshot.room.turn_seat,
+        snapshot.room.status, input.now, permit.sequence]));
+    statements.push(guardChanges(snapshot.room.id, permit.sequence, 31, 1));
+    statements.push(guardStep(snapshot.room.id, permit.sequence, 32, `EXISTS(SELECT 1 FROM rooms r JOIN game_audit a ON a.room_id = r.id
+      WHERE r.id = ?1 AND r.status = 'finished' AND r.phase = 'finished' AND r.pending_json IS NULL
+        AND r.log_json IS ?4 AND a.event_key = 'idle:' || ?5 AND a.event_type = 'room_idle_expired' AND a.actor_id = ?6)`,
+      [input.logJson, input.eventId, input.actorId]));
+  } else if (input.kind === "w03_start_heroes") {
     const assignments = input.assignments.map((assignment) => ({
       ...assignment,
       options: assignment.heroOptionIds.map((id) => {

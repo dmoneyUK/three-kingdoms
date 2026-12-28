@@ -2,7 +2,7 @@ import type { CanonicalControlRow, CanonicalPlayerRow, CanonicalRoomRow, Canonic
 import { readCanonicalSnapshot } from "./room-snapshot";
 
 const ROOM_COLUMNS = [
-  "id", "code", "host_player_id", "status", "max_players", "created_at", "turn_seat", "turn_epoch",
+  "id", "code", "host_player_id", "status", "max_players", "created_at", "last_activity_at", "turn_seat", "turn_epoch",
   "turn_start_public_sequence", "phase", "deck_json", "discard_json", "log_json", "pending_json",
   "shared_response_commit_id", "skill_state_json", "causal_envelope_json", "test_room",
   "test_hand_preset_json", "test_hand_config_revision", "write_protocol",
@@ -20,7 +20,7 @@ const CONTROL_COLUMNS = [
 ] as const;
 
 const roomValues = (room: CanonicalRoomRow) => [
-  room.id, room.code, room.host_player_id, room.status, room.max_players, room.created_at, room.turn_seat,
+  room.id, room.code, room.host_player_id, room.status, room.max_players, room.created_at, room.last_activity_at, room.turn_seat,
   room.turn_epoch, room.turn_start_public_sequence, room.phase, room.deck_json, room.discard_json,
   room.log_json, room.pending_json, room.shared_response_commit_id, room.skill_state_json,
   room.causal_envelope_json, room.test_room, room.test_hand_preset_json, room.test_hand_config_revision,

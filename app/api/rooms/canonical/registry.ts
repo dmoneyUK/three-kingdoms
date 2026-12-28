@@ -6,6 +6,7 @@ import { advanceCausalSemanticCheckpoint } from "../../causal-envelope";
 import { SHARED_RESPONSE_SETTLEMENT_LEASE_MS, SHARED_RESPONSE_WINDOW_MS, parsePrivateWindowSubmission } from "../../../../game/shared-response-window";
 import { responseDecisionFor, resolveResponseDecision } from "../../../../game/response-decision";
 import { cardDefinition, isAttackCard } from "../../../../game/cards";
+import { bindCanonicalIdleExpiry } from "./operations/lifecycle";
 import { readCanonicalYinYang } from "./operations/yin-yang-swords";
 import { getTriggeredEffects } from "../../../../game/capabilities/triggers";
 import { resolveDamageModifiers } from "../../../../game/capabilities/damage-modifiers";
@@ -59,6 +60,7 @@ import { readCanonicalDyingWindow } from "./operations/dying";
 export { readPaidCheckpoint, suspendPaidCheckpoint } from "./paid-checkpoint";
 
 const OPERATION_KIND: Record<CanonicalOperationInput["kind"], CanonicalOperationKind> = {
+  w14_idle_expiry: "f1.w14.idle_expiry",
   w01_join: "f1.w01.join",
   w19_ready: "f1.test.w19.ready",
   w02_enable_all_bot: "f1.test.w02.enable_all_bot",
@@ -2798,6 +2800,10 @@ async function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPe
     || control.scheduling_revision > CANONICAL_MAX_COUNTER || control.projection_revision > CANONICAL_MAX_COUNTER) {
     return { ok: false, reason: "stale_snapshot" };
   }
+  if (input.kind === "w14_idle_expiry") {
+    const bound = bindCanonicalIdleExpiry(snapshot, input.actorId, input.tokenHash, input.now, input.eventId);
+    return bound && canonicalJson(bound) === canonicalJson(input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
+  }
   if (input.kind === "phase_resume") {
     const bound = bindCanonicalPhaseResume(snapshot);
     return bound && canonicalJson(bound) === canonicalJson(input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
@@ -3170,6 +3176,7 @@ function digestSnapshot(snapshot: CanonicalSnapshot, permit: CanonicalPermit): u
 }
 
 function normalizedInput(input: CanonicalOperationInput): unknown {
+  if (input.kind === "w14_idle_expiry") return { ...input };
   if (input.kind === "w11_ordinary_damage" || input.kind === "w12_dying" || input.kind === "w12_continue" || input.kind === "w09_private_choice" || input.kind === "w11_green_dragon" || input.kind === "w05_yin_yang_choice" || input.kind === "w11_yin_yang_damage" || input.kind === "w05_influencing_attack" || input.kind === "w08_window_claim" || input.kind === "w11_jijiang_damage" || input.kind === "w11_kirin" || input.kind === "w09_harvest_step" || input.kind === "w11_frost" || input.kind === "w11_axe" || input.kind === "w09_target_hand") return { ...input };
   if (input.kind === "w09_window_settle") return { ...input, playerChanges: input.playerChanges.map(change => ({ ...change })) };
   if (input.kind === "w06_paid_hand_loss_restore" || input.kind === "w10_judgement_record") return omitFields(input, ["tokenHash"]);
