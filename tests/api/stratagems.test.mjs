@@ -3313,7 +3313,10 @@ test("Rations Depleted targets at distance 1 and skips only a failed target's Dr
 
 registerProtectedStratagemTest("FND-PORT-03F1 protected paid reactions preserve actual cards and resume", { timeout: 180_000 }, async () => {
   const send = (game, action, values, actor) => requestForViewer(action, { code: game.code, token: game.token, ...values }, actor.id);
-  const roomValue = (game, column) => JSON.parse(query(`SELECT COALESCE(${column},'null') FROM rooms WHERE id=${quote(game.roomId)}`));
+  const roomValue = (game, column) => {
+    const value = query(`SELECT COALESCE(${column},'null') FROM rooms WHERE id=${quote(game.roomId)}`);
+    return column === "phase" ? value : JSON.parse(value);
+  };
   const playerValue = (player, column) => JSON.parse(query(`SELECT COALESCE(${column},'null') FROM players WHERE id=${quote(player.id)}`));
   const control = game => JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
     'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through)
