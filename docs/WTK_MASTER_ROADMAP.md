@@ -1,4 +1,4 @@
-# WTK Master Roadmap — R1 (2026-12-14, amended 2026-12-20)
+# WTK Master Roadmap — R2 (2026-12-28)
 
 **GPP-owned, Main-only, read-only for both Managers.** One global coordination DAG, not a live status ledger, task dispatcher or additional acceptance gate. Owner direction 2026-12-14 23:10 UTC: finish this roadmap, then guide both Managers to execute more work in parallel; no new Skill or Skill upgrade in this phase. Existing task IDs, technical contracts, direct allowances, and role ownership remain.
 
@@ -72,6 +72,15 @@ Only the necessary protected paths for these two behaviors are released. Other s
 ### 2.5 Owner resumption — ordinary discard and turn handoff (2026-12-28)
 
 Following the previously requested scope decision, Owner directed GPP to confirm that execution had started. GPP applies that instruction to the one pending behavior, FND-PORT-04B1: ordinary Human/Test hand size exceeds the limit, the player legally discards, and the next living seat begins its turn. Release only the protected writes, continuation, receipt/ACK and restart recovery required for this behavior. Preserve existing privacy, card conservation and replay safety. Nested turn triggers (04B2), Bot/Work, migrations and production activation remain outside this scope. AI Manager owns dispatch and independent acceptance through R7. UX may consume the actual accepted contract in its own authorized scope. This release does not assert implementation or completion.
+
+### 2.6 Owner direction — authorize the remaining planned work (2026-12-28)
+
+Owner authorizes continued delivery of the unfinished work already defined in §§3–4 and the linked current domain contracts. Both Managers may release design, implementation, focused local validation, independent review, and accepted-scope R7 PR integration for their own planned work without seeking a new Owner or GPP approval for each item. This supersedes the earlier narrow phase and per-item release restrictions in §§2–2.5 and older domain documents where they conflict. The Scorecard remains the measure of product delivery. Completed work is not reopened.
+
+- AI may advance the remaining gameplay, protected writers, continuation, read and rollout preparation paths, including ordinary discard successors, shared and nested rescue, work allocation and settlement, and their actual consumers. UX may advance the remaining reader, clock, presentation, lifecycle and replacement paths. Each Manager chooses complete, independently useful player outcomes and works directly with the domain Architect on the existing contracts.
+- Use actual dependencies and exact controlled candidate references for isolated development and local integration where compatible. Do not require an unrelated whole leaf to merge before work that can safely proceed. Formal acceptance and Main integration require the actual applicable dependency evidence and the normal R7 checks. Record the scope delivered and the remaining coverage separately.
+- Managers maintain continuous handoff and verify the next Agent has actually started. A local blocker stops only the affected work. After three failures of the same test or repair, the Manager works directly with the Architect on a concrete diagnosis and repair, retaining the failure history. Other safe work continues.
+- This authorization covers planned engineering work and ordinary authorized PR/CI consequences. It does not authorize a new formal production migration, per-environment activation, new paid resources, destructive operations, manual deployment or hosted gameplay. Prepare and review the necessary local candidates where permitted, and escalate only an actual operation requiring separate Owner authority. The specific release decision for #170 remains with the Owner and Architect.
 
 ## 3. AI global DAG index — 53 existing leaves
 
