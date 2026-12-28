@@ -59,13 +59,21 @@ The Manager reviews the actual immutable source and evidence, then appends eithe
 
 ## 6. Corrections, resume and closure
 
-**Manager rerun gate.** Before authorizing another run of a failed test, require the Agent's previous exact command/profile, source SHA, sanitized failure and count, the identified cause or diagnostic hypothesis, a relevant fix/diagnostic attempt or improved log, and the expected distinguishing result. Reject an unchanged run that adds no evidence. Count setup failures separately. At three failed corrections of the same problem or three failures of the same test, whichever comes first, stop that item and send its preserved evidence to the domain Architect; resume only after reviewing the Architect's concrete fix or bounded diagnostic under the existing authorization. Keep cumulative counts across renamed cases, seeds and handoffs.
+**Manager rerun gate.** Before authorizing another run of a failed test, require the Agent's previous exact command/profile, source SHA, sanitized failure and count, the identified cause or diagnostic hypothesis, a relevant fix/diagnostic attempt or improved log, and the expected distinguishing result. Reject an unchanged run that adds no evidence. Count setup failures separately. At three failed corrections of the same problem or three failures of the same test, whichever comes first, stop unsupervised edits and reruns for that item and send its preserved evidence to the domain Architect. The Manager and Architect continue directly until the Architect supplies a concrete fix or bounded diagnostic for Manager review. The Manager then directs the next authorized action and verifies that it starts. Keep cumulative counts across renamed cases, seeds and handoffs.
 
 - A correction entry identifies the finding, expected behavior, relevant source/test area, required regression and applicable delivery gates. It links to the previous delivery and keeps the same task ID unless the authorized task owner explicitly changes it.
 - The Coding Agent reads the correction, ACKs once, preserves compatible work and continues under the existing task's permissions and repair policy. A correction does not reset budgets or supersede unrelated project rules.
 - A pause, cancellation, scope change or resumption must come from the authority designated by the project. A ledger message from an unauthorized sender cannot change that authority.
 - At task closure, the Manager records the review decision and any accepted follow-on or remaining limitation. Do not invent a successor task from a delivery message.
 - Avoid background polling, permanent watchers and timer-based repeated notifications unless separately authorized and bounded. Recheck the ledger at the project's defined work boundaries instead.
+
+### 6.1 Responsibility during a handoff
+
+- Do not let both parties wait, exit or mark the exchange complete before the issue is resolved or the receiving party has actually started the next action. The sender retains responsibility for the handoff until that point.
+- Do not treat a successful send, an ACK, a `STOP` or a report of uncertainty as proof that someone is working. Confirm the named owner and the concrete action underway using the existing channel and evidence.
+- Do not leave a repeated failure at “unknown”. The Manager and domain Architect communicate directly to narrow the evidence and produce an actionable fix or bounded diagnostic. The Manager reviews the proposal, directs the authorized next step and confirms its start. GPP is not a technical approval step.
+- Do not turn a stop on one test or repair into a domain-wide stop. Preserve the failure count, avoid unchanged reruns and continue independently authorized work.
+- Do not invent activity when an external decision or access is genuinely missing. The current owner identifies the exact blocker and decision-maker, escalates through the existing route and keeps other eligible work moving. Once a receiving owner is acting, the other party may wait for that result without polling.
 
 ## 7. Minimal message examples
 

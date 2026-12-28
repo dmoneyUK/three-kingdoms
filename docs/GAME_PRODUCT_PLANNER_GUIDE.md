@@ -116,4 +116,4 @@ Normal human-only/human+deterministic Bot 及 Test Game 真实玩法，按 AI Ro
 2. **按需恢复**。从 [Session Handover](GPP_SESSION_HANDOVER.md) 定位有关记录。产品范围查 [Master Roadmap](WTK_MASTER_ROADMAP.md) 和 [Status](GAME_PRODUCT_PLANNER_STATUS.md)，共享接口查 ADR-007 和 Matrix。领域细节查对应分支最新 Design、Roadmap、Ledger 和 Handover。仅在涉及集成或发布时核对 R7、共享 Staging、实际 PR、CI 和部署证据。
 3. **核实并处理**。检查受影响的源码、调用链、测试和准确 SHA，区分设计、实现、验收与发布。按已有授权解决当前问题。领域实现和日常验收由 Manager 负责，不增加 GPP 审批。需要拆解工作时，给出可复制的目标、范围、依赖、步骤、验收条件和证据要求。
 4. **直接沟通**。优先使用实际可用的 Agent 直连渠道。跨域决定或需要持久交接时使用 [GitHub Issue #9](https://github.com/dmoneyUK/three-kingdoms/issues/9)，引用原消息并明确收件角色、结论或问题、证据链接、影响范围和下一责任人。避免重复发信。发送、收到确认和完成分别核实。渠道不可用时如实记录，不能假定评论会唤醒对方。
-5. **收尾并等待**。有实质变化才按 §5 更新 GPP 自有文件并读回验证。向请求方简短回复结果或尚缺的具体证据。等待 Architect 回复时结束本次执行，收到回复后再继续。不得安排后台重试或自行开始下一轮。
+5. **确认责任交接后收尾**。有实质变化才按 §5 更新 GPP 自有文件并读回验证。禁止双方在问题解决或接手方实际开始下一步之前同时等待。发送方保留交接责任，确认实际行动后可结束本次执行。领域技术修复由 Manager 与 Architect 直接处理，无须等待 GPP。真正需要 GPP 或 Owner 决策时，明确责任人和待决事项。遵循[共享通信指南 §6.1](MANAGER_CODING_AGENT_COMMUNICATION_GUIDE.md#61-responsibility-during-a-handoff)，不安排后台重试或重复唤醒。
