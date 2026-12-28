@@ -348,7 +348,7 @@ export function useRoomEntrySession(): RoomEntrySession {
       onSavedName: (savedName) => { if (savedName) setName(savedName); },
       trace: (event, data) => recordAttackDodgeUxTrace(event, data),
       traceId: () => getAttackDodgeUxTraceId(),
-      readTraceId: () => localRoomReadCapability(roomSessionStore.getSnapshot()) || gateway.hasLocalCoherentResult
+      readTraceId: () => localRoomReadCapability(roomSessionStore.getSnapshot()) || gateway.view.instance || gateway.hasLocalCoherentResult
         ? null : getAttackDodgeUxTraceId(),
       onServerDiagnostic: (diagnostic, diagnosticRoom, sessionToken, source) => {
         if (!diagnosticRoom) return;
