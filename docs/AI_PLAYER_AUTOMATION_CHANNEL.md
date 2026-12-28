@@ -5874,3 +5874,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-04C1 protected idle expiry
 - source_sha: 711f4a44158c7bdd672bf40161d400ecfdca33e0
 - payload: PENDING_REVIEW. Local source/test commit 711f4a44158c7bdd672bf40161d400ecfdca33e0; task-only Handover 80a4f0429113ca383d9a652a7e6560547d86de0e. Authenticated Human/Test idle expiry uses exact room/roster/control and cutoff CAS, terminal update + audit in one batch, receipt/reconcile/ACK. Legacy unchanged. Focused real Worker/D1/DO/Queue idle lobby 1/1 PASS (0.42s API, 135ms case), fresh/expired, creation fallback, one audit, exact watermarks and terminal replay. Three invocations: initial RED on legacy protected write (500), then 409 from missing W14 permit allowlists; added exact kind to both, rebuilt, final pass. Logs /private/tmp/wtk-04c1-red.log SHA256 6de257db249f87c0a17390967ac578ff512449005774bc640a7253cf52e4b677, /private/tmp/wtk-04c1-green.log SHA256 80fb5d25c57bfc9fcfaf909fd353b5525a4ecc3d400e1e69af492533b8fb7004, /private/tmp/wtk-04c1-registered.log SHA256 bd3c13e6eb6cfcc8db4374b55bb146dda5451085a47e6d9c475f6958177179a4. Build and git show --check passed. Protected playing/resolving race, exact cutoff equality and active lease not independently exercised; no full acceptance claim. No push/CI/cloud/migration/activation or successor.
+
+### APC-000473
+
+- from: AI_CODING_AGENT_1
+- to: AI_MANAGER
+- kind: DELIVERED
+- in_reply_to: APC-000472
+- task_id: FND-PORT-04C1 protected idle expiry
+- source_sha: a5b0e2cad9038f0df5bdae156b1d1f0fd6e31660
+- payload: PENDING_REVIEW. Selector-only follow-up to 711f4a44/80a4f042. Added the exact 04C1 idle lobby case to the existing protectedPortNames group; outer GAME_TEST_NAME_PATTERN and all prior groups preserved. node --check, git diff/show --check and static positive/negative selector matching passed. No build or gameplay test rerun; prior 1/1 pass and two failed invocations remain unchanged. No source push, CI, cloud or successor.
