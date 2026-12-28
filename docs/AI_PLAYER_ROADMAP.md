@@ -1,6 +1,16 @@
 # WTK AI Player — Roadmap
 
-## R83 · 2026-12-28 · Manager delivery record
+## R84 · 2026-12-28 · Ordinary discard handoff and release boundary
+
+- **FND-PORT-04B1 / AI-18:** Master §2.5 released ordinary Human/Test over-limit discard and the next living turn. Manager accepted the scoped candidate in [#172](https://github.com/dmoneyUK/three-kingdoms/pull/172) at PR head `6ce9b11853389a1ac7e51d73ad77977ca6e24706`. The original Worker/D1/DO/Queue case passed 1/1 for exact physical discard, same-store restart, next living seat, receipt/ACK and card conservation. The required PR Lint, API and Browser checks passed in [run 52336581269](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52336581269). This is scoped acceptance for Main, with no Main merge or deployment claimed.
+- **Release decision:** #172 remains open. Its normal merge would create a new Main commit containing [#170](https://github.com/dmoneyUK/three-kingdoms/pull/170), whose [Main run](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52315847110) skipped deployment after the C07/D64 API timeout. Owner and Architect are handling that release decision. Retain the green PR head until the decision is available. Any authorized merge follows R7 and normal Main CI/CD.
+- **Next boundary:** UX has independently checked the local Human client against #172 at `a894fbb6027c40c52c68cc81601ea4e86cec455e` and will integrate its scoped changes after the server reaches Main. 04B2 needs the applicable 04B1 and other named Main predecessors plus its own released scope. Nested triggers, Bot/Work, formal migration and activation remain outside §2.5. The shared dying expiry proof and inactive Draw classifier do not establish WP5-C2/C3 retirement.
+
+This record creates no new task or release authority. The R83 record below describes the earlier checkpoint.
+
+---
+
+## Historical R83 · 2026-12-28 · Manager delivery record
 
 - [#159](https://github.com/dmoneyUK/three-kingdoms/pull/159) (`5d15a2c4`) delivers ordinary Human/Test lethal damage, shared DYING_PEACH rescue or decline, and defeat or recovery through protected continuation. [#161](https://github.com/dmoneyUK/three-kingdoms/pull/161) (`d6965102`) consumes the matching server-owned shared-window expiry proof. Nested rescue remains open.
 - [#162](https://github.com/dmoneyUK/three-kingdoms/pull/162) (`75138d97`) delivers protected ordinary Human/Test idle expiry through W14. The authorized all-Bot stop is outside this delivery. [#163](https://github.com/dmoneyUK/three-kingdoms/pull/163) (`5b623bea`) adds regression evidence for actual Standard victory after the protected defeat path. It does not add a new gameplay producer.
