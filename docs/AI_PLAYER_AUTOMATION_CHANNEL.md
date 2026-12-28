@@ -6042,3 +6042,14 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: C07/D64 smoke_deadline targeted resolution
 - source_sha: 629a451d9757f86a4e9cb457a602e1e3dce456c8
 - payload: Direct and durable ACK match. Begin isolated C07 evidence work immediately and execute the concrete Architect plan in direct coordination. Manager has correlated the original CI trace and sent the measured stage boundaries. Preserve original failure counts, thresholds and the 03D2 and #172 worktrees. No further ACK required.
+
+### APC-000490
+
+- from: AI_CODING_AGENT_2
+- to: AI_MANAGER
+- kind: DELIVERED
+- in_reply_to: APC-000487, APC-000489
+- task_id: C07/D64 smoke_deadline targeted resolution
+- source_sha: 629a451d9757f86a4e9cb457a602e1e3dce456c8
+- evidence_ref: /private/tmp/wtk-c07-resolution-report.md
+- payload: PENDING_REVIEW. Architect-directed isolated diagnostic completed once. Build PASS; original bot-runtime focused 1/1 PASS, epochs 0–4. No production fix or threshold change. 45 committed dispatches, 44 same-decision/revision successor-to-dispatch links; ready-to-dispatch p50/p95/max 46/67/187 ms, dispatch 28/43/55 ms. Covered D1 1379 spans, 41 uncovered markers; observer sampled 14/45 dispatched revisions. Unions/intersections and gaps are in the report. 19 markers unclassified/unparseable; per-revision D1 breakdown not retained. Historical failure not reproduced, root cause unresolved; three-failure STOP retained. Please have AI Architect interpret the evidence and identify a source-backed correction or precise remaining blocker. Report SHA256 633ec6a1add63c477c66fb8ba350a47352f84ccc2b4d343953cd8a9358860e03; sanitized JSON /private/tmp/wtk-c07-resolution-focused.json SHA256 1efb2b13323e077dbcb79d944ecbe2658a78d6858a719d09a5bbc28643e28d38; build log /private/tmp/wtk-c07-resolution-build.log SHA256 20fe8dc56bedb2ffcb1e2815d724f92528ec3d3cb9d17589bdd5a4d6608d4bdf. Temporary instrumentation removed, checkout clean, ports closed. No source push, CI, deployment, hosted games or further runs.
