@@ -1,4 +1,42 @@
 import type { VerifiedPlayerCopySegment } from "../../game/verified-player-copy";
+import type { Room } from "../room-session/room-contracts";
+
+export type OrdinaryDiscardDraftContext = Readonly<{
+  scopeKey: string;
+  handIds: ReadonlySet<string>;
+  required: number;
+}>;
+
+/** The server authorizes the turn; the client only scopes a manual selection. */
+export function ordinaryDiscardDraftContext(room: Pick<Room,
+  "code" | "status" | "phase" | "meId" | "isMyTurn" | "isMyAction" | "turnSeat" | "actionRevision"
+  | "publicPresentationTurn" | "currentAction" | "myHand" | "players"
+> | null, sessionEpoch: number, instance: string | null): OrdinaryDiscardDraftContext | null {
+  const action = room?.currentAction;
+  const viewer = room?.players.find((player) => player.id === room.meId);
+  if (!room || room.status !== "playing" || room.phase !== "discard" || !room.isMyTurn || !room.isMyAction
+    || !room.meId || room.turnSeat === null || !viewer || viewer.seat !== room.turnSeat
+    || !Number.isSafeInteger(viewer.hp) || viewer.hp === null || viewer.hp < 0
+    || action?.kind !== "turn" || action.actorId !== room.meId || !action.legalActions.includes("discard_cards")) return null;
+  const handIds = new Set(room.myHand.map((card) => card.id));
+  if (handIds.size !== room.myHand.length || handIds.has("")) return null;
+  return {
+    scopeKey: JSON.stringify([room.code, room.meId, sessionEpoch, instance, room.turnSeat,
+      room.publicPresentationTurn?.epoch ?? null, room.actionRevision ?? null]),
+    handIds,
+    required: Math.max(0, handIds.size - viewer.hp),
+  };
+}
+
+export function reconcileOrdinaryDiscardSelection(ids: readonly string[], context: OrdinaryDiscardDraftContext | null): string[] {
+  if (!context) return [];
+  return [...new Set(ids)].filter((id) => context.handIds.has(id)).slice(0, context.required);
+}
+
+export function ordinaryDiscardSelectionComplete(ids: readonly string[], context: OrdinaryDiscardDraftContext | null): boolean {
+  return Boolean(context && ids.length === context.required && new Set(ids).size === ids.length
+    && ids.every((id) => context.handIds.has(id)));
+}
 
 export type OrdinaryPlayDraftScope = {
   roomCode: string;
