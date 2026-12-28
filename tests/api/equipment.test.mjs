@@ -2690,6 +2690,94 @@ registerProtectedRuntimeTest("FND-PORT-04A1 PROTECTED: ordinary defeat ends the 
     && protectedPlayerState(game.roomId) === playerState, true, "the terminal replay changes no state or watermark");
 });
 
+registerProtectedRuntimeTest("FND-PORT-04A1 PROTECTED: ordinary nonterminal defeat advances to the next living turn without discard", { timeout: 120_000 }, async () => {
+  const hands = Object.fromEntries([0, 1, 2, 3].map(seat => [seat, ["Attack", "Attack", "Attack", "Dodge"]]));
+  const heroes = (actor, selected) => actor.role === "Lord" ? "zhang-fei"
+    : actor.role === "Renegade" ? "huang-yueying"
+      : ["guan-yu", "zhao-yun"].find(hero => !selected.has(hero));
+  let game, rows, source, target;
+  for (let attempt = 0; attempt < 48; attempt += 1) {
+    game = await createProtectedPlayGame("Protected ordinary defeat handoff", hands, heroes);
+    rows = protectedRows(game.roomId);
+    source = rows.find(player => player.role === "Lord");
+    target = rows.find(player => player.role === "Renegade" && player.seat === (source.seat + 1) % 4);
+    if (target) break;
+  }
+  assert.equal(Boolean(target), true, "a fresh legal fixture has the Renegade immediately after the Lord");
+  const next = rows.find(player => player.seat === (source.seat + 2) % 4);
+  await enterProtectedPlayPhase(game, source.id);
+  const hand = id => JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(id)}`));
+  const room = () => JSON.parse(query(`SELECT json_object('status',status,'phase',phase,'pending',pending_json,
+    'seat',turn_seat,'epoch',turn_epoch,'deck',deck_json,'discard',discard_json) FROM rooms WHERE id=${quote(game.roomId)}`));
+  const physical = () => {
+    const stored = room();
+    const cards = [...JSON.parse(stored.deck), ...JSON.parse(stored.discard)];
+    for (const row of protectedRows(game.roomId)) {
+      cards.push(...JSON.parse(row.hand), ...Object.values(JSON.parse(row.equipment ?? "{}")).filter(Boolean),
+        ...JSON.parse(query(`SELECT judgement_json FROM players WHERE id=${quote(row.id)}`)));
+    }
+    const ids = cards.map(card => card.id);
+    assert.equal(new Set(ids).size === ids.length, true, "physical cards occupy unique zones");
+    return ids.sort().join("|");
+  };
+  const identities = physical();
+  const send = async (action, actor, values = {}) => {
+    const token = game.tokensByPlayer.get(actor.id);
+    const view = await state(game.code, token, false, actor.id);
+    assert.equal(view.status, 200, "the controlled actor has a lawful view");
+    return requestOnce(action, { code: game.code, token,
+      ...(view.data.currentAction?.sharedWindow?.windowId ? { windowId: view.data.currentAction.sharedWindow.windowId } : {}),
+      ...values, context: { actionRevision: view.data.actionRevision, meId: actor.id, phase: view.data.phase,
+        pendingKind: view.data.pending?.kind ?? null, actorId: view.data.actionPlayerId } });
+  };
+  const ok = (response, label) => assert.equal(response.status, 200, protectedDiagnostic(label, response));
+  const attacks = hand(source.id).filter(card => card.kind === "Attack").slice(0, 3);
+  assert.equal(attacks.length, 3, "the Lord owns three physical Attacks");
+  for (let hit = 0; hit < attacks.length; hit += 1) {
+    ok(await send("play_card", source, { cardId: attacks[hit].id, targetId: target.id }), "open ordinary Attack");
+    const before = protectedCounters(game.roomId).split(":").map(Number);
+    ok(await send("decline_response", target), "decline ordinary Dodge");
+    if (hit < 2) continue;
+    const window = JSON.parse(room().pending);
+    assert.equal(window?.kind === "shared_response_window" && window.continuation?.mode === "DYING_PEACH", true,
+      "lethal damage opens the real shared Peach window");
+    for (const playerId of window.priorityPlayerIds) {
+      const responder = rows.find(row => row.id === playerId);
+      assert.equal(Boolean(responder), true, "the rescue participant is present");
+      ok(await send("skip_rescue", responder), "pass shared rescue");
+    }
+    const until = Date.now() + 15_000;
+    let settled = false;
+    do {
+      const current = room(), counts = protectedCounters(game.roomId).split(":").map(Number);
+      settled = current.status === "playing" && current.phase === "play" && current.pending === null
+        && counts[2] === counts[3] && counts[3] === counts[4]
+        && counts[0] - before[0] === 4 + window.priorityPlayerIds.length;
+      if (!settled) await new Promise(resolve => setTimeout(resolve, 25));
+    } while (!settled && Date.now() < until);
+    assert.equal(settled, true, "the real nonterminal defeat settles and is acknowledged");
+  }
+  const defeated = protectedRows(game.roomId).find(player => player.id === target.id);
+  assert.equal(defeated.alive === 0 && defeated.hp === 0 && JSON.parse(defeated.hand).length === 0, true,
+    "the Renegade is defeated and the hand is cleared");
+  assert.equal(hand(source.id).length <= source.hp, true, "the ending player has no excess hand");
+  const prior = room(), before = protectedCounters(game.roomId).split(":").map(Number);
+  ok(await send("end_turn", source), "end the turn without discard after defeat");
+  const until = Date.now() + 15_000;
+  let current, after;
+  do {
+    current = room();
+    after = protectedCounters(game.roomId).split(":").map(Number);
+    if (current.epoch === prior.epoch + 1 && after[2] === after[3] && after[3] === after[4]) break;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  } while (Date.now() < until);
+  assert.equal(current.status === "playing" && current.seat === next.seat && current.epoch === prior.epoch + 1
+    && ["draw", "response"].includes(current.phase), true, "the next living seat begins exactly one turn");
+  assert.deepEqual(after.map((value, index) => value - before[index]), [2, 2, 2, 2, 2],
+    "turn end and turn start each commit and acknowledge once");
+  assert.equal(physical() === identities, true, "all physical cards remain conserved");
+});
+
 registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Green Dragon Blade follows a Dodge or declines", { timeout: 120_000 }, async () => {
   for (const choice of ["apply", "decline"]) {
     const heroes = { 0: "sun-quan", 1: "guan-yu", 2: "zhang-fei", 3: "liu-bei" };

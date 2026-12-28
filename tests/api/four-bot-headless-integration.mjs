@@ -134,6 +134,11 @@ function createLocalDeadlineEvidence(startedAt) {
   const intervals = new Map();
   let observerWallMs = 0;
   let observerRequests = 0;
+  let maxObserverRequestWallMs = 0;
+  let maxSampleGapMs = 0;
+  let unavailableSamples = 0;
+  let repeatedRevisionSamples = 0;
+  let changedRevisionSamples = 0;
   let last = null;
   let previous = null;
   const enumValue = (value, allowed) => allowed.includes(value) ? value : null;
@@ -159,11 +164,20 @@ function createLocalDeadlineEvidence(startedAt) {
     observe(view, now, durationMs) {
       const wallMs = Math.min(BOT_SMOKE_WATCHDOG_MS, Math.max(0, durationMs));
       observerWallMs += wallMs;
+      maxObserverRequestWallMs = Math.max(maxObserverRequestWallMs, wallMs);
       observerRequests += 1;
       const elapsedMs = Math.min(BOT_SMOKE_WATCHDOG_MS, Math.max(0, now - startedAt));
+      const previousEpoch = previous?.epoch ?? null;
+      const sampleGapMs = previous ? Math.max(0, elapsedMs - previous.elapsedMs) : 0;
       // Attribute each sampled interval to its preceding observation. Due times stay in memory.
       if (previous) {
-        const delta = Math.max(0, elapsedMs - previous.elapsedMs);
+        const delta = sampleGapMs;
+        maxSampleGapMs = Math.max(maxSampleGapMs, delta);
+        const revision = typeof view?.revisionCorrelation === "string" ? view.revisionCorrelation : null;
+        if (revision && previous.revision) {
+          if (revision === previous.revision) repeatedRevisionSamples += 1;
+          else changedRevisionSamples += 1;
+        }
         const bucket = previous.bucket;
         bucket.intervals += 1;
         if (!previous.available) bucket.unknownMs += delta;
@@ -183,15 +197,35 @@ function createLocalDeadlineEvidence(startedAt) {
       bucket.requests += 1;
       bucket.observerWallMs += wallMs;
       const dueTimes = view ? [view.canonicalDueAt, view.runtime?.dueAt].filter(value => count(value) !== null) : [];
-      previous = { bucket, elapsedMs, available: Boolean(view), eligible: view?.eligibleBot === true,
+      if (!view) unavailableSamples += 1;
+      const epoch = count(view?.publicEpoch);
+      previous = { bucket, elapsedMs, epoch, available: Boolean(view), eligible: view?.eligibleBot === true,
+        revision: typeof view?.revisionCorrelation === "string" ? view.revisionCorrelation : null,
         running: view?.work?.status === "claimed" || view?.runtime?.state === "running",
         dueAt: dueTimes.length ? Math.min(...dueTimes) : null };
       if (!view) return;
-      const epoch = count(view.publicEpoch);
       if (epoch !== null) {
-        const sample = epochs.get(epoch) ?? { firstMs: elapsedMs, lastMs: elapsedMs, revisions: new Set() };
+        const sample = epochs.get(epoch) ?? { firstMs: elapsedMs, lastMs: elapsedMs, samples: 0,
+          revisions: new Set(), firstPlayingMs: null, lastPlayingMs: null, playingSamples: 0,
+          playingRevisions: new Set(), maxObserverRequestWallMs: 0, maxSampleGapMs: 0, actions: new Map() };
         sample.lastMs = elapsedMs;
+        sample.samples += 1;
+        sample.maxObserverRequestWallMs = Math.max(sample.maxObserverRequestWallMs, wallMs);
+        // Only consecutive observations of this epoch contribute to its gap.
+        if (previousEpoch === epoch) sample.maxSampleGapMs = Math.max(sample.maxSampleGapMs, sampleGapMs);
         if (typeof view.revisionCorrelation === "string") sample.revisions.add(view.revisionCorrelation);
+        const action = label(view.currentActionKind, actions);
+        const actionSample = sample.actions.get(action) ?? { samples: 0, playingSamples: 0, revisions: new Set() };
+        actionSample.samples += 1;
+        if (typeof view.revisionCorrelation === "string") actionSample.revisions.add(view.revisionCorrelation);
+        if (view.status === "playing") {
+          sample.firstPlayingMs ??= elapsedMs;
+          sample.lastPlayingMs = elapsedMs;
+          sample.playingSamples += 1;
+          actionSample.playingSamples += 1;
+          if (typeof view.revisionCorrelation === "string") sample.playingRevisions.add(view.revisionCorrelation);
+        }
+        sample.actions.set(action, actionSample);
         epochs.set(epoch, sample);
       }
       last = { elapsedMs,
@@ -200,8 +234,16 @@ function createLocalDeadlineEvidence(startedAt) {
         pendingCount: count(view.work?.pendingCount), claimedCount: count(view.work?.claimedCount) };
     },
     summary() {
-      return { observerRequests, observerWallMs, sampledIntervals: [...intervals.values()], epochs: [...epochs].map(([epoch, sample]) => ({ epoch,
-        firstMs: sample.firstMs, lastMs: sample.lastMs, revisionCount: sample.revisions.size })), last };
+      // These are observation-completion gaps, not execution times or a count of all committed revisions.
+      return { observerRequests, observerWallMs, maxObserverRequestWallMs, maxSampleGapMs, unavailableSamples,
+        repeatedRevisionSamples, changedRevisionSamples, sampledIntervals: [...intervals.values()],
+        epochs: [...epochs].map(([epoch, sample]) => ({ epoch, firstMs: sample.firstMs, lastMs: sample.lastMs,
+          samples: sample.samples, revisionCount: sample.revisions.size, firstPlayingMs: sample.firstPlayingMs,
+          lastPlayingMs: sample.lastPlayingMs, playingSamples: sample.playingSamples,
+          playingRevisionCount: sample.playingRevisions.size, maxObserverRequestWallMs: sample.maxObserverRequestWallMs,
+          maxSampleGapMs: sample.maxSampleGapMs, actions: [...sample.actions].map(([action, value]) => ({
+            action, samples: value.samples, playingSamples: value.playingSamples, revisionCount: value.revisions.size,
+          })) })), last };
     },
   };
 }

@@ -6,7 +6,8 @@ import { createServer } from "node:http";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { parseTestTimings } from "./test-timing.mjs";
-import { parseBotRuntimeTimingLines, summarizeBotRuntimeTimings } from "./bot-runtime-timing.mjs";
+import { parseBotRuntimeTimingLines, parseLocalC07Failure, summarizeBotRuntimeTimings,
+  summarizeLocalC07FailureTimings } from "./bot-runtime-timing.mjs";
 import { createLocalWorkerConfig, resolveLocalWorkerProfile } from "./local-worker-config.mjs";
 
 const wranglerCli = fileURLToPath(new URL("../node_modules/wrangler/bin/wrangler.js", import.meta.url));
@@ -297,6 +298,13 @@ try {
   console.log(`\nTiming: API tests=${summaryValue("tests")}, duration=${(durationMs / 1000).toFixed(2)}s, files=${apiTestFiles.length}, profile=${profile}`);
   console.log("Top 10 slowest API tests:");
   for (const entry of timings.slice(0, 10)) console.log(`  ${(entry.duration / 1000).toFixed(2)}s  ${entry.name}`);
+  if (botRuntimeMode && process.exitCode !== 0) {
+    const failure = parseLocalC07Failure(testOutput);
+    if (failure) {
+      const summary = summarizeLocalC07FailureTimings(parseBotRuntimeTimingLines(output), failure.trace);
+      console.log(`C07 local deadline timing evidence: ${JSON.stringify(summary)}`);
+    }
+  }
   if (botRuntimeMode && localEnv.GAME_TEST_BOT_TIMING_SUMMARY === "true") {
     const events = parseBotRuntimeTimingLines(output);
     const timingRoomIds = [...new Set(testOutput.split(/\r?\n/).flatMap((line) => {
