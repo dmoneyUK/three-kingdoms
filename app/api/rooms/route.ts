@@ -72,7 +72,6 @@ import type { CanonicalYinYangInput, CanonicalFrostSwordInput, CanonicalAxeInput
 import { AXE_PROVIDER, readCanonicalAxe, selectCanonicalAxeCards } from "./canonical/operations/rock-cleaving-axe";
 import { buildCanonicalRescuePlan } from "./canonical/operations/rescue";
 import { buildCanonicalDefeatPlan, deriveCanonicalDefeatId } from "./canonical/operations/defeat";
-import { readCanonicalDying } from "./canonical/operations/dying";
 import type { CanonicalKirinInput } from "./canonical/contracts";
 import { executeCanonicalStratagemContinueTransition, executeCanonicalStratagemRootTransition } from "./canonical/operations/play-root";
 import { canonicalCultivationHoldsRoot, canonicalCultivationResume, bindPaidHandLossRestore, sameOrderedCards } from "./canonical/registry";
