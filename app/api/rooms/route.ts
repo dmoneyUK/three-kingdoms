@@ -96,6 +96,7 @@ import { emitBotDiagnostic, emitBotDecisionDiagnostic, emitTargetCardIssueDiagno
   type TargetCardIssueFacts,
   emitBotProgressIssueDiagnostic, type BotDecisionOption, type BotProgressIssueFacts, type BotSchedulerDiagnosticContext } from "../../../worker/bot-diagnostics";
 import type { BotActionOutcome, BotCanonicalActionName, BotCommitKind } from "../../../worker/bot-outcome";
+import { bindCanonicalIdleExpiry } from "./canonical/operations/lifecycle";
 import { appendSequencedLogRecord, decodePublicLog, publicEventSequencesFromLog, publicSequenceWatermarkFromLog, type DecodedPublicLog } from "../../../game/public-log-sequence";
 import { legacyLogMessages, roomLogTimeline } from "../../../game/room-log-decode";
 import { publicPresentationTimelineForTurn } from "../../../game/public-presentation-turn";
@@ -15674,8 +15675,32 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     return json({ room: await roomState(code, token) });
   }
   if (action === "expire_inactive_room") {
-    if (!sessionPlayers.length) return json({ error: "Your player session is no longer valid." }, 403);
-    await expireInactiveRoom(room);
+    if (!sessionPlayers.length || internalBot) return json({ error: "Your player session is no longer valid." }, 403);
+    if (await isExplicitLegacyRoom(env.DB, room)) {
+      await expireInactiveRoom(room);
+      return json({ room: await roomState(code, token) });
+    }
+    const read = await readCanonicalSnapshot(env.DB, room.id, code);
+    if (read.kind !== "snapshot" || read.snapshot.protocol.kind !== "protected") {
+      return json({ error: "Room expiry could not be confirmed safely." }, 503);
+    }
+    const current = read.snapshot;
+    const actor = current.players.find((player) => player.id === sessionPlayers[0]!.id && player.token_hash === tokenHash);
+    if (!actor) return json({ error: "Your player session is no longer valid." }, 403);
+    const now = Date.now();
+    const activity = current.room.last_activity_at && current.room.last_activity_at > 0
+      ? current.room.last_activity_at : current.room.created_at;
+    if (!["lobby", "playing"].includes(current.room.status) || current.room.phase === "resolving"
+      || now - activity < ROOM_IDLE_TIMEOUT_MS) return json({ room: await roomState(code, token) });
+    const input = bindCanonicalIdleExpiry(current, actor.id, tokenHash, now, crypto.randomUUID());
+    if (!input) return json({ error: "Room expiry could not be confirmed safely." }, 503);
+    const expired = await executeCanonicalPlayTransition(env.DB,
+      (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO, room.id, code, input);
+    if (expired.kind === "blocked") return json({ error: "Room expiry could not be confirmed safely." }, expired.status);
+    if (expired.snapshot.room.status !== "finished" || expired.snapshot.room.phase !== "finished"
+      || expired.snapshot.room.pending_json !== null || expired.snapshot.room.log_json !== input.logJson) {
+      return json({ error: "Room expiry could not be confirmed safely." }, 503);
+    }
     return json({ room: await roomState(code, token) });
   }
   if (GAMEPLAY_ACTION_SET.has(action)) {
