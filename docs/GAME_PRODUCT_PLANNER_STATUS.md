@@ -1,10 +1,11 @@
 # WTK Game Product Planner — 当前项目状态
 
-**2026-12-28 · Main d6965102**
+**2026-12-28 · Main 5b623bea**
 
-[产品交付清单](WTK_PRODUCT_DELIVERY_SCORECARD.md) R2 的整项完成为 AI 8/27、UX3 4/11、合计 12/38（31.6%）。场景覆盖为 AI 11.3333/27、UX3 5.4167/11、合计 16.75/38（44.1%）。
+[产品交付清单](WTK_PRODUCT_DELIVERY_SCORECARD.md) R2 的整项完成为 AI 8/27、UX3 4/11、合计 12/38（31.6%）。场景覆盖为 AI 12.1667/27、UX3 5.4167/11、合计 17.5833/38（46.3%）。
 
-- [#159](https://github.com/dmoneyUK/three-kingdoms/pull/159) 已合入普通 Human/Test 濒死救援、放弃后死亡与续接，AI-17 固定场景由 0/3 增至 2/3。实际胜负结束与嵌套共享救援仍待确认。该 Main [自动流程](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52280106488) 因既有 C07/D64 自动推进测试超时而跳过部署，故障根因未证实。
+- [#159](https://github.com/dmoneyUK/three-kingdoms/pull/159) 已合入普通 Human/Test 濒死救援、放弃后死亡与续接，AI-17 固定场景由 0/3 增至 2/3。[#163](https://github.com/dmoneyUK/three-kingdoms/pull/163) 已验证实际胜负结束，固定场景升至 3/3；嵌套共享救援仍待完成，整项保持开放。该 Main [自动流程](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52280106488) 因既有 C07/D64 自动推进测试超时而跳过部署，故障根因未证实。
+- [#162](https://github.com/dmoneyUK/three-kingdoms/pull/162) 已合入普通 Human/Test 受保护房间闲置关闭，AI-19 由 0/2 增至 1/2。全机器人停止仍待授权。其 Main [自动流程](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52293424614) 成功。#163 的 [Main 自动流程](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52295723295) 在核对时运行中，发布结果单独记录。
 - [#161](https://github.com/dmoneyUK/three-kingdoms/pull/161) 已合入普通受保护救援的客户端授权续读和时钟所有权。后继 Main [自动流程](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52284189728) 的 API、Lint、Browser 与 deploy 均成功。UX-07/10 其余场景仍待完成，固定覆盖分不变。
 - [#143](https://github.com/dmoneyUK/three-kingdoms/pull/143) 已合入诸葛亮观星实际牌序与续回合，AI-11 由 1/3 增至 2/3；AI-16 的其余技能仍待完成。该 PR 的 C07/D64 仅获 Owner 对精确 head 的一次例外，原观星用例通过。
 - [#147](https://github.com/dmoneyUK/three-kingdoms/pull/147) 已合入选定观星私有排序与授权续读，UX-07/08 整组场景仍未完成。后继 Main [自动流程](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52192299619) 成功。
