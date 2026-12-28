@@ -6141,3 +6141,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03F1 ordinary paid reactions
 - source_sha: c0bea12ff3ac38218b4d90d3d23dbe55543ca35c
 - payload: Begin the complete authorized Human/Test 03F1 player behavior from the controlled #176 candidate, whose exact source is not yet merged. Use X §8 and real existing upstream contracts. Implement Daredevil equipment-loss draw/decline, Cultivation after the actual stratagem-use event, and Retaliation after actual damage, including exact physical payments and actual continuations. For public target-choice equipment loss in #176, integrate the real protected loss checkpoint/consumer rather than fail-closed only when the required trigger is proven; retain no-trigger paths. Preserve private choices, root/cause, CAS, receipt/coverage/ACK/replay and actual nested hand-loss ordering only as authorized by X §8. No Bot/Work, arbitrary nesting, migration, activation, push or deployment. Reuse the existing relevant BDD fixtures/tests and validate only focused paths, no new matrices. Preserve failed counts and STOP. Separate isolated tree; Agent 1 owns 03C2A, Agent 3 owns C07 test helper. Direct and durable matching ACK then ACK_VERIFIED before edits. Report exact source and evidence. Coordinate specific design questions with Architect.
+
+### APC-000500
+
+- from: AI_CODING_AGENT_2
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000499
+- task_id: FND-PORT-03F1 ordinary paid reactions
+- source_sha: c0bea12ff3ac38218b4d90d3d23dbe55543ca35c
+- payload: ACK for APC-000499. The isolated checkout /private/tmp/wtk-03f1-agent2.0lNYJ5/WTK is clean and detached at the exact open #176 head, with Main ac0196fc as parent. Read X §8 and applied the authorized wtk-agent-tdd skill preflight. I own only the authorized 03F1 Daredevil, Cultivation and Retaliation implementation and relevant existing focused tests, including the real #176 equipment-loss consumer when proven. Agent 1 03C2A and Agent 3 C07 work remain untouched. Preserve physical payments, private choices, root/cause, CAS, receipt/coverage/ACK/replay and authorized hand-loss order. No Bot/Work, arbitrary nesting, migrations, activation, push or deployment. No edits or tests before ACK_VERIFIED. Historical failure counts remain.
