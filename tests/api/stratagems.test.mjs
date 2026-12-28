@@ -3310,3 +3310,126 @@ test("Rations Depleted targets at distance 1 and skips only a failed target's Dr
 
 
 });
+
+registerProtectedStratagemTest("FND-PORT-03F1 protected paid reactions preserve actual cards and resume", { timeout: 180_000 }, async () => {
+  const send = (game, action, values, actor) => requestForViewer(action, { code: game.code, token: game.token, ...values }, actor.id);
+  const roomValue = (game, column) => JSON.parse(query(`SELECT COALESCE(${column},'null') FROM rooms WHERE id=${quote(game.roomId)}`));
+  const playerValue = (player, column) => JSON.parse(query(`SELECT COALESCE(${column},'null') FROM players WHERE id=${quote(player.id)}`));
+  const control = game => JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+    'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through)
+    FROM canonical_room_control WHERE room_uuid=${quote(game.roomId)}`));
+  const settle = async game => {
+    for (let n = 0; n < 200; n++) {
+      const window = roomValue(game, "pending_json");
+      if (window?.kind !== "negation_window") return;
+      for (const id of window.seatOrderPlayerIds) {
+        const result = await requestForViewer("decline_response", { code: game.code, token: game.token, windowId: window.windowId }, id);
+        assert.equal(result.status, 200, "each seat passes the actual Negation window");
+      }
+      for (let poll = 0; poll < 200 && roomValue(game, "pending_json")?.kind === "negation_window"; poll++)
+        await new Promise(resolve => setTimeout(resolve, 75));
+    }
+    assert.fail("the Negation window did not settle");
+  };
+  const end = async (game, actor) => {
+    assert.equal((await send(game, "end_turn", {}, actor)).status, 200, "the current seat ends its turn");
+    if (roomValue(game, "phase") === "discard") {
+      const hand = playerValue(actor, "hand_json");
+      const hp = Number(query(`SELECT hp FROM players WHERE id=${quote(actor.id)}`));
+      assert.equal((await send(game, "discard_cards", { cardIds: hand.slice(0, hand.length - hp).map(c => c.id) }, actor)).status, 200,
+        "the actual excess hand cards are discarded");
+    }
+    const nextSeat = (actor.seat + 1) % 4;
+    for (let n = 0; n < 200 && query(`SELECT phase='draw' AND turn_seat=${nextSeat} FROM rooms WHERE id=${quote(game.roomId)}`) !== "1"; n++)
+      await new Promise(resolve => setTimeout(resolve, 75));
+    assert.equal(query(`SELECT phase='draw' AND turn_seat=${nextSeat} FROM rooms WHERE id=${quote(game.roomId)}`), "1", "the next real turn begins");
+    const next = game.view.players.find(p => p.seat === nextSeat);
+    assert.equal((await send(game, "draw", {}, next)).status, 200);
+    return next;
+  };
+  const assertReceipt = (before, after, projections) => {
+    assert.equal(after.s, before.s + 1);
+    assert.equal(after.p, before.p + projections);
+    for (const field of ["reserved", "sealed", "acked"]) assert.equal(after[field], before[field] + 1);
+  };
+  const assertClean = (game, inventory) => {
+    assert.deepEqual(protectedRoomCardIds(game.roomId), inventory, "all physical cards remain conserved");
+    assert.equal(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(game.roomId)}`), "0");
+    assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(game.roomId)}`), "0");
+  };
+  for (const [kind, use] of [["Dismantle", true], ["Steal", false]]) {
+    const gear = ["ZhugeCrossbow", "BlueSteelSword", "YinYangSwords", "GreenDragonBlade"];
+    const handsBySeat = Object.fromEntries(gear.map((g, seat) => [seat, [g, kind, "Attack", "Dodge"]]));
+    const game = await createProtectedStratagemFixture("Daredevil", { handsBySeat, heroByRole: { Lord: "sun-shangxiang" } });
+    const sun = game.view.players.find(p => p.role === "Lord");
+    const drawn = await drawProtectedCurrentActor(game);
+    const equipment = drawn.myHand.find(c => c.kind === gear[sun.seat]);
+    assert.ok(equipment);
+    assert.equal((await send(game, "play_card", { cardId: equipment.id }, sun)).status, 200);
+    const source = await end(game, sun);
+    const root = playerValue(source, "hand_json").find(c => c.kind === kind);
+    assert.ok(root);
+    const inventory = protectedRoomCardIds(game.roomId);
+    assert.equal((await send(game, "play_card", { cardId: root.id, targetId: sun.id }, source)).status, 200);
+    await settle(game);
+    assert.equal(roomValue(game, "pending_json")?.kind, "target_card");
+    assert.equal((await send(game, "choose_target_card", { targetCardZone: "equipment", targetCardId: equipment.id }, source)).status, 200);
+    assert.equal(roomValue(game, "pending_json")?.event, "equipment_lost", "the paid equipment loss opens Daredevil");
+    const before = control(game), hand = playerValue(sun, "hand_json"), deck = roomValue(game, "deck_json");
+    const result = await send(game, use ? "trigger" : "decline_trigger",
+      use ? { providerId: "sun_shangxiang_daredevil" } : {}, sun);
+    assert.equal(result.status, 200, "the actual Daredevil choice commits");
+    assert.deepEqual(playerValue(sun, "hand_json"), use ? [...hand, ...deck.slice(0, 2)] : hand);
+    assert.equal(roomValue(game, "pending_json"), null);
+    assert.equal(roomValue(game, "phase"), "play");
+    assertReceipt(before, control(game), Number(use));
+    assert.equal((await send(game, use ? "trigger" : "decline_trigger",
+      use ? { providerId: "sun_shangxiang_daredevil" } : {}, sun)).status, 409);
+    assertClean(game, inventory);
+  }
+  {
+    const handsBySeat = { 0: ["DrawTwo", "Attack", "Dodge"], 1: ["DrawTwo", "Attack", "Dodge"],
+      2: ["DrawTwo", "Attack", "Dodge"], 3: ["DrawTwo", "Attack", "Dodge"] };
+    const game = await createProtectedStratagemFixture("Cultivation", { handsBySeat, heroByRole: { Lord: "huang-yueying" } });
+    const drawn = await drawProtectedCurrentActor(game), actor = drawn.actor;
+    const root = drawn.myHand.find(c => c.kind === "DrawTwo");
+    assert.ok(root);
+    const inventory = protectedRoomCardIds(game.roomId);
+    assert.equal((await send(game, "play_card", { cardId: root.id }, actor)).status, 200);
+    assert.equal(roomValue(game, "pending_json")?.event, "stratagem_used");
+    const top = roomValue(game, "deck_json")[0];
+    const beforeHand = playerValue(actor, "hand_json");
+    assert.equal((await send(game, "trigger", { providerId: "huang_yueying_cultivation" }, actor)).status, 200);
+    assert.deepEqual(playerValue(actor, "hand_json"), [...beforeHand, top]);
+    await settle(game);
+    assert.equal(roomValue(game, "phase"), "play");
+    const hand = playerValue(actor, "hand_json");
+    assert.equal(hand.length, beforeHand.length + 3, "Cultivation and Draw Two each draw their actual cards once");
+    assert.equal(roomValue(game, "discard_json").filter(c => c.id === root.id).length, 1);
+    assertClean(game, inventory);
+  }
+  {
+    const handsBySeat = { 0: ["Attack", "Dodge"], 1: ["Attack", "Dodge"], 2: ["Attack", "Dodge"], 3: ["Attack", "Dodge"] };
+    const game = await createProtectedStratagemFixture("Retaliation", { handsBySeat, heroByRole: { Lord: "simayi" } });
+    const drawn = await drawProtectedCurrentActor(game), sima = drawn.actor;
+    const source = await end(game, sima);
+    const attack = playerValue(source, "hand_json").find(c => c.kind === "Attack");
+    assert.ok(attack);
+    const inventory = protectedRoomCardIds(game.roomId);
+    assert.equal((await send(game, "play_card", { cardId: attack.id, targetId: sima.id }, source)).status, 200);
+    const hp = Number(query(`SELECT hp FROM players WHERE id=${quote(sima.id)}`));
+    assert.equal((await send(game, "decline_response", {}, sima)).status, 200);
+    assert.equal(Number(query(`SELECT hp FROM players WHERE id=${quote(sima.id)}`)), hp - 1);
+    assert.equal(roomValue(game, "pending_json")?.event, "damage_suffered");
+    const sourceHand = playerValue(source, "hand_json"), simaHand = playerValue(sima, "hand_json");
+    const before = control(game);
+    const view = (await state(game.code, game.token, false, sima.id)).data;
+    assert.equal(JSON.stringify(view.currentAction.triggerOptions).includes(sourceHand[0].id), false, "the hidden card remains private");
+    assert.equal((await send(game, "trigger", { providerId: "sima_yi_fankui", cardKeys: ["hand:0"] }, sima)).status, 200);
+    assert.deepEqual(playerValue(source, "hand_json"), sourceHand.slice(1));
+    assert.deepEqual(playerValue(sima, "hand_json"), [...simaHand, sourceHand[0]]);
+    assert.equal(roomValue(game, "phase"), "play");
+    assertReceipt(before, control(game), 1);
+    assertClean(game, inventory);
+  }
+});

@@ -156,10 +156,10 @@ export function selectCanonicalTargetCard(snapshot: CanonicalSnapshot, actorId: 
   const nextEquipment = { ...equipment };
   if (zone === "equipment") {
     delete nextEquipment[matches[0]![0]];
-    // The actual post-loss state can open Daredevil. Its protected consumer is not yet available.
-    if (getTriggeredEffects({ event: "equipment_lost", sourceId: read.target.id, playerId: read.target.id,
+    const effects = getTriggeredEffects({ event: "equipment_lost", sourceId: read.target.id, playerId: read.target.id,
       hero: read.target.hero, sourceEquipment: Object.values(nextEquipment).filter(isCard),
-      sourceHand: targetHand, sourceJudgement: judgement, lostCards: [chosen] }).length) return null;
+      sourceHand: targetHand, sourceJudgement: judgement, lostCards: [chosen] });
+    if (effects.some(effect => effect.effectId !== "sun_shangxiang_daredevil")) return null;
   }
   return { ...read, chosen, sourceHand: read.kind === "Steal" ? [...sourceHand, chosen] : sourceHand,
     targetHand, targetEquipment: nextEquipment,
