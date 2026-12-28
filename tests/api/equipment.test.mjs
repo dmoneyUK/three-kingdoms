@@ -2768,3 +2768,73 @@ registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Green Dragon Blade follow
       "replay does not commit again");
   }
 });
+
+registerProtectedRuntimeTest("FND-PORT-04B1 PROTECTED: excess hand discard resumes the next living turn after same-store restart", async () => {
+  const game = await createProtectedPlayGame("Protected discard handoff", undefined, (actor, selected) => {
+    const options = JSON.parse(actor.options).map((hero) => hero.id);
+    const safe = ["cao-cao", "zhang-fei", "guan-yu", "zhao-yun", "huang-yueying", "liu-bei", "hua-tuo"];
+    return safe.find((hero) => options.includes(hero) && !selected.has(hero))
+      ?? options.find((hero) => !selected.has(hero));
+  });
+  const actor = protectedRows(game.roomId).find((player) => player.role === "Lord");
+  await enterProtectedPlayPhase(game, actor.id);
+  const roomRow = () => JSON.parse(query(`SELECT json_object('phase',phase,'pending',pending_json,'seat',turn_seat,
+    'epoch',turn_epoch,'deck',deck_json,'discard',discard_json) FROM rooms WHERE id=${quote(game.roomId)}`));
+  const allCards = () => {
+    const room = roomRow();
+    const players = protectedRows(game.roomId);
+    return [...JSON.parse(room.deck), ...JSON.parse(room.discard), ...players.flatMap((p) => [
+      ...JSON.parse(p.hand), ...Object.values(JSON.parse(p.equipment || "{}")).filter(Boolean),
+      ...JSON.parse(query(`SELECT judgement_json FROM players WHERE id=${quote(p.id)}`) || "[]"),
+    ])].map((card) => card.id).sort();
+  };
+  const originalCards = allCards();
+  const hand = JSON.parse(protectedRows(game.roomId).find((p) => p.id === actor.id).hand);
+  const required = hand.length - actor.hp;
+  assert.ok(required > 0, "the real Play hand exceeds the Discard limit");
+  const before = protectedCounters(game.roomId).split(":").map(Number);
+  const ended = await requestOnce("end_turn", { code: game.code, token: game.tokensByPlayer.get(actor.id) });
+  assert.equal(ended.status, 200, protectedDiagnostic("protected Discard opening", ended));
+  assert.equal(roomRow().phase, "discard");
+  const ids = hand.slice(0, required).map((card) => card.id);
+  const discarded = await requestOnce("discard_cards", { code: game.code, token: game.tokensByPlayer.get(actor.id), cardIds: ids });
+  assert.equal(discarded.status, 200, protectedDiagnostic("protected exact Discard", discarded));
+  const waitFor = async (predicate, label) => {
+    const until = Date.now() + 30000;
+    do {
+      if (predicate()) return;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    } while (Date.now() < until);
+    assert.fail(label);
+  };
+  await waitFor(() => {
+    const room = roomRow();
+    return room.phase === "resolving" && JSON.parse(room.pending || "null")?.kind === "discard_turn_handoff";
+  }, "the committed discard reaches its durable handoff");
+  const waiting = roomRow();
+  const pending = JSON.parse(waiting.pending);
+  assert.equal(pending.state, "waiting");
+  assert.equal(pending.cardCount, required);
+  if (process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL) {
+    const response = await fetch(process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL, {
+      method: "POST", headers: { authorization: `Bearer ${process.env.GAME_TEST_WORKER_RESTART_CONTROL_TOKEN}` },
+    });
+    const restarted = await response.json();
+    assert.equal(response.status, 200, "the same-store Worker restart completes");
+    assert.equal(restarted.state, "restarted", "the restarted local Worker is ready");
+  }
+  await waitFor(() => {
+    const room = roomRow();
+    const [, , reserved, sealed, acked] = protectedCounters(game.roomId).split(":").map(Number);
+    return room.epoch === waiting.epoch + 1 && reserved === sealed && sealed === acked;
+  }, "the autonomous handoff commits and is acknowledged");
+  const after = roomRow();
+  assert.equal(after.seat, pending.nextTurnSeat);
+  assert.ok(["draw", "response"].includes(after.phase), "the next living turn begins");
+  assert.equal(after.epoch, waiting.epoch + 1);
+  assert.equal(after.pending === null || JSON.parse(after.pending).kind !== "discard_turn_handoff", true, "the old handoff is retired");
+  assert.equal(JSON.stringify(allCards()) === JSON.stringify(originalCards), true, "all physical cards are conserved");
+  const final = protectedCounters(game.roomId).split(":").map(Number);
+  assert.deepEqual(final.map((value, index) => value - before[index]), [5, 5, 5, 5, 5],
+    "open, discard, wait, due and advance each commit and acknowledge once");
+});

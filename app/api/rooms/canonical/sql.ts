@@ -106,7 +106,9 @@ function exactPlayerGuard(player: CanonicalPlayerRow, sequence: number, stepId: 
 function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, input: CanonicalOperationInput): CanonicalStatement {
   const roomFirst = 8;
   const roomEquality = indexedEqualities("r", ROOM_COLUMNS, roomFirst);
-  const roomValues = ROOM_VALUES(snapshot.room);
+  const handoffStep = input.kind === "w04_transition" && Boolean(input.handoff)
+    && ["discard_open", "discard_commit", "handoff_wait", "handoff_due", "handoff_advance"].includes(input.transition);
+  const roomValues = handoffStep ? [] : ROOM_VALUES(snapshot.room);
   const next = roomFirst + roomValues.length;
   const extra: (string | number | null)[] = [];
   let operation = "";
@@ -189,6 +191,13 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
       actorFence = `actor.controller_type IN ('human', 'test')
         AND actor.is_test_player = CASE WHEN actor.controller_type = 'test' THEN 1 ELSE 0 END`;
     }
+    if (input.handoff) actorFence = `((actor.controller_type = 'human' AND actor.is_test_player = 0)
+      OR (r.test_room = 1 AND actor.controller_type = 'test' AND actor.is_test_player = 1))
+      AND NOT EXISTS(SELECT 1 FROM bot_work w WHERE w.room_id = r.id)
+      AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = r.id)
+      AND NOT EXISTS(SELECT 1 FROM negation_window_submissions n WHERE n.room_id = r.id)
+      AND NOT EXISTS(SELECT 1 FROM shared_response_window_submissions s WHERE s.room_id = r.id)
+      AND r.write_protocol = 1 AND r.shared_response_commit_id IS NULL`;
     const actorSeat = input.transition === "turn_start" ? `actor.seat = ${input.turnSeat}` : `actor.seat = r.turn_seat`;
     operation = `r.status = 'playing' AND r.turn_seat IS ?${oldTurnSeat} AND r.turn_epoch = ?${oldTurnEpoch}
       AND r.phase IS ?${oldPhase} AND r.pending_json IS ?${oldPending}
@@ -828,7 +837,7 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
   const permitFirst = 3;
   const s = 6;
   const p = 7;
-  const scopedRoom = input.kind === "w03_choose_hero" || input.kind === "w03_initial_deal"
+  const scopedRoom = handoffStep || input.kind === "w03_choose_hero" || input.kind === "w03_initial_deal"
     ? `EXISTS(SELECT 1 FROM canonical_tx_step room_scope WHERE room_scope.room_uuid = ?1
         AND room_scope.sequence = ?2 AND room_scope.step_id = 2 AND room_scope.ok = 1)`
     : (input.kind === "w11_ordinary_damage" || input.kind === "w12_dying" || input.kind === "w12_continue") || (input.kind === "w11_jijiang_damage" || input.kind === "w11_yin_yang_damage") || input.kind === "w11_kirin" || input.kind === "w11_frost" || input.kind === "w11_axe" || input.kind === "w11_green_dragon" || input.kind === "w05_yin_yang_choice" || input.kind === "w05_play" || input.kind === "w05_influencing_attack" || input.kind === "w05_stratagem_root" || input.kind === "w05_stratagem_continue"

@@ -49,6 +49,7 @@ const requestedApiTestFiles = localEnv.GAME_TEST_FILES?.split(",").filter(Boolea
 const apiTestFiles = requestedApiTestFiles?.length ? requestedApiTestFiles : discoveredApiTestFiles;
 const workerRestartOptIn = process.env.GAME_TEST_ENABLE_WORKER_RESTART_CONTROL;
 const workerRestartTestNames = new Set([
+  "FND-PORT-04B1 PROTECTED: excess hand discard resumes the next living turn after same-store restart",
   "FND-PORT-03A W07 ACK survives same-store Worker restart and deadline Alarm",
   "FND-PORT-03D1 protected Bumper Harvest resolves real Negation and choices",
   "FND-PORT-02D2A PROTECTED: Lu Xun running phase resume recovers after same-store restart",
@@ -64,6 +65,8 @@ if (workerRestartOptIn !== undefined && workerRestartOptIn !== "1") {
 }
 if (workerRestartControlEnabled && (profile !== "bot-runtime" || ciEnvironment
   || apiTestFiles.length !== 1 || !(apiTestFiles[0] === "tests/api/concurrency.test.mjs"
+    || apiTestFiles[0] === "tests/api/equipment.test.mjs"
+      && localEnv.GAME_TEST_NAME_PATTERN === "FND-PORT-04B1 PROTECTED: excess hand discard resumes the next living turn after same-store restart"
     || apiTestFiles[0] === "tests/api/stratagems.test.mjs"
       && localEnv.GAME_TEST_NAME_PATTERN === "FND-PORT-03D1 protected Bumper Harvest resolves real Negation and choices")
   || !workerRestartTestNames.has(localEnv.GAME_TEST_NAME_PATTERN))) {
