@@ -13,6 +13,7 @@ export type RoomSessionView = Readonly<{
 }>;
 
 export type LocalAxeReadIntent = { kind: "apply"; cardIds: readonly string[] } | { kind: "decline" };
+export type LocalTargetPublicReadIntent = { zone: "equipment" | "judgement"; cardId: string };
 
 export type RoomSessionRoom = {
   code: string;
@@ -82,6 +83,7 @@ export type RoomCommandGatewayOptions<TRoom extends RoomSessionRoom> = {
   /** Retain a selected local result within its current session until its revision changes. */
   retainLocalCoherentResult?: (room: TRoom, view: RoomSessionView) => boolean;
   retainLocalAxeResult?: (room: TRoom, view: RoomSessionView, intent: LocalAxeReadIntent, revision: string) => boolean;
+  retainLocalTargetPublicResult?: (room: TRoom, view: RoomSessionView, intent: LocalTargetPublicReadIntent, revision: string) => boolean;
   /** A different Test Controller POST view can only hint at a selected Dodge successor. */
   canRefreshLocalJijiangDodgeFromPost?: (current: TRoom, room: TRoom, view: RoomSessionView) => boolean;
   canRefreshLocalJijiangDamageFromPost?: (current: TRoom, room: TRoom, view: RoomSessionView) => boolean;
@@ -97,6 +99,7 @@ export type RoomCommandGatewayOptions<TRoom extends RoomSessionRoom> = {
   canRefreshLocalEightTrigramsFromPost?: (current: TRoom, room: TRoom, view: RoomSessionView, action: string, providerId: unknown) => boolean;
   canRefreshLocalEquipmentFromPost?: (current: TRoom, room: TRoom, view: RoomSessionView) => boolean;
   canRefreshLocalTargetHandFromPost?: (current: TRoom, room: TRoom, view: RoomSessionView, index: number) => boolean;
+  canRefreshLocalTargetPublicFromPost?: (current: TRoom, room: TRoom, view: RoomSessionView, intent: LocalTargetPublicReadIntent) => boolean;
   canRefreshLocalGreenDragonFromPost?: (current: TRoom, room: TRoom, view: RoomSessionView, action: string, provider: unknown, cardId: unknown, cardIds: unknown) => boolean;
   canRefreshLocalYinYangFromPost?: (current: TRoom, room: TRoom, view: RoomSessionView, choice: unknown, cardKeys: unknown) => boolean;
   canWaitForLocalEquipmentRead?: (room: TRoom, view: RoomSessionView) => boolean;
@@ -107,6 +110,7 @@ export type RoomCommandGatewayOptions<TRoom extends RoomSessionRoom> = {
   allowLegacyHarvestRead?: (room: TRoom | null | undefined) => boolean;
   allowLegacyDyingRead?: (room: TRoom | null | undefined) => boolean;
   allowLegacyOrdinaryDiscardRead?: (room: TRoom | null | undefined) => boolean;
+  allowLegacyTargetPublicRead?: (room: TRoom | null | undefined) => boolean;
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
   timeoutMs?: number;
@@ -173,6 +177,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
   private readonly readCapability: RoomCommandGatewayOptions<TRoom>["readCapability"];
   private readonly retainLocalCoherentResult: RoomCommandGatewayOptions<TRoom>["retainLocalCoherentResult"];
   private readonly retainLocalAxeResult: RoomCommandGatewayOptions<TRoom>["retainLocalAxeResult"];
+  private readonly retainLocalTargetPublicResult: RoomCommandGatewayOptions<TRoom>["retainLocalTargetPublicResult"];
   private readonly canRefreshLocalJijiangDodgeFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalJijiangDodgeFromPost"];
   private readonly canRefreshLocalJijiangDamageFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalJijiangDamageFromPost"];
   private readonly canRefreshLocalDrawTwoFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalDrawTwoFromPost"];
@@ -185,6 +190,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
   private readonly canRefreshLocalEightTrigramsFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalEightTrigramsFromPost"];
   private readonly canRefreshLocalEquipmentFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalEquipmentFromPost"];
   private readonly canRefreshLocalTargetHandFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalTargetHandFromPost"];
+  private readonly canRefreshLocalTargetPublicFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalTargetPublicFromPost"];
   private readonly canRefreshLocalGreenDragonFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalGreenDragonFromPost"];
   private readonly canRefreshLocalYinYangFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalYinYangFromPost"];
   private readonly canWaitForLocalEquipmentRead: RoomCommandGatewayOptions<TRoom>["canWaitForLocalEquipmentRead"];
@@ -195,6 +201,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
   private readonly allowLegacyHarvestRead: RoomCommandGatewayOptions<TRoom>["allowLegacyHarvestRead"];
   private readonly allowLegacyDyingRead: RoomCommandGatewayOptions<TRoom>["allowLegacyDyingRead"];
   private readonly allowLegacyOrdinaryDiscardRead: RoomCommandGatewayOptions<TRoom>["allowLegacyOrdinaryDiscardRead"];
+  private readonly allowLegacyTargetPublicRead: RoomCommandGatewayOptions<TRoom>["allowLegacyTargetPublicRead"];
   private readonly setTimer: typeof setTimeout;
   private readonly clearTimer: typeof clearTimeout;
   private readonly timeoutMs: number;
@@ -216,6 +223,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
   private legacyLocalReadEpoch: number | null = null;
   private equipmentResolvingRead: EquipmentResolvingRead | null = null;
   private axeReadIntent: { epoch: number; instance: string; viewerId: string; revision: string; intent: LocalAxeReadIntent } | null = null;
+  private targetPublicReadIntent: { epoch: number; instance: string; viewerId: string; revision: string; intent: LocalTargetPublicReadIntent } | null = null;
   private visible = true;
   private visibilityGeneration = 0;
 
@@ -229,6 +237,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.readCapability = options.readCapability;
     this.retainLocalCoherentResult = options.retainLocalCoherentResult;
     this.retainLocalAxeResult = options.retainLocalAxeResult;
+    this.retainLocalTargetPublicResult = options.retainLocalTargetPublicResult;
     this.canRefreshLocalJijiangDodgeFromPost = options.canRefreshLocalJijiangDodgeFromPost;
     this.canRefreshLocalJijiangDamageFromPost = options.canRefreshLocalJijiangDamageFromPost;
     this.canRefreshLocalDrawTwoFromPost = options.canRefreshLocalDrawTwoFromPost;
@@ -241,6 +250,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.canRefreshLocalEightTrigramsFromPost = options.canRefreshLocalEightTrigramsFromPost;
     this.canRefreshLocalEquipmentFromPost = options.canRefreshLocalEquipmentFromPost;
     this.canRefreshLocalTargetHandFromPost = options.canRefreshLocalTargetHandFromPost;
+    this.canRefreshLocalTargetPublicFromPost = options.canRefreshLocalTargetPublicFromPost;
     this.canRefreshLocalGreenDragonFromPost = options.canRefreshLocalGreenDragonFromPost;
     this.canRefreshLocalYinYangFromPost = options.canRefreshLocalYinYangFromPost;
     this.canWaitForLocalEquipmentRead = options.canWaitForLocalEquipmentRead;
@@ -251,6 +261,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.allowLegacyHarvestRead = options.allowLegacyHarvestRead;
     this.allowLegacyDyingRead = options.allowLegacyDyingRead;
     this.allowLegacyOrdinaryDiscardRead = options.allowLegacyOrdinaryDiscardRead;
+    this.allowLegacyTargetPublicRead = options.allowLegacyTargetPublicRead;
     this.setTimer = options.setTimer ?? ((handler, timeout, ...args) => globalThis.setTimeout(handler, timeout, ...args));
     this.clearTimer = options.clearTimer ?? ((timer) => globalThis.clearTimeout(timer));
     this.timeoutMs = options.timeoutMs ?? 15_000;
@@ -423,6 +434,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.session = { code, token, viewerId, epoch: this.epoch, instance: null };
     this.coherentResult = null;
     this.axeReadIntent = null;
+    this.targetPublicReadIntent = null;
     this.legacyLocalReadEpoch = null;
     this.validator = null;
     this.needsFreshSync = Boolean(token);
@@ -652,12 +664,24 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
               return false;
             }
             const axeIntent = this.axeReadIntent;
+            const publicTargetIntent = this.targetPublicReadIntent;
+            const scopedPublicTarget = publicTargetIntent && publicTargetIntent.epoch === capture.epoch
+              && publicTargetIntent.instance === instance && publicTargetIntent.viewerId === capture.viewerId;
+            const acceptedPublicTarget = Boolean(scopedPublicTarget && interpreted.kind === "candidate-body"
+              && room.status === "playing" && room.actionRevision
+              && this.retainLocalTargetPublicResult?.(room, this.view, publicTargetIntent.intent, publicTargetIntent.revision));
+            if (mode === "local-coherent" && scopedPublicTarget && !acceptedPublicTarget) {
+              // The projection has no authoritative pending identity for this
+              // selection. Retire the intent and reauthorize a fresh read.
+              this.activateSession(capture.code, capture.token, capture.viewerId, true);
+              return await this.refresh({ forceFresh: true, reason: "read-mode-retired" });
+            }
             const retainResult = mode === "local-coherent" && !roomMode && interpreted.kind === "candidate-body"
               && capture.instance === instance
               && room.status === "playing" && typeof room.actionRevision === "string" && Boolean(room.actionRevision)
               && Boolean(this.retainLocalCoherentResult?.(room, this.view) || (axeIntent
                 && axeIntent.epoch === capture.epoch && axeIntent.instance === instance && axeIntent.viewerId === capture.viewerId
-                && this.retainLocalAxeResult?.(room, this.view, axeIntent.intent, axeIntent.revision)));
+                && this.retainLocalAxeResult?.(room, this.view, axeIntent.intent, axeIntent.revision)) || acceptedPublicTarget);
             if (mode === "local-coherent" && !roomMode && !retainResult) {
               this.activateSession(capture.code, capture.token, capture.viewerId, true);
               return await this.refresh({ forceFresh: true, reason: "read-mode-retired" });
@@ -690,6 +714,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
               }
               if (!canPublish()) return false;
               if (retainResult && this.axeReadIntent === axeIntent) this.axeReadIntent = null;
+              if (acceptedPublicTarget && this.targetPublicReadIntent === publicTargetIntent) this.targetPublicReadIntent = null;
               this.testController = Boolean(room.isTestController);
               this.validator = roomMode === "v1"
                 ? { mode: "v1", tag, instance, scope: this.readScope(acceptedCapture, scope.effectiveViewerId), body: room }
@@ -721,7 +746,9 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
               && room?.code === capture.code && room.meId === capture.viewerId
               && (this.allowLegacyDrawTwoRead?.(room) || this.allowLegacyEightTrigramsRead?.(room)
                 || this.allowLegacyHarvestRead?.(room) || this.allowLegacyDyingRead?.(room)
-                || this.allowLegacyOrdinaryDiscardRead?.(room))) {
+                || this.allowLegacyOrdinaryDiscardRead?.(room)
+
+                || this.allowLegacyTargetPublicRead?.(room))) {
               this.legacyLocalReadEpoch = capture.epoch;
               return await this.publishLegacyRead(capture, room, response.status, diagnostic);
             }
@@ -944,6 +971,13 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     let capture = this.capture();
     if (!capture || (!bootstrap && !capture.token)) return false;
     if (!bootstrap && this.stale && !this.writesByRoom.get(capture.code)?.size && action !== "heartbeat") return false;
+    if (action === "choose_target_card" && !capture.instance && this.readMode(input.room) === "local-coherent"
+      && this.allowLegacyTargetPublicRead?.(input.room)) {
+      // A public selection must start from the bound read scope. A legacy
+      // server can still complete its existing probe and use the old path.
+      await this.refresh({ forceFresh: true, reason: "target-public-scope" });
+      return false;
+    }
     const hadNegotiatedInstance = capture.instance !== null;
     const hadLocalCoherentRead = this.readMode() === "local-coherent";
 
@@ -1152,6 +1186,22 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
           && (room.meId === capture.viewerId || Boolean(isTestController && room.isTestController))
           && targetViewer === capture.viewerId && nextToken === capture.token && !write?.conflicted
           && Boolean(input.room && this.canRefreshLocalTargetHandFromPost?.(input.room, room, this.view, input.extra?.targetCardIndex as number));
+        let deferSelectedTargetPublic = false;
+        const zone = input.extra?.targetCardZone, cardId = input.extra?.targetCardId;
+        if (action === "choose_target_card" && (zone === "equipment" || zone === "judgement")
+          && typeof cardId === "string" && cardId && raw.stale !== true && hadLocalCoherentRead
+          && capture.instance && capture.viewerId && input.room?.actionRevision
+          && input.room.code === capture.code && input.room.meId === capture.viewerId
+          && room.status === "playing" && room.code === capture.code
+          && (room.meId === capture.viewerId || Boolean(isTestController && room.isTestController))
+          && targetViewer === capture.viewerId && nextToken === capture.token && !write?.conflicted) {
+          const intent: LocalTargetPublicReadIntent = { zone, cardId };
+          if (this.canRefreshLocalTargetPublicFromPost?.(input.room, room, this.view, intent)) {
+            this.targetPublicReadIntent = { epoch: capture.epoch, instance: capture.instance, viewerId: capture.viewerId,
+              revision: input.room.actionRevision, intent };
+            deferSelectedTargetPublic = true;
+          }
+        }
         const deferSelectedYinYang = action === "trigger" && input.extra?.providerId === "yin_yang_swords_attack_targeted"
           && raw.stale !== true && hadLocalCoherentRead && Boolean(capture.instance && capture.viewerId)
           && Boolean(input.room && input.room.code === capture.code && input.room.meId === capture.viewerId)
@@ -1169,24 +1219,25 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
             input.extra?.providerId, input.extra?.cardId, input.extra?.cardIds));
         deferEquipmentRefresh = deferSelectedEquipment || deferSelectedAxe;
         if (deferResult || deferSelectedDiscard || deferSelectedDodgeHint || deferSelectedDrawTwo || deferSelectedDying || deferSelectedJijiangDamage
-          || deferSelectedGuoJia || deferSelectedGuoJiaLegacy || deferSelectedStargazing || deferSelectedLightning || deferSelectedEightTrigrams || deferEquipmentRefresh || deferSelectedTargetHand || deferSelectedYinYang || deferSelectedGreenDragon) {
+          || deferSelectedGuoJia || deferSelectedGuoJiaLegacy || deferSelectedStargazing || deferSelectedLightning || deferSelectedEightTrigrams || deferEquipmentRefresh || deferSelectedTargetHand || deferSelectedTargetPublic || deferSelectedYinYang || deferSelectedGreenDragon) {
           // Only the authorized fresh GET may publish the successor and its clock.
           publishRoom = false;
           shouldRefresh = true;
         }
         const retireInstance = Boolean(capture.instance && this.readMode(room) !== "v1"
           && !deferResult && !deferSelectedDiscard && !deferSelectedDodgeHint && !deferSelectedDrawTwo && !deferSelectedDying && !deferSelectedJijiangDamage
-          && !deferSelectedGuoJia && !deferSelectedGuoJiaLegacy && !deferSelectedStargazing && !deferSelectedLightning && !deferSelectedEightTrigrams && !deferEquipmentRefresh && !deferSelectedTargetHand && !deferSelectedYinYang && !deferSelectedGreenDragon);
+          && !deferSelectedGuoJia && !deferSelectedGuoJiaLegacy && !deferSelectedStargazing && !deferSelectedLightning && !deferSelectedEightTrigrams && !deferEquipmentRefresh && !deferSelectedTargetHand && !deferSelectedTargetPublic && !deferSelectedYinYang && !deferSelectedGreenDragon);
         if (targetViewer !== capture.viewerId || nextToken !== capture.token || bootstrap || retireInstance) {
           const changed = this.activateSession(room.code, nextToken, targetViewer ?? (bootstrap ? room.meId : capture.viewerId), retireInstance);
           capture = { ...changed, generation: this.generation, dispatchedAt: this.now() };
         }
         if (!deferSelectedDiscard && !deferSelectedDodgeHint && !deferSelectedDrawTwo && !deferSelectedDying && !deferSelectedJijiangDamage && !deferSelectedGuoJia
-          && !deferSelectedGuoJiaLegacy && !deferSelectedStargazing && !deferSelectedLightning && !deferSelectedEightTrigrams && !deferEquipmentRefresh && !deferSelectedTargetHand && !deferSelectedYinYang && !deferSelectedGreenDragon) this.testController = Boolean(room.isTestController);
+          && !deferSelectedGuoJiaLegacy && !deferSelectedStargazing && !deferSelectedLightning && !deferSelectedEightTrigrams && !deferEquipmentRefresh && !deferSelectedTargetHand && !deferSelectedTargetPublic && !deferSelectedYinYang && !deferSelectedGreenDragon) this.testController = Boolean(room.isTestController);
 
         const activeWrites = this.writesByRoom.get(write?.roomCode ?? capture.code);
         if (write?.conflicted || (activeWrites?.size ?? 0) > 1) {
           this.axeReadIntent = null;
+          this.targetPublicReadIntent = null;
           publishRoom = false;
           shouldRefresh = true;
         }
@@ -1268,6 +1319,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.session = null;
     this.coherentResult = null;
     this.axeReadIntent = null;
+    this.targetPublicReadIntent = null;
     this.legacyLocalReadEpoch = null;
     this.validator = null;
     this.epoch += 1;
