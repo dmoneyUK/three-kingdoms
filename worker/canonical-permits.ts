@@ -25,7 +25,7 @@ export const CANONICAL_PERMIT_RECOVERY_MS = [1_000, 2_000, 5_000] as const;
 export const CANONICAL_PERMIT_MAX_ATTEMPTS = CANONICAL_PERMIT_RECOVERY_MS.length + 1;
 
 const CANONICAL_OPERATION_KINDS: ReadonlySet<CanonicalPermit["operationKind"]> = new Set([
-  "f1.w01.join", "f1.test.w19.ready", "f1.test.w02.enable_all_bot", "f1.test.w02.add_test_seats",
+  "f1.w14.idle_expiry", "f1.w01.join", "f1.test.w19.ready", "f1.test.w02.enable_all_bot", "f1.test.w02.add_test_seats",
   "f1.w02.add_bot", "f1.w02.remove_bot", "f1.test.w02.enable_test_room", "f1.test.w02.configure_test_hands",
   "f1.test.w07.shared_submission", "f1.test.w07.negation_submission", "f1.w03.start_heroes",
   "f1.w11.kirin", "f1.w11.kirin_resume", "f1.w11.frost", "f1.w11.frost_resume", "f1.w11.axe", "f1.w11.axe_resume",
@@ -44,7 +44,7 @@ export type CanonicalPermitEntry = {
 };
 
 export type CanonicalPermitDescriptor = {
-  kind: "w12_checkpoint" | "w12_dying" | "w12_finished" | "w07_response_window" | "w08_window_claim" | "w09_window_settle" | "w09_harvest_step" | "w09_target_hand" | "no_obligation_lobby" | "w03_hero_selection" | "w03_initial_deal" | "w04_turn_progress" | "w05_play" | "w11_damage" | "w05_paid_hand_loss" | "w06_phase_resume" | "phase_resume_play" | "w10_judgement_checkpoint" | "w11_kirin_checkpoint" | "w11_frost_checkpoint" | "w11_axe_checkpoint";
+  kind: "w14_finished" | "w12_checkpoint" | "w12_dying" | "w12_finished" | "w07_response_window" | "w08_window_claim" | "w09_window_settle" | "w09_harvest_step" | "w09_target_hand" | "no_obligation_lobby" | "w03_hero_selection" | "w03_initial_deal" | "w04_turn_progress" | "w05_play" | "w11_damage" | "w05_paid_hand_loss" | "w06_phase_resume" | "phase_resume_play" | "w10_judgement_checkpoint" | "w11_kirin_checkpoint" | "w11_frost_checkpoint" | "w11_axe_checkpoint";
   schedulingRevision: number;
   projectionRevision: number;
 };
@@ -284,7 +284,7 @@ export function canonicalPermitRecord(value: unknown, identity: BotRoomIdentity)
     || !Array.isArray(record.entries) || record.entries.length > 32
     || !record.descriptor || typeof record.descriptor !== "object" || Array.isArray(record.descriptor)
     || !exactKeys(record.descriptor as Record<string, unknown>, ["kind", "schedulingRevision", "projectionRevision"])
-    || !["w12_checkpoint", "w12_dying", "w12_finished", "w11_kirin_checkpoint", "w11_frost_checkpoint", "w11_axe_checkpoint", "w07_response_window", "w08_window_claim", "w09_window_settle", "w09_harvest_step", "w09_target_hand", "no_obligation_lobby", "w03_hero_selection", "w03_initial_deal", "w04_turn_progress", "w05_play", "w11_damage", "w05_paid_hand_loss", "w06_phase_resume", "phase_resume_play", "w10_judgement_checkpoint"]
+    || !["w14_finished", "w12_checkpoint", "w12_dying", "w12_finished", "w11_kirin_checkpoint", "w11_frost_checkpoint", "w11_axe_checkpoint", "w07_response_window", "w08_window_claim", "w09_window_settle", "w09_harvest_step", "w09_target_hand", "no_obligation_lobby", "w03_hero_selection", "w03_initial_deal", "w04_turn_progress", "w05_play", "w11_damage", "w05_paid_hand_loss", "w06_phase_resume", "phase_resume_play", "w10_judgement_checkpoint"]
       .includes(String((record.descriptor as Record<string, unknown>).kind))
     || !safeCounter((record.descriptor as Record<string, unknown>).schedulingRevision)
     || !safeCounter((record.descriptor as Record<string, unknown>).projectionRevision)
@@ -353,6 +353,7 @@ export function canonicalPermitRowIsTerminal(row: CanonicalPermitRow) {
 
 export function canonicalPermitOperationKind(operation: CanonicalOperationInput): CanonicalPermit["operationKind"] {
   const operationKinds: Record<CanonicalOperationInput["kind"], CanonicalPermit["operationKind"]> = {
+    w14_idle_expiry: "f1.w14.idle_expiry",
     w01_join: "f1.w01.join",
     w19_ready: "f1.test.w19.ready",
     w02_enable_all_bot: "f1.test.w02.enable_all_bot",
@@ -846,6 +847,14 @@ function parseCanonicalJijiangDamage(value: Record<string, unknown>): Extract<Ca
 export function parseCanonicalOperationInput(value: unknown): CanonicalOperationInput | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const operation = value as Record<string, unknown>;
+  if (operation.kind === "w14_idle_expiry") {
+    if (!exactRecord(operation, ["kind", "actorId", "tokenHash", "now", "eventId", "logJson"])
+      || typeof operation.actorId !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(operation.actorId)
+      || typeof operation.tokenHash !== "string" || !/^[0-9a-f]{64}$/.test(operation.tokenHash)
+      || typeof operation.eventId !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(operation.eventId)
+      || !safeCounter(operation.now) || typeof operation.logJson !== "string" || operation.logJson.length > 200_000) return null;
+    return operation as unknown as Extract<CanonicalOperationInput, { kind: "w14_idle_expiry" }>;
+  }
   if (operation.kind === "w10_judgement_step") {
     const textOrNull = (value: unknown) => value === null || typeof value === "string" && value.length <= 100_000;
     if (!exactRecord(operation, ["kind", "step", "actorId", "tokenHash", "seed", "now", "cardId", "expectedPendingJson",

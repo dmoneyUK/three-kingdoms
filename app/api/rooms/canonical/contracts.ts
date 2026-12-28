@@ -42,6 +42,7 @@ export type CanonicalRoomRow = {
   status: string;
   max_players: number;
   created_at: number;
+  last_activity_at: number | null;
   turn_seat: number | null;
   turn_epoch: number;
   turn_start_public_sequence: number | null;
@@ -223,6 +224,7 @@ export type CanonicalPhaseResumeInput = {
 };
 
 export type CanonicalOperationKind =
+  | "f1.w14.idle_expiry"
   | "f1.w01.join"
   | "f1.test.w19.ready"
   | "f1.test.w02.enable_all_bot"
@@ -658,6 +660,7 @@ export type CanonicalPrivateSubmission =
   | { kind: "intent"; providerId: string; cardIds: string[] };
 
 export type CanonicalOperationInput =
+  | { kind: "w14_idle_expiry"; actorId: string; tokenHash: string; now: number; eventId: string; logJson: string }
   | { kind: "w01_join"; playerId: string; playerName: string; tokenHash: string; seat: number; connectedAt: number }
   | { kind: "w19_ready"; actorId: string; tokenHash: string; ready: boolean }
   | { kind: "w02_enable_all_bot"; actorId: string; tokenHash: string }

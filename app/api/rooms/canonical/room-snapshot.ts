@@ -9,7 +9,7 @@ import type {
 } from "./contracts";
 import { detectCanonicalProtocol, schemaFailureReason } from "./protocol";
 
-const ROOM_SNAPSHOT_SQL = `SELECT r.id, r.code, r.host_player_id, r.status, r.max_players, r.created_at,
+const ROOM_SNAPSHOT_SQL = `SELECT r.id, r.code, r.host_player_id, r.status, r.max_players, r.created_at, r.last_activity_at,
  r.turn_seat, r.turn_epoch, r.turn_start_public_sequence, r.phase, r.deck_json, r.discard_json,
  r.log_json, r.pending_json, r.shared_response_commit_id, r.skill_state_json, r.causal_envelope_json,
  r.test_room, r.test_hand_preset_json, r.test_hand_config_revision, r.write_protocol,
@@ -85,7 +85,7 @@ export async function readCanonicalSnapshot(database: D1Database, roomUuid: stri
     if (!raw) return { kind: "missing" };
     const room: CanonicalRoomRow = {
       id: raw.id, code: raw.code, host_player_id: raw.host_player_id, status: raw.status,
-      max_players: raw.max_players, created_at: raw.created_at, turn_seat: raw.turn_seat,
+      max_players: raw.max_players, created_at: raw.created_at, last_activity_at: raw.last_activity_at, turn_seat: raw.turn_seat,
       turn_epoch: raw.turn_epoch, turn_start_public_sequence: raw.turn_start_public_sequence,
       phase: raw.phase, deck_json: raw.deck_json, discard_json: raw.discard_json, log_json: raw.log_json,
       pending_json: raw.pending_json, shared_response_commit_id: raw.shared_response_commit_id,
