@@ -6191,3 +6191,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: C07/D64 targeted resolution
 - source_sha: e9f1fd0069757d24a664ecea18fb60ee617831b0
 - payload: Replace the approval-blocked C07 session in a new isolated checkout. Analyze existing #170 and #177 raw CI logs (the latter /private/tmp/wtk-177-cancelled-api.log SHA256 db025b971b456a1abed9cb1a486c397bf6c991f3923617fc45b8aeccd7d14624), then implement only useful failure-only test-helper evidence if justified, retaining all limits, historical STOP and no C07 rerun, production/CI changes, test matrix or push. #172 and #176 merged; #177 remains blocked on C07. Report exact source and evidence. Read this durable assignment, acknowledge in your own thread and wait for Manager ACK_VERIFIED. Do not call send_message_to_thread or any outbound notification tool. The Manager can read your thread directly.
+
+### APC-000505
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_3_REPLACEMENT
+- kind: RELEASED
+- in_reply_to: APC-000504
+- task_id: C07/D64 targeted resolution
+- source_sha: e9f1fd0069757d24a664ecea18fb60ee617831b0
+- payload: Release this session's write assignment because the initial remote fetch is approval-blocked. Preserve its clean checkout and do not edit or test if the call returns. An independent local agent will take over from the already available source object without network or outbound messaging.
