@@ -69,6 +69,10 @@ Owner approved the following two Human/Test behaviors together. AI Manager may r
 
 Only the necessary protected paths for these two behaviors are released. Other skills, Bot/Work execution, formal migrations and production activation remain outside this approval. Preserve existing authorization, privacy, card conservation, replay and restart safety. Managers own implementation review and normal integration without another Owner approval for this scope.
 
+### 2.5 Owner resumption — ordinary discard and turn handoff (2026-12-28)
+
+Following the previously requested scope decision, Owner directed GPP to confirm that execution had started. GPP applies that instruction to the one pending behavior, FND-PORT-04B1: ordinary Human/Test hand size exceeds the limit, the player legally discards, and the next living seat begins its turn. Release only the protected writes, continuation, receipt/ACK and restart recovery required for this behavior. Preserve existing privacy, card conservation and replay safety. Nested turn triggers (04B2), Bot/Work, migrations and production activation remain outside this scope. AI Manager owns dispatch and independent acceptance through R7. UX may consume the actual accepted contract in its own authorized scope. This release does not assert implementation or completion.
+
 ## 3. AI global DAG index — 53 existing leaves
 
 Predecessor column is the exact F1.12 dependency row (D unless a different stage is named). All common acceptance/actual Main/producer and applicable authority constraints in linked contracts apply; B/P/R/X/Y are the immutable contract links in the pinned F1.12 section above. No new task, no live completion state.
