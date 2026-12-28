@@ -64,7 +64,7 @@ const runGroups = mode === "all"
     { label: "port-02b-protected", files: ["tests/api/normal-draw-public-outcome.test.mjs"],
       namePattern: protectedPort02bNamePattern },
     { label: "port-02c-protected", files: ["tests/api/equipment.test.mjs"],
-      namePattern: "^(?:FND-PORT-02C PROTECTED:|FND-PORT-03E1 PROTECTED: Jijiang declined Dodge commits one ordinary damage and resumes$|FND-PORT-03E2 PROTECTED:|FND-PORT-04A2A PROTECTED: ordinary lethal damage settles sequential rescue and defeat$|FND-PORT-04A1 PROTECTED: ordinary defeat ends the Standard match with a Lord victory$)" },
+      namePattern: "^(?:FND-PORT-02C PROTECTED:|FND-PORT-04B1 PROTECTED: excess hand discard resumes the next living turn after same-store restart$|FND-PORT-03E1 PROTECTED: Jijiang declined Dodge commits one ordinary damage and resumes$|FND-PORT-03E2 PROTECTED:|FND-PORT-04A2A PROTECTED: ordinary lethal damage settles sequential rescue and defeat$|FND-PORT-04A1 PROTECTED: ordinary defeat ends the Standard match with a Lord victory$)" },
   ]
   : [{ label: mode, files, namePattern: requestedNamePattern }];
 

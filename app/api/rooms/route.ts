@@ -89,6 +89,7 @@ import { createCanonicalPermitTransport, hasCanonicalDyingWindowOwner } from "..
 import { readCanonicalDyingWindowEvidence } from "./canonical/operations/dying";
 import { executeCanonicalWindowSubmission } from "./canonical/operations/window-submission";
 import { readCanonicalSnapshot } from "./canonical/room-snapshot";
+import { readCanonicalTurnHandoff } from "./canonical/operations/turn";
 import type { CanonicalDyingInput, CanonicalSnapshot, CanonicalW04TransitionInput, CanonicalW05PlayInput, CanonicalW05StratagemContinueInput, CanonicalW05StratagemRootInput } from "./canonical/contracts";
 import { allowsLocalProtectedLobbyTest } from "./canonical/protocol";
 import { shouldLookupAuthenticatedSession } from "../internal-bot-session";
@@ -5142,6 +5143,9 @@ async function beginTurnStart(roomId: string, turnSeat: number, expectedPendingJ
 }
 
 async function advanceDiscardTurnHandoff(roomId: string, observedPendingJson?: string | null) {
+  const legacy = await db().prepare("SELECT id, code, write_protocol FROM rooms WHERE id = ?").bind(roomId)
+    .first<Pick<RoomRow, "id" | "code" | "write_protocol">>();
+  if (!legacy || !await isExplicitLegacyRoom(env.DB, legacy)) return false;
   const currentHandoff = db().prepare("SELECT pending_json FROM rooms WHERE id = ? AND status = 'playing' AND phase = 'resolving'").bind(roomId);
   let expectedPendingJson = observedPendingJson === undefined
     ? await currentHandoff.first<string>("pending_json")
@@ -5448,12 +5452,14 @@ async function commitPrivateChoice(room: RoomRow, actor: PlayerRow, token: strin
 
 /** The narrow protected turn boundary has no discard, death, or turn trigger.
  * The checkpoint is persisted before the next turn is committed. */
-function simpleTurnInputs(snapshot: CanonicalSnapshot) {
+function simpleTurnInputs(snapshot: CanonicalSnapshot, allowDefeatedSeats = false) {
   const { room, work, scheduler, scratchCount, submissions } = snapshot;
   const players = snapshot.players as PlayerRow[];
   if (snapshot.protocol.kind !== "protected" || room.status !== "playing" || room.write_protocol !== 1
     || room.turn_seat === null || room.turn_epoch < 1 || work.length || scheduler || scratchCount || submissions.length
-    || players.some(player => !player.alive || (player.hp ?? 0) <= 0
+    || allowDefeatedSeats && !judgementRosterIsHumanOrControlledTest(snapshot)
+    || players.some(player => (player.alive === 1 ? (player.hp ?? 0) <= 0
+      : !allowDefeatedSeats || player.alive !== 0 || (player.hp ?? 0) !== 0)
       || !["human", "test"].includes(player.controller_type)
       || player.is_test_player !== (player.controller_type === "test" ? 1 : 0)
       || player.controller_type === "test" && room.test_room !== 1)
@@ -5520,8 +5526,111 @@ function simpleTurnTransition(snapshot: CanonicalSnapshot, step: "turn_end" | "t
     skillStateJson, playerChanges: [], drawnCards: [], transfers: [], runtimeFence: null };
 }
 
+type CanonicalTurnStep = "discard_open" | "discard_commit" | "handoff_wait" | "handoff_due" | "handoff_advance";
+
+/** Plan the exact ordinary discard and its durable, deadline-bound turn handoff. */
+export function buildCanonicalTurnHandoff(snapshot: CanonicalSnapshot, step: CanonicalTurnStep,
+  seed: string, now: number, cardIds: string[] = []): CanonicalW04TransitionInput | null {
+  const context = simpleTurnInputs(snapshot, true);
+  const { room: stored, protocol } = snapshot;
+  if (!context || protocol.kind !== "protected" || protocol.control.lifecycle !== "active"
+    || protocol.control.scheduler_initialized !== 1 || stored.shared_response_commit_id
+    || !Number.isSafeInteger(now) || now < 0 || !Array.isArray(cardIds)
+    || !harvestStepIdsAvailable(parse<string[]>(stored.log_json, []), seed)
+    || new Set(cardIds).size !== cardIds.length) return null;
+  const { ending, next } = context;
+  const room: RoomRow = { ...stored, last_activity_at: null };
+  const hand = parse<Card[]>(roomPlayerHand(ending), []);
+  const deck = parse<Card[]>(room.deck_json, []);
+  let discard = parse<Card[]>(room.discard_json, []);
+  let log = parse<string[]>(room.log_json, []);
+  if (!Array.isArray(hand) || !Array.isArray(deck) || !Array.isArray(discard) || !Array.isArray(log)) return null;
+  let phase = "resolving", pendingJson: string | null = null;
+  let turnSeat = ending.seat, turnEpochIncrement: 0 | 1 = 0;
+  let turnStartPublicSequence = room.turn_start_public_sequence, skillStateJson = room.skill_state_json;
+  let playerChanges: { playerId: string; handJson: string }[] = [];
+  if (step === "discard_open" || step === "discard_commit") {
+    const required = hand.length - Math.max(0, ending.hp ?? 0);
+    if (required < 1 || (ending.hp ?? 0) < 1 || room.pending_json !== null
+      || room.phase !== (step === "discard_open" ? "play" : "discard")) return null;
+    const options = getTriggeredEffects({ event: "discard_phase", sourceEquipment: equipmentCards(ending),
+      sourceHand: hand, playerId: ending.id, hero: ending.hero,
+      attackUsed: attackWasUsed(parse(room.skill_state_json, turnHistoryFor(ending.id)), ending.id) });
+    if (options.length || privateOpportunityWindowEffectIds({ event: "discard_phase", sourceEquipment: equipmentCards(ending),
+      sourceHand: hand, playerId: ending.id, hero: ending.hero }, []).length) return null;
+    if (step === "discard_open") {
+      if (cardIds.length) return null;
+      phase = "discard";
+      log = addLogWithId(log, `${ending.name} finishes Play and enters Discard. Keep at most ${ending.hp} cards.`, undefined, undefined, seed).log;
+    } else {
+      if (cardIds.length !== required || !Number.isSafeInteger(now + PUBLIC_DISCARD_HANDOFF_MS)) return null;
+      const selected = cardIds.map(id => hand.find(card => card.id === id));
+      if (selected.some(card => !card) || new Set(hand.map(card => card.id)).size !== hand.length) return null;
+      const cards = selected as Card[];
+      const remaining = hand.filter(card => !cardIds.includes(card.id));
+      if (remaining.length !== hand.length - required || remaining.length < 1
+        || cards.some(card => discard.some(old => old.id === card.id) || deck.some(old => old.id === card.id))) return null;
+      const event = addDiscardEventWithId(log, ending, cards, { mode: "self",
+        source: { kind: "phase", label: "Discard phase" }, activationOwnerId: ending.id }, seed);
+      log = addLogWithId(event.log, `${ending.name} discards ${cards.length} selected card${cards.length === 1 ? "" : "s"}.`,
+        undefined, undefined, harvestStepId(seed, 1)).log;
+      log = addLogWithId(log, `${ending.name} completes Discard; the turn-end event begins.`,
+        undefined, undefined, harvestStepId(seed, 2)).log;
+      const checkpoint: TurnEndCheckpoint = { kind: "turn_end_checkpoint", version: 1, id: harvestStepId(seed, 3),
+        continuation: turnEndContinuation(ending, { eventId: seed, actorId: ending.id, cardCount: cards.length,
+          deadline: now + PUBLIC_DISCARD_HANDOFF_MS }) };
+      pendingJson = JSON.stringify(checkpoint);
+      discard = [...discard, ...cards];
+      playerChanges = [{ playerId: ending.id, handJson: JSON.stringify(remaining) }];
+    }
+  } else {
+    if (cardIds.length) return null;
+    const handoff = readCanonicalTurnHandoff(snapshot);
+    if (!handoff || handoff.actorId !== ending.id || handoff.nextTurnSeat !== next.seat) return null;
+    if (step === "handoff_wait") {
+      if (handoff.stage !== "checkpoint") return null;
+      pendingJson = JSON.stringify({ kind: "discard_turn_handoff", version: 1, state: "waiting",
+        eventId: handoff.eventId, actorId: ending.id, cardCount: handoff.cardCount,
+        nextTurnSeat: next.seat, deadline: handoff.deadline });
+      log = addLogWithId(log, `${ending.name}'s turn-end effects finish; the next turn will begin after the public discard handoff.`,
+        undefined, undefined, seed).log;
+    } else if (step === "handoff_due") {
+      if (handoff.stage !== "waiting" || now < handoff.deadline || now > Date.now()) return null;
+      pendingJson = JSON.stringify({ kind: "discard_turn_handoff", version: 1, state: "advancing",
+        eventId: handoff.eventId, actorId: ending.id, cardCount: handoff.cardCount,
+        nextTurnSeat: next.seat, deadline: handoff.deadline });
+    } else {
+      if (step !== "handoff_advance" || handoff.stage !== "advancing" || now < handoff.deadline || now > Date.now()) return null;
+      const start = turnStartTransition(next, log, seed);
+      if (start.pending && (next.hero !== "zhuge-liang" || start.phase !== "response")
+        || !start.pending && start.phase !== "draw") return null;
+      phase = start.phase; pendingJson = start.pending ? serializePending(start.pending) : null;
+      log = start.log; skillStateJson = start.skillState; turnStartPublicSequence = start.startPublicSequence;
+      turnSeat = next.seat; turnEpochIncrement = 1;
+    }
+  }
+  return { kind: "w04_transition", transition: step, handoff: { seed, now, cardIds: [...cardIds] },
+    actorId: ending.id, tokenHash: ending.token_hash, expectedTurnSeat: room.turn_seat,
+    expectedTurnEpoch: room.turn_epoch, expectedPhase: room.phase, expectedPendingJson: room.pending_json,
+    expectedDeckJson: room.deck_json, expectedDiscardJson: room.discard_json, expectedLogJson: room.log_json,
+    expectedSkillStateJson: room.skill_state_json, expectedCausalEnvelopeJson: room.causal_envelope_json,
+    resumePhase: "draw", additionalCards: 0, drawModifier: null, turnSeat, turnEpochIncrement,
+    turnStartPublicSequence, phase, pendingJson, deck, discard, log, skillStateJson, playerChanges,
+    drawnCards: [], transfers: [], runtimeFence: null };
+}
+
+function roomPlayerHand(player: PlayerRow) { return player.hand_json; }
+
 /** Recompute the authorized transition against the snapshot used by the writer. */
 export function canonicalSimpleTurnTransitionAllowed(snapshot: CanonicalSnapshot, input: CanonicalW04TransitionInput) {
+  if (input.handoff) {
+    if (!["discard_open", "discard_commit", "handoff_wait", "handoff_due", "handoff_advance"].includes(input.transition)) return false;
+    const expected = buildCanonicalTurnHandoff(snapshot, input.transition as CanonicalTurnStep,
+      input.handoff.seed, input.handoff.now, input.handoff.cardIds);
+    return Boolean(expected && Object.keys(expected).length === Object.keys(input).length
+      && Object.entries(expected).every(([key, value]) => key === "deck" || key === "discard"
+        ? sameOrderedCards(input[key], expected[key]) : JSON.stringify(value) === JSON.stringify(input[key as keyof typeof input])));
+  }
   if (input.transition !== "turn_end" && input.transition !== "turn_start") return false;
   const last = decodePublicLog(input.log).entries.at(-1);
   const eventId = input.transition === "turn_start" && input.pendingJson
@@ -12779,7 +12888,8 @@ async function getRoomCore(request: Request, readContext?: GetRoomRequestContext
       && !(readContext.allowPublicLegacyRead && !membership)) {
       return json({ error: "Room not found." }, 404);
     }
-    if (membership?.handoff_pending_json) {
+    if (membership?.handoff_pending_json
+      && await isExplicitLegacyRoom(env.DB, { id: membership.room_id, code, write_protocol: 0 })) {
       if (readContext) readContext.readEvidenceHeaderEligible = false;
       let recoveryAdvanced = false;
       try {
@@ -15620,7 +15730,8 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       : json({ error: "The turn is being handed off. Refresh for the current legal action.", stale: true, room: refreshed }, 409);
   }
 
-  if (GAMEPLAY_ACTION_SET.has(action) && sessionPlayers.length && parseDiscardTurnHandoff(room.pending_json)) {
+  if (GAMEPLAY_ACTION_SET.has(action) && sessionPlayers.length && room.write_protocol === 0
+    && await isExplicitLegacyRoom(env.DB, room) && parseDiscardTurnHandoff(room.pending_json)) {
     await advanceDiscardTurnHandoff(room.id);
     const refreshed = await roomState(code, token, false, typeof body.testViewerId === "string" ? body.testViewerId : undefined);
     if (action === "advance_timers") return json({ room: refreshed });
@@ -19040,12 +19151,14 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       if (liveRoom.turn_seat !== me.seat || !me.alive) return json({ error: "Wait for your turn." }, 409);
       const read = await readCanonicalSnapshot(env.DB, liveRoom.id, code);
       const input = read.kind === "snapshot"
-        ? simpleTurnTransition(read.snapshot, "turn_end", crypto.randomUUID(), crypto.randomUUID()) : null;
+        ? (parse<Card[]>(me.hand_json, []).length > Math.max(0, me.hp ?? 0)
+          ? buildCanonicalTurnHandoff(read.snapshot, "discard_open", crypto.randomUUID(), Date.now())
+          : simpleTurnTransition(read.snapshot, "turn_end", crypto.randomUUID(), crypto.randomUUID())) : null;
       if (!input || input.actorId !== me.id) return json({ error: "This protected turn ending is not supported." }, 503);
       const result = await executeCanonicalDrawTransition(env.DB,
         (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO, liveRoom.id, code, input);
       if (result.kind !== "committed") return json({ error: "The turn could not be safely ended." }, result.status);
-      if (input.pendingJson) await advanceTurnEndCheckpoint(liveRoom.id, input.pendingJson);
+      if (input.pendingJson && !input.handoff) await advanceTurnEndCheckpoint(liveRoom.id, input.pendingJson);
       return json({ room: await roomState(code, token) });
     }
     if (liveRoom.turn_seat !== me.seat || !me.alive) return json({ error: "Wait for your turn." }, 409);
@@ -19589,6 +19702,18 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
   if (action === "discard_cards") {
     if (!me) return json({ error: "Your player session is no longer valid." }, 403);
     const liveRoom = await db.prepare("SELECT * FROM rooms WHERE id = ?").bind(room.id).first<RoomRow>(); if (!liveRoom || liveRoom.status !== "playing" || liveRoom.turn_seat !== me.seat || liveRoom.phase !== "discard") return json({ error: "You are not in the discard phase." }, 409);
+    if (liveRoom.write_protocol === 1) {
+      if (!Array.isArray(body.cardIds) || body.cardIds.some(id => typeof id !== "string"))
+        return json({ error: "Choose the exact cards to discard." }, 400);
+      const read = await readCanonicalSnapshot(env.DB, liveRoom.id, code);
+      const input = read.kind === "snapshot"
+        ? buildCanonicalTurnHandoff(read.snapshot, "discard_commit", crypto.randomUUID(), Date.now(), body.cardIds) : null;
+      if (!input || input.actorId !== me.id) return json({ error: "The discard changed or is not supported.", stale: true }, 409);
+      const result = await executeCanonicalDrawTransition(env.DB,
+        (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO, liveRoom.id, code, input);
+      if (result.kind !== "committed") return json({ error: "The discard could not be safely committed." }, result.status);
+      return json({ room: await roomState(code, token) });
+    }
     let hand = parse<Card[]>(me.hand_json, []); const handBeforeDiscard = [...hand]; const required = Math.max(0, hand.length - (me.hp ?? 0)); const requested = Array.isArray(body.cardIds) ? [...new Set(body.cardIds.map(String))] : [];
     if (requested.length !== required) return json({ error: `Choose exactly ${required} card${required === 1 ? "" : "s"} to discard.` }, 400);
     const selectedCards = requested.map((id) => hand.find((card) => card.id === id)).filter((card): card is Card => Boolean(card)); if (selectedCards.length !== required) return json({ error: "One of those cards is no longer in your hand." }, 409);

@@ -240,6 +240,7 @@ export type CanonicalOperationKind =
   | "f1.w03.initial_deal"
   | "f1.w04.transition"
   | "f1.w13.turn_end"
+  | "f1.w13.discard_open" | "f1.w13.discard_commit" | "f1.w13.handoff_wait" | "f1.w13.handoff_due" | "f1.w13.handoff_advance"
   | "f1.w05.play"
   | "f1.w11.ordinary_damage"
   | "f1.w11.damage"
@@ -291,7 +292,9 @@ export type CanonicalInitialDealPlayer = {
 
 export type CanonicalW04TransitionInput = {
   kind: "w04_transition";
-  transition: "draw_open" | "draw_settle" | "draw_replacement" | "turn_start" | "turn_end";
+  transition: "draw_open" | "draw_settle" | "draw_replacement" | "turn_start" | "turn_end"
+    | "discard_open" | "discard_commit" | "handoff_wait" | "handoff_due" | "handoff_advance";
+  handoff?: { seed: string; now: number; cardIds: string[] };
   actorId: string;
   tokenHash: string;
   expectedTurnSeat: number | null;

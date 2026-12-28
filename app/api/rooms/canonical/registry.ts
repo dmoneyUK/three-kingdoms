@@ -106,6 +106,8 @@ function operationKindFor(input: CanonicalOperationInput): CanonicalOperationKin
   if (input.kind === "w11_kirin" && input.stage === "resume") return "f1.w11.kirin_resume";
   if (input.kind === "w11_axe" && input.stage === "resume") return "f1.w11.axe_resume";
   if (input.kind === "w11_frost" && input.stage === "resume") return "f1.w11.frost_resume";
+  if (input.kind === "w04_transition" && ["discard_open", "discard_commit", "handoff_wait", "handoff_due", "handoff_advance"].includes(input.transition))
+    return ("f1.w13." + input.transition) as CanonicalPermit["operationKind"];
   return input.kind === "w04_transition" && input.transition === "turn_end"
     ? "f1.w13.turn_end" : OPERATION_KIND[input.kind];
 }
@@ -2938,6 +2940,10 @@ async function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPe
     return initialDealAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
   }
   if (input.kind === "w04_transition") {
+    if (input.handoff) {
+      const { canonicalSimpleTurnTransitionAllowed } = await import("../route");
+      return canonicalSimpleTurnTransitionAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
+    }
     if (input.transition === "turn_end" || input.transition === "turn_start"
       && parsePending(room.pending_json)?.kind === "turn_end_checkpoint") {
       const { canonicalSimpleTurnTransitionAllowed } = await import("../route");
@@ -3210,6 +3216,7 @@ function normalizedInput(input: CanonicalOperationInput): unknown {
     runtimeFence: input.runtimeFence ? { ...input.runtimeFence } : null,
   };
   if (input.kind === "w04_transition") return {
+    ...(input.handoff ? { handoff: { ...input.handoff, cardIds: [...input.handoff.cardIds] } } : {}),
     transition: input.transition, actorId: input.actorId, resumePhase: input.resumePhase,
     additionalCards: input.additionalCards, drawModifier: input.drawModifier,
     expectedTurnSeat: input.expectedTurnSeat, expectedTurnEpoch: input.expectedTurnEpoch,
@@ -3356,7 +3363,8 @@ export async function compileCanonicalPlan(snapshot: CanonicalSnapshot, permit: 
         players: input.players.map((player) => ({ ...player, hand: [...player.hand] })),
         runtimeFence: input.runtimeFence ? { ...input.runtimeFence } : null }
     : input.kind === "w04_transition"
-      ? { ...input, deck: [...input.deck], discard: [...input.discard], log: [...input.log],
+      ? { ...input, ...(input.handoff ? { handoff: { ...input.handoff, cardIds: [...input.handoff.cardIds] } } : {}),
+        deck: [...input.deck], discard: [...input.discard], log: [...input.log],
         playerChanges: input.playerChanges.map((change) => ({ ...change })),
         drawnCards: [...input.drawnCards], transfers: input.transfers.map((transfer) => ({ ...transfer })),
         drawModifier: input.drawModifier ? { ...input.drawModifier } : null,
