@@ -1931,6 +1931,13 @@ export class BotProgressAlarm {
     if (!lastPermit && previous.kind === "w09_target_hand"
       && previous.schedulingRevision === control.scheduling_revision
       && previous.projectionRevision === control.projection_revision) coverageKind = "w09_target_hand";
+    if (!windowRead && lastPermit?.operationKind === "f1.w09.target_card" && exactCommit
+      && hasCanonicalW05Snapshot(snapshot)) coverageKind = "w09_target_card";
+    if (pendingWindowAck && previous.kind === "w09_target_card"
+      && lastPermit?.operationKind === "f1.w09.target_card" && exactCommit) coverageKind = "w09_target_card";
+    if (!lastPermit && previous.kind === "w09_target_card"
+      && previous.schedulingRevision === control.scheduling_revision
+      && previous.projectionRevision === control.projection_revision) coverageKind = "w09_target_card";
     if (coverageKind === "w07_response_window" && windowRead) {
       const expected = windowRead.kind === "shared" ? "f1.test.w07.shared_submission" : "f1.test.w07.negation_submission";
       const matchingCommit = terminalRows.some(row => row.state === "committed" && row.committedS === control.scheduling_revision
