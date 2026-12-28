@@ -5450,8 +5450,8 @@ async function commitPrivateChoice(room: RoomRow, actor: PlayerRow, token: strin
   return json({ room: await roomState(room.code, token, false, isTestController ? actor.id : undefined) });
 }
 
-/** The narrow protected turn boundary has no discard, death, or turn trigger.
- * The checkpoint is persisted before the next turn is committed. */
+/** The protected turn boundary has no discard or unsupported turn trigger.
+ * The checkpoint is persisted before the next living turn is committed. */
 function simpleTurnInputs(snapshot: CanonicalSnapshot, allowDefeatedSeats = false) {
   const { room, work, scheduler, scratchCount, submissions } = snapshot;
   const players = snapshot.players as PlayerRow[];
@@ -5459,7 +5459,7 @@ function simpleTurnInputs(snapshot: CanonicalSnapshot, allowDefeatedSeats = fals
     || room.turn_seat === null || room.turn_epoch < 1 || work.length || scheduler || scratchCount || submissions.length
     || allowDefeatedSeats && !judgementRosterIsHumanOrControlledTest(snapshot)
     || players.some(player => (player.alive === 1 ? (player.hp ?? 0) <= 0
-      : !allowDefeatedSeats || player.alive !== 0 || (player.hp ?? 0) !== 0)
+      : !allowDefeatedSeats || player.alive !== 0 || player.hp !== 0)
       || !["human", "test"].includes(player.controller_type)
       || player.is_test_player !== (player.controller_type === "test" ? 1 : 0)
       || player.controller_type === "test" && room.test_room !== 1)
@@ -5480,7 +5480,9 @@ function simpleTurnInputs(snapshot: CanonicalSnapshot, allowDefeatedSeats = fals
 }
 
 function simpleTurnTransition(snapshot: CanonicalSnapshot, step: "turn_end" | "turn_start", eventId: string, checkpointId: string): CanonicalW04TransitionInput | null {
-  const context = simpleTurnInputs(snapshot);
+  // Both steps are recomputed from the stored snapshot. A legitimate defeat
+  // leaves a zero-HP seat in the roster; only living seats take turns.
+  const context = simpleTurnInputs(snapshot, snapshot.players.some(player => player.alive === 0));
   if (!context || !/^[0-9a-f-]{36}$/i.test(eventId) || !/^[0-9a-f-]{36}$/i.test(checkpointId)) return null;
   const { ending, next } = context;
   const room: RoomRow = { ...snapshot.room, last_activity_at: null };
