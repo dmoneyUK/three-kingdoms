@@ -73,6 +73,7 @@ The Manager reviews the actual immutable source and evidence, then appends eithe
 - Do not treat a successful send, an ACK, a `STOP` or a report of uncertainty as proof that someone is working. Confirm the named owner and the concrete action underway using the existing channel and evidence.
 - Do not leave a repeated failure at “unknown”. The Manager and domain Architect communicate directly to narrow the evidence and produce an actionable fix or bounded diagnostic. The Manager reviews the proposal, directs the authorized next step and confirms its start. GPP is not a technical approval step.
 - Do not turn a stop on one test or repair into a domain-wide stop. Preserve the failure count, avoid unchanged reruns and continue independently authorized work.
+- A pause for a specific review or reflection applies to that work. A later explicit Owner instruction to resume supersedes it for already authorized work. It does not expand material authority. The Manager confirms the current instruction and starts the next eligible action without waiting for GPP to relay it again.
 - Do not invent activity when an external decision or access is genuinely missing. The current owner identifies the exact blocker and decision-maker, escalates through the existing route and keeps other eligible work moving. Once a receiving owner is acting, the other party may wait for that result without polling.
 
 ## 7. Minimal message examples
