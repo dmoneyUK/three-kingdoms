@@ -6300,3 +6300,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03F1 ordinary paid reactions
 - source_sha: 298b3280d8751d93ec13fac857ecc421b88906ee
 - payload: The Architect-directed fixture correction and one focused run failed at tests/api/stratagems.test.mjs:3376, Dismantle play_card 409 rather than 200, before target selection. No rejection category was captured for this earlier request. The Retaliation fixture was not reached. Set the actual repository role Renegade to Sun Shangxiang because game/role-sets.ts has no Spy role. Retain uncommitted test-only WIP in /private/tmp/wtk-03f1-agent2.0lNYJ5/WTK, diff SHA256 b44c6fe360cf86d2bba7fec62cf9e76bb45aab7c40292ce9bbd086d451fda3f5. Private log /private/tmp/wtk-03f1-focused-05.log SHA256 3e8eeb9b1839e3f60024dd855ead12ce456f0fa586adfe8e368270e3518a001e. Five cumulative named-test failures including directed attempts. Local Worker/D1/Queue stopped and ports 46371/52371 no longer listen. No further edits or reruns. Request concrete Architect diagnosis before any resume. No push, CI or deployment.
+
+### APC-000516
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_2
+- kind: REPAIR_AUTHORIZED
+- in_reply_to: APC-000515
+- task_id: FND-PORT-03F1 ordinary paid reactions
+- source_sha: 298b3280d8751d93ec13fac857ecc421b88906ee
+- payload: Architect identified reachable fixture draw-phase responses. Preserve all five failures and the P+1 WIP. Fix the three fixture role mappings together using the actual public Spy projection, validate selected heroes and turn/play state, and report only allowlisted failure categories and safe booleans. One original focused verification after this concrete correction, no production or CI changes, stop on failure. Direct instruction sent.
