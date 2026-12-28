@@ -1,5 +1,17 @@
 # WTK AI Player — Roadmap
 
+## R83 · 2026-12-28 · Manager delivery record
+
+- [#159](https://github.com/dmoneyUK/three-kingdoms/pull/159) (`5d15a2c4`) delivers ordinary Human/Test lethal damage, shared DYING_PEACH rescue or decline, and defeat or recovery through protected continuation. [#161](https://github.com/dmoneyUK/three-kingdoms/pull/161) (`d6965102`) consumes the matching server-owned shared-window expiry proof. Nested rescue remains open.
+- [#162](https://github.com/dmoneyUK/three-kingdoms/pull/162) (`75138d97`) delivers protected ordinary Human/Test idle expiry through W14. The authorized all-Bot stop is outside this delivery. [#163](https://github.com/dmoneyUK/three-kingdoms/pull/163) (`5b623bea`) adds regression evidence for actual Standard victory after the protected defeat path. It does not add a new gameplay producer.
+- The four PR heads passed their required Lint, API and Browser checks. The Main runs for #162 and #163 succeeded ([#162](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52293424614), [#163](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52295723295)). Release observations remain separate from scope acceptance. The [product scorecard](WTK_PRODUCT_DELIVERY_SCORECARD.md) owns coverage.
+- **Next boundaries:** ordinary over-limit discard and next-seat handoff need the requested narrow Owner decision. This holds only that behavior. WP5-C2 has no proven positive-deadline non-shared dying owner, and WP5-C3 has no completed CONT-C3 no-client/restart proof. Do not retire their existing client paths from shared-window expiry ownership or the inactive Draw classifier. 05A1/05B and wider Work remain subject to the applicable formal fence and named predecessors.
+- The Manager retains the next-action responsibility through handoff. Continue any independently authorized ready unit, and take a true technical blocker directly to the AI Architect. After three same-test failures or three failed repairs of the same problem, stop that item, preserve the counts and evidence, and obtain a concrete fix or discriminating diagnosis before resuming. See [communication §6.1](MANAGER_CODING_AGENT_COMMUNICATION_GUIDE.md#61-responsibility-during-a-handoff).
+
+This record does not grant new implementation or activation authority. Current Master §2.2, direct Owner decisions and the AI Design govern scope. The R82 record below is historical.
+
+---
+
 ## R82 · 2026-12-28 · Manager delivery record
 
 - **Main:** [#140](https://github.com/dmoneyUK/three-kingdoms/pull/140) delivers the selected Human/Test Guo Jia Legacy behavior; [#143](https://github.com/dmoneyUK/three-kingdoms/pull/143) delivers the selected Zhuge Liang Stargazing behavior. Their client counterparts are [#142](https://github.com/dmoneyUK/three-kingdoms/pull/142) and [#147](https://github.com/dmoneyUK/three-kingdoms/pull/147). These scoped deliveries do not close the full technical leaves or enable other modes. The [product scorecard](WTK_PRODUCT_DELIVERY_SCORECARD.md) owns current coverage and the [GPP status](GAME_PRODUCT_PLANNER_STATUS.md) records release observations.
