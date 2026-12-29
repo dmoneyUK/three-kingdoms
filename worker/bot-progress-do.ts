@@ -43,6 +43,7 @@ import { classifyCanonicalFrostSwordResume, readCanonicalFrostSword, type FrostS
 import { classifyCanonicalJudgementCheckpoint, readCanonicalJudgementEffectiveWait, readCanonicalJudgementRevealedWait, readCanonicalLightningResolution, readCanonicalEightTrigramsResolution, type JudgementCheckpointObligation } from "../app/api/rooms/canonical/operations/judgement-checkpoint";
 import { classifyCanonicalHarvestCompletion, readCanonicalHarvestChoice, type HarvestCompletionObligation } from "../app/api/rooms/canonical/operations/choices";
 import { readCanonicalTargetChoice } from "../app/api/rooms/canonical/operations/target-choice";
+import { isCanonicalPaidReactionWait } from "../app/api/rooms/canonical/operations/paid-reactions";
 import { executeRegisteredCanonicalOperation } from "../app/api/rooms/canonical/writer";
 import type { CanonicalAckWitness, CanonicalOperationInput, CanonicalPermit, CanonicalPermitRow, CanonicalSnapshot } from "../app/api/rooms/canonical/contracts";
 import {
@@ -879,7 +880,7 @@ export function hasCanonicalW05Snapshot(snapshot: CanonicalSnapshot): boolean {
     || !snapshot.players.some((player) => player.seat === room.turn_seat && player.alive === 1)) return false;
   if (room.phase?.startsWith("play")) return room.pending_json === null;
   if (room.phase !== "response" || room.pending_json === null) return false;
-  if (readCanonicalYinYang(snapshot)) return true;
+  if (readCanonicalYinYang(snapshot) || isCanonicalPaidReactionWait(snapshot)) return true;
   try {
     const pending: unknown = JSON.parse(room.pending_json);
     if (!pending || typeof pending !== "object" || Array.isArray(pending)) return false;

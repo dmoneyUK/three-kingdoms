@@ -531,7 +531,9 @@ export type CanonicalW09WindowSettleInput = {
 /** A protected Legacy or Stargazing choice. */
 export type CanonicalPrivateChoiceInput = {
   kind: "w09_private_choice";
-  step: "attack_damage" | "legacy_open" | "legacy_decline" | "legacy_assign" | "stargazing_open" | "stargazing_decline" | "stargazing_order";
+  step: "attack_damage" | "legacy_open" | "legacy_decline" | "legacy_assign" | "stargazing_open" | "stargazing_decline" | "stargazing_order"
+    | "daredevil_apply" | "daredevil_decline" | "retaliation_apply" | "retaliation_decline"
+    | "retaliation_hand_loss_apply" | "retaliation_hand_loss_decline";
   actorId: string;
   tokenHash: string;
   seed: string;
@@ -539,6 +541,7 @@ export type CanonicalPrivateChoiceInput = {
   assignments: readonly { cardId: string; recipientId: string }[];
   topIds?: readonly string[];
   bottomIds?: readonly string[];
+  targetCardKey?: string;
   expectedTurnSeat: number;
   expectedTurnEpoch: number;
   expectedPhase: string;
@@ -549,7 +552,7 @@ export type CanonicalPrivateChoiceInput = {
   discardJson: string;
   logJson: string;
   causalEnvelopeJson: string | null;
-  playerChanges: readonly { playerId: string; handJson: string; hp: number | null }[];
+  playerChanges: readonly { playerId: string; handJson: string; hp: number | null; equipmentJson?: string; judgementJson?: string }[];
 };
 
 /** One actual Harvest selection or its due, server-owned completion. */
@@ -599,6 +602,7 @@ export type CanonicalTargetHandInput = {
 /** One authenticated selection from a target's public Equipment or Judgement zone. */
 export type CanonicalTargetCardInput = Omit<CanonicalTargetHandInput, "kind" | "handIndex" | "targetHandJson"> & {
   kind: "w09_target_card";
+  pendingJson: string | null;
   zone: "equipment" | "judgement";
   cardId: string;
   targetHandJson: string;
