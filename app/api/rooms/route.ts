@@ -5366,10 +5366,51 @@ function isCanonicalRetaliationHandLoss(log: string[], actorId: string, lostCard
   });
 }
 
+/** Open Fanjian only from the actor's actual legal Play action. */
+export function buildCanonicalFanjianOpen(snapshot: CanonicalSnapshot, actorId: string, tokenHash: string,
+  targetId: string, actionRevision: string, seed: string, now: number): import("./canonical/contracts").CanonicalFanjianOpenInput | null {
+  const { room, protocol } = snapshot;
+  if (protocol.kind !== "protected" || protocol.control.lifecycle !== "active" || protocol.control.scheduler_initialized !== 1
+    || room.status !== "playing" || room.write_protocol !== 1 || !room.phase?.startsWith("play") || room.pending_json !== null
+    || room.turn_seat === null || snapshot.work.length || snapshot.scheduler || snapshot.scratchCount || snapshot.submissions.length
+    || room.shared_response_commit_id || !judgementRosterIsHumanOrControlledTest(snapshot)
+    || !/^[0-9a-f]{64}$/.test(tokenHash) || !actionRevision || actionRevision.length > 512
+    || !Number.isSafeInteger(now) || now < 0 || !harvestStepIdsAvailable(parse<string[]>(room.log_json, []), seed, 15)) return null;
+  const players = snapshot.players as PlayerRow[];
+  const actor = players.find(p => p.id === actorId && p.alive === 1 && p.token_hash === tokenHash && p.seat === room.turn_seat);
+  const target = players.find(p => p.id === targetId && p.id !== actorId && p.alive === 1);
+  if (!actor || actor.hero !== "zhou-yu" || !target || !activeHeroSkillOptions(actor, { ...room, last_activity_at: null }, players)
+    .some(option => option.effectId === "zhou_yu_fanjian" && option.selection?.type === "target" && option.selection.targetIds.includes(targetId))) return null;
+  const frameId = harvestStepId(seed, 1), interactionId = harvestStepId(seed, 2), checkpointId = harvestStepId(seed, 3);
+  const frame = createCausalFrame({ frameId, stage: "SEQUENTIAL_CHOICE",
+    origin: { originSourceId: actor.id, originEffect: "Sowing Distrust", originalTargetIds: [target.id] },
+    current: { currentSourceId: actor.id, currentEffect: "Sowing Distrust", currentTargetIds: [target.id], resolvingPlayerId: target.id } });
+  const envelope = createCausalEnvelope({ interactionId, frames: [frame], activeFrameId: frameId,
+    checkpoint: { checkpointId, frameId, stage: "SEQUENTIAL_CHOICE" } });
+  const causal = contextFor(envelope, frameId), rootEventId = harvestStepId(seed, 4);
+  const fact = publicFactFor(causal, "SKILL_USED", { rootEventId, actorId: actor.id, affectedPlayerIds: [target.id],
+    label: "Sowing Distrust", effect: { kind: "targeted_skill" } }, envelope);
+  if (!fact?.committedIdentity) return null;
+  const presentation = addLogWithId(parse<string[]>(room.log_json, []),
+    `${actor.name} uses Sowing Distrust on ${target.name}; ${target.name} must choose a suit and one hidden card from ${actor.name}'s hand.`,
+    undefined, { ...hostileTargetMeta({ ...room, last_activity_at: null }, [target.id]), actorId: actor.id,
+      resolutionId: harvestStepId(seed, 5), publicSkillEffect: { effectId: "zhou_yu_fanjian", sourceId: actor.id, targetId: target.id }, publicFact: fact }, rootEventId);
+  const pending: TriggerPending = withPresentationBarrier<TriggerPending>({ kind: "trigger", event: "hero_choice", actorId: target.id,
+    reason: "Sowing Distrust — choose a suit and a card", deadline: nextResponseDeadline(target), causal,
+    continuation: { kind: "hero_choice_event", sourceId: actor.id, targetId: target.id, stage: "combined", causal,
+      effectRoot: { effectId: "zhou_yu_fanjian", rootEventId }, resumePhase: "play" } }, presentation.log, rootEventId);
+  const state = { ...parse<KingSkillState>(room.skill_state_json, {}), turnPlayerId: actor.id, fanjianUsed: true };
+  return { kind: "w05_fanjian", actorId, tokenHash, actionRevision, seed, expectedTurnSeat: actor.seat,
+    expectedTurnEpoch: room.turn_epoch, expectedPhase: room.phase, expectedPendingJson: null, observedAtMs: now,
+    targetId, phase: "response", pendingJson: serializePending(pending), logJson: JSON.stringify(presentation.log),
+    skillStateJson: JSON.stringify(state), causalEnvelopeJson: JSON.stringify(envelope) };
+}
+
 export function buildCanonicalPrivateChoice(snapshot: CanonicalSnapshot, step: CanonicalPrivateChoiceInput["step"],
   actorId: string, tokenHash: string, seed: string, now: number,
   assignments: readonly { cardId: string; recipientId: string }[] = [],
   topIds: readonly string[] = [], bottomIds: readonly string[] = [], targetCardKey: string | null = null,
+  guess: CardSuit | null = null,
 ): CanonicalPrivateChoiceInput | null {
   const { room, protocol } = snapshot;
   const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -5416,7 +5457,8 @@ export function buildCanonicalPrivateChoice(snapshot: CanonicalSnapshot, step: C
     return drawn;
   };
   if (step !== "legacy_assign" && assignments.length || step !== "stargazing_order" && (topIds.length || bottomIds.length)
-    || (step === "retaliation_apply") !== (targetCardKey !== null)) return null;
+    || (step === "retaliation_apply" || step === "fanjian_combined" || step === "fanjian_card") !== (targetCardKey !== null)
+    || (step === "fanjian_combined" || step === "fanjian_suit") !== (guess !== null)) return null;
   if (step === "attack_damage") {
     const attack = attackResponse(pending.kind === "response" ? pending : null);
     if (!attack || attack.response.actorId !== actor.id || attack.response.delegation
@@ -5651,6 +5693,161 @@ export function buildCanonicalPrivateChoice(snapshot: CanonicalSnapshot, step: C
       note(`${actor.name} completes a card distribution; play resumes.`);
       phase = continuation.resumePhase; envelope = null;
     }
+  } else if (step === "fanjian_combined" || step === "fanjian_suit" || step === "fanjian_card") {
+    if (pending.kind !== "trigger" || pending.event !== "hero_choice" || pending.continuation.kind !== "hero_choice_event") return null;
+    const c = pending.continuation, source = players.find(p => p.id === c.sourceId && p.alive === 1);
+    if (!source || source.hero !== "zhou-yu" || source.seat !== room.turn_seat || c.targetId !== actor.id
+      || c.sourceId === actor.id || c.effectRoot?.effectId !== "zhou_yu_fanjian" || !c.causal || c.resumePhase !== "play"
+      || c.stage !== (step === "fanjian_combined" ? "combined" : step === "fanjian_suit" ? "suit" : "card")) return null;
+    const sourceHand = parse<Card[]>(source.hand_json, []), targetHand = parse<Card[]>(actor.hand_json, []);
+    if (!sourceHand.length) return null;
+    const context = triggerContextFor(pending, players, { ...room, last_activity_at: null });
+    const options = triggerOptionsFor(pending, players, { ...room, last_activity_at: null });
+    if (!context || !options.some(o => o.effectId === "zhou_yu_fanjian_choice")) return null;
+    const execution = resolveTriggeredEffect("zhou_yu_fanjian_choice", context,
+      { choice: guess, cardKeys: targetCardKey ? [targetCardKey] : [] });
+    if (!execution) return null;
+    const envelopeBefore = parseCausalEnvelope(room.causal_envelope_json);
+    if (!publicIdentityFromCommittedRoot(log, c.effectRoot.rootEventId, c.causal) || !envelopeBefore
+      || envelopeBefore.interactionId !== c.causal.interactionId || envelopeBefore.activeFrameId !== c.causal.frameId
+      || envelopeBefore.checkpoint.frameId !== c.causal.frameId) return null;
+    const noticeFact = publicTriggerFactFor(pending, players, "zhou_yu_fanjian_choice", execution.outcome,
+      envelopeBefore, { ...room, last_activity_at: null });
+    if (step === "fanjian_suit") {
+      if (execution.outcome.kind !== "fanjian_guess" || !guess) return null;
+      const notice = addTriggeredEffectNotice(log, actor.name, "Sowing Distrust — choose a suit", noticeFact, eventId());
+      const shown = addLogWithId(notice.log, `${actor.name} chooses ${guess}. ${actor.name} now chooses one hidden card from ${source.name}'s hand.`, undefined, undefined, eventId());
+      log = shown.log; nextPending = { ...pending, readyAfterEventId: shown.eventId,
+        continuation: { ...c, stage: "card", guess } };
+    } else {
+      if (execution.outcome.kind !== "fanjian_combined" && execution.outcome.kind !== "fanjian_card") return null;
+      if (execution.outcome.sourceId !== source.id || execution.outcome.targetId !== actor.id) return null;
+      const selectedGuess = step === "fanjian_combined" ? guess : c.guess as CardSuit | undefined;
+      const match = /^hand:(0|[1-9][0-9]*)$/.exec(execution.outcome.targetCardKey);
+      const selected = match ? sourceHand[Number(match[1])] : undefined;
+      if (!selected || !selectedGuess || !["♥", "♦", "♣", "♠"].includes(selectedGuess)) return null;
+      const sourceAfter = sourceHand.filter(card => card.id !== selected.id), targetAfter = [...targetHand, selected];
+      const updatedSource = { ...source, hand_json: JSON.stringify(sourceAfter) };
+      const updatedTarget = { ...actor, hand_json: JSON.stringify(targetAfter) };
+      log = addTriggeredEffectNotice(log, actor.name, "Sowing Distrust — choose a hidden card", noticeFact, eventId()).log;
+      const revealId = eventId();
+      const reveal = addCardEventWithId(log, source.name, selected, actor.name, "reveal", true, {
+        actorId: source.id, resolutionId: latestResolutionId(log), publicZoneTransition: { semantics: "PROVEN", visibility: "PUBLIC",
+          eventId: revealId, sourceEventId: revealId, rootEventId: c.effectRoot.rootEventId, physicalCardId: selected.id,
+          from: { zone: "HAND", ownerId: source.id }, to: { zone: "HAND", ownerId: actor.id } },
+      }, revealId);
+      const matched = selectedGuess === selected.suit;
+      const description = `${selected.rank}${selected.suit} ${cardDefinition(selected.kind).name}`;
+      const result = addLogWithId(reveal.log, `${actor.name} guessed ${selectedGuess} and revealed ${description} from ${source.name}'s Hand. ${matched ? "The suits match; no damage is dealt." : `${actor.name} keeps the card while damage resolves.`}`,
+        undefined, { importance: "essential", finalResult: true }, eventId());
+      log = addPrivateHandArrivalEvent(result.log, actor, selected, { sourceZone: "hand", sourcePlayerId: source.id,
+        rootEventId: reveal.eventId, rootResolutionId: latestResolutionId(reveal.log) }, { eventId: eventId(), committedAt: now });
+      changes.push({ playerId: source.id, handJson: JSON.stringify(sourceAfter), hp: source.hp });
+      phase = c.resumePhase; envelope = null;
+      let hp = actor.hp;
+      if (matched) {
+        const proof = fanjianSettlementProofFor(log, c, "SUITS_MATCHED", selectedGuess, revealId, selected, result.eventId,
+          { outcome: "NO_DAMAGE", amount: 0 });
+        if (!proof) return null;
+        log = attachFanjianSettlement(log, result.eventId, proof);
+      } else {
+        const skill = parse<KingSkillState>(room.skill_state_json, {});
+        if (damageTriggerOptions(updatedSource, updatedTarget).length) return null;
+        const amount = resolveDamageModifiers({ sourceId: source.id, sourceHero: source.hero, cause: "other", baseAmount: 1, turnState: skill });
+        if (!Number.isSafeInteger(amount) || amount < 0 || amount > 1) return null;
+        hp = applyDamage(actor.hp ?? 1, amount);
+        if (amount && damageSufferedTriggerOptions(updatedSource, { ...updatedTarget, hp }, amount, undefined, [], [selected], [],
+          "other", undefined, skill, true, []).length) return null;
+        const fact = publicFactFor(c.causal, amount ? "DAMAGE_APPLIED" : "DAMAGE_PREVENTED", {
+          rootEventId: c.effectRoot.rootEventId, actorId: source.id, affectedPlayerIds: [actor.id],
+          label: "Sowing Distrust", amount, outcomeLabel: amount ? "lost 1 HP to damage" : "damage was prevented",
+          effect: { kind: amount ? "damage_applied" : "damage_prevented" },
+          ...(amount ? { committedOutcome: { source: { kind: "damage", label: "Sowing Distrust" },
+            changes: [{ kind: "DAMAGE_APPLIED", playerId: actor.id, amount }] } } : {}),
+        }, envelopeBefore);
+        if (!fact?.committedIdentity) return null;
+        const damageId = eventId();
+        log = addLogWithId(log, amount ? `${actor.name} takes ${amount} damage from Sowing Distrust.` : `Damage to ${actor.name} was prevented.`,
+          undefined, { actorId: source.id, publicFact: fact }, damageId).log;
+        const damage = amount ? { outcome: "DAMAGE_APPLIED" as const, amount, eventId: damageId }
+          : { outcome: "DAMAGE_PREVENTED" as const, amount: 0, eventId: damageId };
+        const proof = fanjianSettlementProofFor(log, c, "SUITS_DIFFERED", selectedGuess, revealId, selected, result.eventId, damage);
+        if (!proof) return null;
+        log = attachFanjianSettlement(log, result.eventId, proof);
+        if (isDying(hp)) {
+          if (!harvestStepIdsAvailable(parse<string[]>(room.log_json, []), seed, 14)
+            || !harvestStepIdsAvailable(parse<string[]>(room.log_json, []), seed, 15)) return null;
+          const base: DyingPending = { kind: "dying", sourceId: source.id, targetId: actor.id, actorId: actor.id,
+            remainingIds: [], deadline: 0, resumePlayerId: source.id, resumePhase: c.resumePhase,
+            rootEventId: c.effectRoot.rootEventId, causal: c.causal, reason: `Decide whether to give Peach to ${actor.name}` };
+          const updated = players.map(p => p.id === source.id ? updatedSource : p.id === actor.id ? { ...updatedTarget, hp } : p);
+          const window = createSharedResponseWindow(updated, actor.id, actor.id, { mode: "DYING_PEACH", dying: base }, now, room.turn_seat);
+          const dyingEnvelope = causalEnvelopeAtStage({ ...room, last_activity_at: null }, c.causal, "DYING", {
+            currentSourceId: source.id, currentEffect: "damage", currentTargetIds: [actor.id], resolvingPlayerId: null,
+          }, harvestStepId(seed, 15));
+          if (!window || !dyingEnvelope) return null;
+          window.windowId = harvestStepId(seed, 14);
+          nextPending = window; phase = "dying"; envelope = JSON.stringify(dyingEnvelope);
+        }
+      }
+      changes.push({ playerId: actor.id, handJson: JSON.stringify(targetAfter), hp });
+    }
+  } else if (step === "divine_apply" || step === "divine_decline") {
+    if (actor.hero !== "lady-gan" || actor.seat !== room.turn_seat || pending.kind !== "trigger"
+      || pending.event !== "turn_start" || pending.continuation.kind !== "turn_start_event"
+      || pending.continuation.playerId !== actor.id) return null;
+    const context = turnStartContext(actor);
+    const options = getTriggeredEffects(context, pending.continuation.resolvedEffectIds ?? []);
+    if (options.length !== 1 || options[0]?.effectId !== "lady_gan_divine_wisdom"
+      || resolveTriggeredEffect("lady_gan_divine_wisdom", context, {})?.outcome.kind !== "discard_all_hand_recover") return null;
+    const hand = parse<Card[]>(actor.hand_json, []);
+    if (!hand.length || !Number.isSafeInteger(actor.hp) || !Number.isSafeInteger(actor.max_hp)
+      || (actor.hp ?? 0) <= 0 || (actor.max_hp ?? 0) < (actor.hp ?? 0)) return null;
+    const continuation: TurnStartTriggerContinuation = { kind: "turn_start_event", playerId: actor.id,
+      resolvedEffectIds: [...new Set([...(pending.continuation.resolvedEffectIds ?? []), "lady_gan_divine_wisdom"])] };
+    if (getTriggeredEffects(context, continuation.resolvedEffectIds).length) return null;
+    phase = "draw"; envelope = null;
+    if (step === "divine_decline") {
+      note(`${actor.name} declines the Preparation Phase optional effect; normal turn processing begins.`);
+    } else {
+      const amount = recoveredAmount(actor.hp!, actor.max_hp!, hand.length > actor.hp! ? 1 : 0);
+      const materials = publicCardMaterials(hand, [{ playerId: actor.id, hand, equipment: equipmentCards(actor) }], "DISCARD");
+      if (!materials || handLossTriggerTransition(actor, hand, [], { phase: "resolving", turnSeat: room.turn_seat, pending: null, log })) return null;
+      const paidId = eventId();
+      log = addCardGroupEventWithPublicEffect(log, actor.name, hand, "discard", actor.name, {
+        effectId: "lady_gan_divine_wisdom", effectClass: "COST", activationOwnerId: actor.id, materials,
+        source: { kind: "skill", label: "Divine Wisdom", providerId: "lady_gan_divine_wisdom" },
+        outcome: amount ? "RECOVERY_APPLIED" : "NO_RECOVERY",
+      }, undefined, { resolutionId: harvestStepId(seed, 11) }, paidId).log;
+      nextDiscard.push(...hand);
+      note(`${actor.name} uses Divine Wisdom and discards all ${hand.length} hand cards.${amount ? " They recover 1 HP." : " No HP is recovered."}`);
+      changes.push({ playerId: actor.id, handJson: "[]", hp: applyRecovery(actor.hp!, amount, actor.max_hp!) });
+      if (amount) {
+        // Bind the actual committed recovery to a deterministic causal root.
+        const frameId = harvestStepId(seed, 13), interactionId = harvestStepId(seed, 14), checkpointId = harvestStepId(seed, 15);
+        if (!harvestStepIdsAvailable(parse<string[]>(room.log_json, []), seed, 15)) return null;
+        const frame = createCausalFrame({ frameId, stage: "SETTLEMENT",
+          origin: { originSourceId: actor.id, originEffect: "public_skill_outcome", originalTargetIds: [] },
+          current: { currentSourceId: actor.id, currentEffect: "public_skill_outcome", currentTargetIds: [], resolvingPlayerId: actor.id } });
+        const causalEnvelope = createCausalEnvelope({ interactionId, frames: [frame], activeFrameId: frameId,
+          checkpoint: { checkpointId, frameId, stage: "SETTLEMENT" } });
+        const causal = contextFor(causalEnvelope, frameId), outcomeId = eventId();
+        const fact = withCommittedPublicOutcome(publicFactFor(causal, "SKILL_USED", {
+          rootEventId: outcomeId, actorId: actor.id, affectedPlayerIds: [actor.id], label: "Divine Wisdom", effect: { kind: "skill_use" },
+        }, causalEnvelope), { outcomeLabel: "Divine Wisdom resolved its committed public result",
+          source: { kind: "skill", label: "Divine Wisdom" }, changes: [{ kind: "HP_RECOVERED", playerId: actor.id, amount }] });
+        if (!fact?.committedOutcome || !fact.committedIdentity) return null;
+        log = addLogWithId(log, `${actor.name} used Divine Wisdom.`, undefined, {
+          actorId: actor.id, importance: "essential", publicFact: fact,
+        }, outcomeId).log;
+        const checkpoint = { kind: "canonical_paid_checkpoint", version: 1, id: harvestStepId(seed, 12),
+          roomUuid: room.id, turnEpoch: room.turn_epoch, turnSeat: room.turn_seat, rootEventId: outcomeId, paidEventId: paidId,
+          stage: "recovery", task: { records: [{ playerId: actor.id, amountRecovered: amount, sourceId: actor.id,
+            reason: "divine_wisdom", publicOutcomeEventId: outcomeId, causal }], resolvedEffectIds: [],
+            resume: { kind: "turn_start", continuation } } };
+        phase = "resolving"; nextPending = checkpoint as unknown as Pending; envelope = JSON.stringify(causalEnvelope);
+      }
+    }
   } else if (step === "stargazing_open" || step === "stargazing_decline" || step === "stargazing_order") {
     if (actor.hero !== "zhuge-liang" || actor.seat !== room.turn_seat) return null;
     if (step === "stargazing_order") {
@@ -5684,7 +5881,7 @@ export function buildCanonicalPrivateChoice(snapshot: CanonicalSnapshot, step: C
   const stargazing = step === "stargazing_open" || step === "stargazing_decline" || step === "stargazing_order";
   if (eventIndex > 12) return null;
   return { kind: "w09_private_choice", step, actorId, tokenHash, seed, now, assignments,
-    ...(targetCardKey !== null ? { targetCardKey } : {}),
+    ...(targetCardKey !== null ? { targetCardKey } : {}), ...(guess !== null ? { guess } : {}),
     ...(stargazing ? { topIds, bottomIds } : {}),
     expectedTurnSeat: room.turn_seat, expectedTurnEpoch: room.turn_epoch, expectedPhase: room.phase,
     expectedPendingJson: room.pending_json, phase, pendingJson: nextPending ? serializePending(nextPending) : null,
@@ -5694,10 +5891,10 @@ export function buildCanonicalPrivateChoice(snapshot: CanonicalSnapshot, step: C
 
 async function commitPrivateChoice(room: RoomRow, actor: PlayerRow, token: string, isTestController: boolean, step: CanonicalPrivateChoiceInput["step"],
   assignments: readonly { cardId: string; recipientId: string }[] = [], topIds: readonly string[] = [], bottomIds: readonly string[] = [],
-  targetCardKey: string | null = null) {
+  targetCardKey: string | null = null, guess: CardSuit | null = null) {
   const read = await readCanonicalSnapshot(env.DB, room.id, room.code);
   const input = read.kind === "snapshot" ? buildCanonicalPrivateChoice(read.snapshot, step, actor.id, actor.token_hash,
-    crypto.randomUUID(), Date.now(), assignments, topIds, bottomIds, targetCardKey) : null;
+    crypto.randomUUID(), Date.now(), assignments, topIds, bottomIds, targetCardKey, guess) : null;
   if (!input) return json({ error: "That protected choice is no longer available.", stale: true }, 409);
   const result = await executeCanonicalPlayTransition(env.DB,
     (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO, room.id, room.code, input);
@@ -5730,7 +5927,8 @@ function simpleTurnInputs(snapshot: CanonicalSnapshot, allowDefeatedSeats = fals
   const startContext = turnStartContext(next);
   const startOptions = getTriggeredEffects(startContext);
   if (privateOpportunityWindowEffectIds(startContext, []).length || startOptions.length
-    && (startOptions.length !== 1 || startOptions[0]?.effectId !== "zhuge_liang_stargazing")) return null;
+    && (startOptions.length !== 1 || !(next.hero === "zhuge-liang" && startOptions[0]?.effectId === "zhuge_liang_stargazing"
+      || next.hero === "lady-gan" && startOptions[0]?.effectId === "lady_gan_divine_wisdom"))) return null;
   return { players, ending, next };
 }
 
@@ -5767,7 +5965,7 @@ function simpleTurnTransition(snapshot: CanonicalSnapshot, step: "turn_end" | "t
     pendingJson = null;
     nextLog = addLogWithId(log, `${ending.name}'s turn-end effects finish; the next living character begins.`, undefined, undefined, eventId).log;
     const start = turnStartTransition(next, nextLog, harvestStepId(eventId, 1));
-    if (start.pending && (next.hero !== "zhuge-liang" || start.phase !== "response") || !start.pending && start.phase !== "draw") return null;
+    if (start.pending && (!["zhuge-liang", "lady-gan"].includes(next.hero ?? "") || start.phase !== "response") || !start.pending && start.phase !== "draw") return null;
     pendingJson = start.pending ? serializePending(start.pending) : null;
     nextLog = start.log;
     resultPhase = start.phase;
@@ -5860,7 +6058,7 @@ export function buildCanonicalTurnHandoff(snapshot: CanonicalSnapshot, step: Can
     } else {
       if (step !== "handoff_advance" || handoff.stage !== "advancing" || now < handoff.deadline || now > Date.now()) return null;
       const start = turnStartTransition(next, log, seed);
-      if (start.pending && (next.hero !== "zhuge-liang" || start.phase !== "response")
+      if (start.pending && (!["zhuge-liang", "lady-gan"].includes(next.hero ?? "") || start.phase !== "response")
         || !start.pending && start.phase !== "draw") return null;
       phase = start.phase; pendingJson = start.pending ? serializePending(start.pending) : null;
       log = start.log; skillStateJson = start.skillState; turnStartPublicSequence = start.startPublicSequence;
@@ -7045,8 +7243,10 @@ export function buildCanonicalRecovery(snapshot: CanonicalSnapshot, command: Rec
         const options = getTriggeredEffects(turnStartContext(player), resume.continuation.resolvedEffectIds ?? []);
         if (!options.length) { phase = "draw"; pendingJson = null; }
         else {
-          // Only the existing protected Stargazing consumer may own this successor.
-          if (options.some(o => o.effectId !== "zhuge_liang_stargazing") || resume.continuation.resolvedEffectIds?.length) return null;
+          // Only protected turn-start consumers may own this successor.
+          const supported = player.hero === "zhuge-liang" ? "zhuge_liang_stargazing"
+            : player.hero === "lady-gan" ? "lady_gan_divine_wisdom" : null;
+          if (!supported || options.some(o => o.effectId !== supported) || resume.continuation.resolvedEffectIds?.length) return null;
           const labels = options.map(o => o.label).join(" or ");
           const notice = addLogWithId(log, `${player.name} may use ${labels}.`, undefined, undefined, id(1));
           log = notice.log; phase = "response";
@@ -17268,6 +17468,19 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       const lustTargetIds = livePlayers.filter((player) => player.alive && player.id !== liveMe?.id && heroGender(player.hero) === "male" && canTargetCharacter({ sourceId: liveMe?.id ?? "", targetId: player.id, targetHero: player.hero, targetHandCount: parse<Card[]>(player.hand_json, []).length, cardKind: "Duel" })).map((player) => player.id);
       const execution = liveMe && liveRoom && option ? resolveActiveHeroSkill(skillId, { playerId: liveMe.id, hero: liveMe.hero, role: liveMe.role, hand: liveHand, equipment: liveEquipment, livingTargetIds, attackTargetIds, influencingAvailable, targetableTargetIds, overindulgenceTargetIds, betrothmentTargetIds, injuredLivingTargetIds, lustTargetIds, skillState, canDeclareAttack: canDeclareAttackFor({ ...liveMe, ...attackUseLimitContext(liveMe) }, liveRoom.phase) }, { cardIds: body.cardIds, targetId: body.targetId, targetIds: body.targetIds }) : null;
       if (!execution || !liveRoom || !liveMe) return json({ error: "That hero skill is no longer available or its selection is stale.", stale: true, room: await roomState(code, token) }, 409);
+      if (liveRoom.write_protocol === 1 && execution.outcome.kind === "fanjian") {
+        if (internalBot || botContext || !liveMe.token_hash) return json({ error: "That protected skill is unavailable." }, 409);
+        const revision = await actionRevisionFor(liveRoom, livePlayers, liveMe.id);
+        if (revision !== expectedRevision) return json({ error: "The turn changed before that hero skill resolved.", stale: true }, 409);
+        const read = await readCanonicalSnapshot(env.DB, room.id, room.code);
+        const input = read.kind === "snapshot" ? buildCanonicalFanjianOpen(read.snapshot, liveMe.id, liveMe.token_hash,
+          execution.outcome.targetId, revision, crypto.randomUUID(), Date.now()) : null;
+        if (!input) return json({ error: "That protected skill is no longer available.", stale: true }, 409);
+        const result = await executeCanonicalPlayTransition(env.DB,
+          (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO, room.id, room.code, input);
+        return result.kind === "committed" ? json({ room: await roomState(code, token) })
+          : json({ error: "That protected skill could not be safely opened.", stale: result.status === 409 }, result.status);
+      }
       const selectedCardIds = "cardIds" in execution.outcome ? execution.outcome.cardIds : "cardId" in execution.outcome ? [execution.outcome.cardId] : [];
       const selectedIds = new Set(selectedCardIds);
       const selected = selectedCardIds.map((id) => liveHand.find((card) => card.id === id) ?? liveEquipment.find((card) => card.id === id)).filter((card): card is Card => Boolean(card));
@@ -18208,6 +18421,17 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       if (continuation.resumeRecovery) await advanceHpRecoveredEvents(room.id, continuation.resumeRecovery.records, continuation.resumeRecovery.resume);
       return json({ room: await roomState(code, token) });
     }
+    if (liveRoom?.write_protocol === 1 && trigger && continuation?.kind === "hero_choice_event" && trigger.actorId === me.id) {
+      if (internalBot || botContext || action !== "apply_trigger") return json({ error: "That protected skill choice is unavailable." }, 409);
+      const stage = continuation.stage;
+      const guess = stage === "combined" || stage === "suit" ? body.choice : null;
+      const key = stage === "combined" || stage === "card" ? (Array.isArray(body.cardKeys) && body.cardKeys.length === 1 ? body.cardKeys[0] : null) : null;
+      if (guess !== null && !["♥", "♦", "♣", "♠"].includes(String(guess))
+        || key !== null && typeof key !== "string") return json({ error: "That protected skill choice is invalid." }, 409);
+      return commitPrivateChoice(liveRoom, me, token, isTestController,
+        stage === "combined" ? "fanjian_combined" : stage === "suit" ? "fanjian_suit" : "fanjian_card",
+        [], [], [], key, guess as CardSuit | null);
+    }
     if (liveRoom && trigger && continuation?.kind === "hero_choice_event" && trigger.actorId === me.id) {
       const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
       const players = rows.results ?? [];
@@ -18567,6 +18791,14 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       }
       if (liveRoom.write_protocol === 1 && botContext) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       return json({ room: await roomState(code, token), ...(drawn.length ? { drawnCards: drawn } : {}) });
+    }
+    if (liveRoom?.write_protocol === 1 && trigger && trigger.actorId === me.id
+      && continuation?.kind === "turn_start_event" && me.hero === "lady-gan"
+      && (action === "apply_trigger" || action === "decline_trigger_effect")) {
+      if (internalBot || action === "apply_trigger" && triggerExecution?.effectId !== "lady_gan_divine_wisdom")
+        return json({ error: "That turn-start choice is unavailable." }, 409);
+      return commitPrivateChoice(liveRoom, me, token, isTestController,
+        action === "apply_trigger" ? "divine_apply" : "divine_decline");
     }
     if (liveRoom?.write_protocol === 1 && trigger && trigger.actorId === me.id
       && continuation?.kind === "turn_start_event" && me.hero === "zhuge-liang"

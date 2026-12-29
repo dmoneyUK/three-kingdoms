@@ -3071,3 +3071,108 @@ registerProtectedRuntimeTest("FND-PORT-03F2C protected Prudence resolves real Pe
     assert.equal(protectedCounters(game.roomId), after.join(":"));
   }
 });
+
+registerProtectedRuntimeTest("FND-PORT-03F2B PROTECTED: Fanjian and Divine Wisdom preserve real cards and resume", { timeout: 120_000 }, async () => {
+  const hand = (id) => JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(id)}`));
+  const send = async (game, action, actor, values = {}) => {
+    const token = game.tokensByPlayer.get(actor.id);
+    const view = await state(game.code, token, false, actor.id);
+    assert.equal(view.status, 200, "the controlled actor has a lawful view");
+    return requestOnce(action, { code: game.code, token, ...values, context: {
+      actionRevision: view.data.actionRevision, meId: actor.id, phase: view.data.phase,
+      pendingKind: view.data.pending?.kind ?? null, actorId: view.data.actionPlayerId,
+    } });
+  };
+  const ok = (response, label) => assert.equal(response.status, 200, protectedDiagnostic(label, response));
+  const hands = Object.fromEntries([0, 1, 2, 3].map(seat => [seat, ["Attack", "Attack", "Dodge", "Peach"]]));
+  const waitAck = async (game, before, expected, label) => {
+    let after = [];
+    const until = Date.now() + 15_000;
+    do {
+      after = protectedCounters(game.roomId).split(":").map(Number);
+      if (after.length === 5 && after.every((n, i) => n - before[i] === expected)) return after;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    } while (Date.now() < until);
+    assert.fail(label + " did not acknowledge all revisions: " + JSON.stringify({ before, expected, after }));
+  };
+  for (const match of [true, false]) {
+    const game = await createProtectedPlayGame("Protected Fanjian " + (match ? "match" : "mismatch"), hands,
+      actor => actor.role === "Lord" ? "zhou-yu" : ["guan-yu", "zhao-yun", "zhang-fei", "ma-chao"][actor.seat]);
+    const rows = protectedRows(game.roomId);
+    const source = rows.find(row => row.role === "Lord");
+    const target = rows.find(row => row.seat === (source.seat + 1) % 4);
+    const draw = await send(game, "draw", source);
+    ok(draw, "open Zhou Yu's Draw");
+    if (draw.data.room?.currentAction?.triggerEvent === "draw_phase") {
+      ok(await send(game, "decline_trigger", source), "decline Yingzi");
+    }
+    const before = protectedCounters(game.roomId).split(":").map(Number);
+    const sourceBefore = hand(source.id), targetBefore = hand(target.id);
+    assert.ok(sourceBefore.length > 0, "Fanjian has a real source card");
+    const selected = sourceBefore[0];
+    const guess = match ? selected.suit : ["♥", "♦", "♣", "♠"].find(suit => suit !== selected.suit);
+    ok(await send(game, "trigger", source, { providerId: "zhou_yu_fanjian", targetId: target.id }), "open Fanjian");
+    ok(await send(game, "trigger", target, { providerId: "zhou_yu_fanjian_choice", choice: guess, cardKeys: ["hand:0"] }), "resolve Fanjian");
+    const after = await waitAck(game, before, 2, "Fanjian");
+    assert.equal(hand(source.id).some(card => card.id === selected.id), false, "the source loses the selected physical card");
+    assert.equal(hand(target.id).filter(card => card.id === selected.id).length, 1, "the target receives the same card once");
+    assert.equal(hand(target.id).length, targetBefore.length + 1);
+    const hp = Number(query(`SELECT hp FROM players WHERE id=${quote(target.id)}`));
+    assert.equal(hp, target.hp - (match ? 0 : 1), "only a mismatched suit applies damage");
+    const observer = rows.find(row => row.id !== source.id && row.id !== target.id);
+    const observerView = await state(game.code, game.tokensByPlayer.get(observer.id), false, observer.id);
+    assert.equal(observerView.data.timeline.some(event => event.privateHandTransfer?.cardId === selected.id), false,
+      "the private arrival receipt is not exposed to an observer");
+    const replay = await send(game, "trigger", target, { providerId: "zhou_yu_fanjian_choice", choice: guess, cardKeys: ["hand:0"] });
+    assert.equal([400, 409].includes(replay.status), true, "the settled choice cannot replay");
+    assert.equal(protectedCounters(game.roomId), after.join(":"));
+  }
+
+  let lordSeat = -1;
+  const game = await createProtectedPlayGame("Protected Divine Wisdom", hands, actor => {
+    if (actor.role === "Lord") { lordSeat = actor.seat; return "guan-yu"; }
+    if (actor.seat === (lordSeat + 1) % 4) return "lady-gan";
+    return ["zhao-yun", "zhang-fei", "ma-chao", "huang-gai"][actor.seat];
+  });
+  const rows = protectedRows(game.roomId);
+  const source = rows.find(row => row.role === "Lord");
+  const lady = rows.find(row => row.seat === (source.seat + 1) % 4);
+  ok(await send(game, "draw", source), "enter the Lord's Play");
+  const attack = hand(source.id).find(card => card.kind === "Attack");
+  assert.ok(attack);
+  ok(await send(game, "play_card", source, { cardId: attack.id, targetId: lady.id }), "open the real Attack");
+  ok(await send(game, "decline_response", lady), "take the real damage");
+  ok(await send(game, "end_turn", source), "start Lady Gan's turn");
+  const paidHand = hand(lady.id);
+  const beforeHp = Number(query(`SELECT hp FROM players WHERE id=${quote(lady.id)}`));
+  assert.equal(paidHand.length > beforeHp, true, "the whole hand exceeds the actual HP");
+  const before = protectedCounters(game.roomId).split(":").map(Number);
+  ok(await send(game, "trigger", lady, { providerId: "lady_gan_divine_wisdom" }), "pay Divine Wisdom");
+  let view;
+  const until = Date.now() + 15_000;
+  do {
+    view = (await state(game.code, game.tokensByPlayer.get(lady.id), false, lady.id)).data;
+    if (view.currentAction?.triggerEvent === "hp_recovered") break;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  } while (Date.now() < until);
+  assert.equal(view.currentAction?.triggerEvent, "hp_recovered", "the real recovery offers Prudence");
+  assert.equal(hand(lady.id).length, 0, "Divine Wisdom pays the entire original hand");
+  assert.equal(Number(query(`SELECT hp FROM players WHERE id=${quote(lady.id)}`)), beforeHp + 1);
+  const discarded = JSON.parse(query(`SELECT discard_json FROM rooms WHERE id=${quote(game.roomId)}`));
+  assert.equal(paidHand.every(card => discarded.filter(item => item.id === card.id).length === 1), true);
+  const sourceHand = hand(source.id);
+  ok(await send(game, "trigger", lady, { providerId: "lady_gan_prudence", targetId: source.id }), "resolve Prudence");
+  let phase;
+  const resumeUntil = Date.now() + 15_000;
+  do {
+    phase = query(`SELECT phase FROM rooms WHERE id=${quote(game.roomId)}`);
+    if (phase === "draw") break;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  } while (Date.now() < resumeUntil);
+  assert.equal(phase, "draw", "the original turn resumes after Prudence");
+  // Divine payment, opening Prudence, resolving Prudence, and resuming turn_start each commit once.
+  await waitAck(game, before, 4, "Divine Wisdom and recovery");
+  assert.equal(hand(source.id).length, sourceHand.length + (sourceHand.length ? 1 : 2));
+  ok(await send(game, "draw", lady), "resume the actual Draw Phase");
+  assert.equal(query(`SELECT phase FROM rooms WHERE id=${quote(game.roomId)}`), "play");
+});

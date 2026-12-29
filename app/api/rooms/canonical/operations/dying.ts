@@ -15,9 +15,68 @@ function ordinary(snapshot: CanonicalSnapshot) {
     && judgementRosterIsHumanOrControlledTest(snapshot);
 }
 
+/** A Fanjian card is transferred to the target, never paid into Discard.
+ * The committed skill root, reveal, settlement and damage prove this rescue. */
+function provenFanjianDamage(snapshot: Pick<CanonicalSnapshot, "room" | "players">, pending: DyingPending) {
+  const source = snapshot.players.find(p => p.id === pending.sourceId);
+  if (!source || source.hero !== "zhou-yu" || !pending.rootEventId || !pending.causal) return false;
+  type LogEntry = {
+    id?: string; action?: string; card?: { id: string; suit: string };
+    publicSkillEffect?: { effectId: string; sourceId: string; targetId: string };
+    publicFact?: { semantics: string; visibility: string; category: string; rootEventId: string; actorId: string;
+      interactionId: string; frameId: string; amount?: number; affectedPlayerIds?: string[];
+      committedIdentity?: { rootFrameId: string } };
+    publicZoneTransition?: { semantics: string; visibility: string; rootEventId: string; physicalCardId: string;
+      from: { zone: string; ownerId: string }; to: { zone: string; ownerId: string } };
+    publicSkillEffectSettlement?: { semantics: string; effectId: string; rootEventId: string; sourceId: string; targetId: string;
+      interactionId: string; rootFrameId: string; outcome: string; revealEventId: string; physicalCardId: string; guess: string;
+      damage: { outcome: string; amount: number; eventId?: string } };
+  };
+  try {
+    const lines: unknown = JSON.parse(snapshot.room.log_json ?? "[]");
+    if (!Array.isArray(lines)) return false;
+    const events = lines.flatMap((line: unknown) => {
+      if (typeof line !== "string" || !/^@(event|card):/.test(line)) return [];
+      try { return [{ prefix: line.slice(0, line.indexOf(":") + 1), value: JSON.parse(line.slice(line.indexOf(":") + 1)) as LogEntry }]; }
+      catch { return []; }
+    });
+    const unique = (id: string | undefined, prefix: string) => {
+      const matches = events.filter(e => e.value.id === id && e.prefix === prefix);
+      return id && matches.length === 1 ? matches[0]!.value : null;
+    };
+    const root = unique(pending.rootEventId, "@event:");
+    const settlements = events.filter(e => e.prefix === "@event:" && e.value.publicSkillEffectSettlement?.rootEventId === pending.rootEventId);
+    if (!root || settlements.length !== 1) return false;
+    const proof = settlements[0]!.value.publicSkillEffectSettlement;
+    if (!proof) return false;
+    const reveal = unique(proof.revealEventId, "@card:"), damage = unique(proof.damage.eventId, "@event:");
+    const rootFact = root.publicFact, damageFact = damage?.publicFact, zone = reveal?.publicZoneTransition;
+    return root.publicSkillEffect?.effectId === "zhou_yu_fanjian"
+      && root.publicSkillEffect.sourceId === source.id && root.publicSkillEffect.targetId === pending.targetId
+      && rootFact?.semantics === "PROVEN" && rootFact.visibility === "PUBLIC" && rootFact.category === "SKILL_USED"
+      && rootFact.rootEventId === pending.rootEventId && rootFact.actorId === source.id
+      && rootFact.interactionId === pending.causal.interactionId && rootFact.frameId === pending.causal.frameId
+      && rootFact.committedIdentity?.rootFrameId === pending.causal.frameId
+      && proof.semantics === "PROVEN" && proof.effectId === "zhou_yu_fanjian" && proof.outcome === "SUITS_DIFFERED"
+      && proof.sourceId === source.id && proof.targetId === pending.targetId
+      && proof.interactionId === pending.causal.interactionId && proof.rootFrameId === pending.causal.frameId
+      && proof.damage.outcome === "DAMAGE_APPLIED" && proof.damage.amount === 1
+      && reveal?.action === "reveal" && reveal.card?.id === proof.physicalCardId && reveal.card?.suit !== proof.guess
+      && zone?.semantics === "PROVEN" && zone.visibility === "PUBLIC" && zone.rootEventId === pending.rootEventId
+      && zone.physicalCardId === proof.physicalCardId && zone.from?.zone === "HAND" && zone.from.ownerId === source.id
+      && zone.to?.zone === "HAND" && zone.to.ownerId === pending.targetId
+      && damageFact?.semantics === "PROVEN" && damageFact.visibility === "PUBLIC" && damageFact.category === "DAMAGE_APPLIED"
+      && damageFact.rootEventId === pending.rootEventId && damageFact.actorId === source.id && damageFact.amount === 1
+      && damageFact.interactionId === pending.causal.interactionId && damageFact.frameId === pending.causal.frameId
+      && Array.isArray(damageFact.affectedPlayerIds) && damageFact.affectedPlayerIds.length === 1
+      && damageFact.affectedPlayerIds[0] === pending.targetId;
+  } catch { return false; }
+}
+
 function directPending(snapshot: Pick<CanonicalSnapshot, "room" | "players">, pending: DyingPending, shared = false) {
+  const fanjian = shared && pending.origin === undefined && provenFanjianDamage(snapshot, pending);
   if (pending.kind !== "dying" || !shared && pending.sharedRescue || pending.resumePending || pending.resumeTrigger || pending.resumeEffect
-    || pending.origin !== "card" || !pending.rootEventId || !pending.sourceId
+    || pending.origin !== "card" && !fanjian || !pending.rootEventId || !pending.sourceId
     || !["play", "play-struck"].includes(pending.resumePhase ?? "")) return false;
   const { room, players } = snapshot;
   const target = players.find(p => p.id === pending.targetId);
@@ -29,12 +88,12 @@ function directPending(snapshot: Pick<CanonicalSnapshot, "room" | "players">, pe
   if (!envelope || envelope.frames.length !== 1 || !frame || envelope.interactionId !== pending.causal.interactionId
     || envelope.activeFrameId !== pending.causal.frameId || envelope.checkpoint.frameId !== frame.frameId
     || envelope.checkpoint.stage !== "DYING" || frame.frameId !== pending.causal.frameId || frame.parentFrameId != null
-    || frame.origin.originSourceId !== source.id || frame.origin.originEffect !== "card"
+    || frame.origin.originSourceId !== source.id || frame.origin.originEffect !== (fanjian ? "Sowing Distrust" : "card")
     || frame.origin.originalTargetIds.length !== 1 || frame.origin.originalTargetIds[0] !== target.id
-    || frame.current.currentSourceId !== source.id || frame.current.currentEffect !== "card"
+    || frame.current.currentSourceId !== source.id || frame.current.currentEffect !== (fanjian ? "damage" : "card")
     || frame.current.currentTargetIds.length !== 1 || frame.current.currentTargetIds[0] !== target.id
     || frame.current.resolvingPlayerId !== (shared ? null : pending.actorId)) return false;
-  try {
+  if (!fanjian) try {
     const log: unknown = JSON.parse(room.log_json ?? "[]");
     const discard: unknown = JSON.parse(room.discard_json ?? "[]");
     if (!Array.isArray(log) || !Array.isArray(discard)) return false;

@@ -387,7 +387,7 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
       AND EXISTS(SELECT 1 FROM canonical_tx_step actor_snapshot WHERE actor_snapshot.room_uuid = ?1
         AND actor_snapshot.sequence = ?2 AND actor_snapshot.step_id = ${actorSnapshotStep}
         AND actor_snapshot.ok = 1)`;
-  } else if (input.kind === "w05_influencing_attack") {
+  } else if (input.kind === "w05_influencing_attack" || input.kind === "w05_fanjian") {
     const actorId = next;
     const tokenHash = next + 1;
     const turnSeat = next + 2;
@@ -400,14 +400,14 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
     if (!actor || !target) throw new TypeError("The canonical Influencing actor or target is unavailable.");
     const actorSnapshotStep = 10 + snapshot.players.findIndex((player) => player.id === actor.id);
     const targetSnapshotStep = 10 + snapshot.players.findIndex((player) => player.id === target.id);
-    const entourage = input.mode === "ENTOURAGE_DODGE";
+    const entourage = input.kind === "w05_influencing_attack" && input.mode === "ENTOURAGE_DODGE";
     extra.push(input.actorId, input.tokenHash, input.expectedTurnSeat, input.expectedTurnEpoch,
       input.expectedPhase, input.observedAtMs, input.targetId, ...(entourage ? [input.expectedPendingJson] : []));
     operation = `r.status = 'playing' AND r.write_protocol = 1 AND r.turn_seat IS ?${turnSeat}
       AND r.turn_epoch = ?${turnEpoch} AND r.phase IS ?${phase} AND r.pending_json IS ${entourage ? `?${next + 7}` : "NULL"}
       AND EXISTS(SELECT 1 FROM players actor WHERE actor.room_id = r.id AND actor.id = ?${actorId}
         AND actor.token_hash = ?${tokenHash} AND actor.alive = 1 AND ${entourage ? "actor.seat >= 0" : `actor.seat = ?${turnSeat}`}
-        AND actor.hero = '${entourage ? "cao-cao" : "liu-bei"}' AND actor.role = 'Lord'
+        AND ${input.kind === "w05_fanjian" ? "actor.hero = 'zhou-yu'" : entourage ? "actor.hero = 'cao-cao' AND actor.role = 'Lord'" : "actor.hero = 'liu-bei' AND actor.role = 'Lord'"}
         AND actor.controller_type IN ('human', 'test')
         AND actor.is_test_player = CASE WHEN actor.controller_type = 'test' THEN 1 ELSE 0 END
         AND NOT EXISTS(SELECT 1 FROM bot_work w WHERE w.room_id = r.id AND w.status = 'claimed')
@@ -854,7 +854,7 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
   const scopedRoom = handoffStep || input.kind === "w03_choose_hero" || input.kind === "w03_initial_deal"
     ? `EXISTS(SELECT 1 FROM canonical_tx_step room_scope WHERE room_scope.room_uuid = ?1
         AND room_scope.sequence = ?2 AND room_scope.step_id = 2 AND room_scope.ok = 1)`
-    : (input.kind === "w11_ordinary_damage" || input.kind === "w12_dying" || input.kind === "w12_continue" || input.kind === "w06_recovery") || (input.kind === "w11_jijiang_damage" || input.kind === "w11_yin_yang_damage") || input.kind === "w11_kirin" || input.kind === "w11_frost" || input.kind === "w11_axe" || input.kind === "w11_green_dragon" || input.kind === "w05_borrowed_sword" || input.kind === "w05_yin_yang_choice" || input.kind === "w05_play" || input.kind === "w05_influencing_attack" || input.kind === "w05_stratagem_root" || input.kind === "w05_stratagem_continue"
+    : (input.kind === "w11_ordinary_damage" || input.kind === "w12_dying" || input.kind === "w12_continue" || input.kind === "w06_recovery") || (input.kind === "w11_jijiang_damage" || input.kind === "w11_yin_yang_damage") || input.kind === "w11_kirin" || input.kind === "w11_frost" || input.kind === "w11_axe" || input.kind === "w11_green_dragon" || input.kind === "w05_borrowed_sword" || input.kind === "w05_yin_yang_choice" || input.kind === "w05_play" || input.kind === "w05_influencing_attack" || input.kind === "w05_fanjian" || input.kind === "w05_stratagem_root" || input.kind === "w05_stratagem_continue"
       ? `EXISTS(SELECT 1 FROM canonical_tx_step room_scope WHERE room_scope.room_uuid = ?1
           AND room_scope.sequence = ?2 AND room_scope.step_id = 2 AND room_scope.ok = 1)`
     : roomEquality;
@@ -1808,7 +1808,7 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
     [snapshot.room.id, snapshot.room.code, input.expectedTurnSeat, input.expectedTurnEpoch,
       input.phase, input.pendingJson, input.discardJson, input.logJson, input.skillStateJson,
       input.causalEnvelopeJson, actor.id, input.handJson, input.equipmentJson, input.hp, permit.sequence]));
-  } else if (input.kind === "w05_influencing_attack") {
+  } else if (input.kind === "w05_influencing_attack" || input.kind === "w05_fanjian") {
     const actorIndex = snapshot.players.findIndex((player) => player.id === input.actorId);
     const targetIndex = snapshot.players.findIndex((player) => player.id === input.targetId);
     if (actorIndex < 0 || targetIndex < 0) throw new TypeError("The canonical Influencing actor or target is unavailable.");

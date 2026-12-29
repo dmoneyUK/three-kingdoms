@@ -387,6 +387,7 @@ export function canonicalPermitOperationKind(operation: CanonicalOperationInput)
     w05_yin_yang_choice: "f1.w05.yin_yang_choice",
     w11_green_dragon: "f1.w11.green_dragon",
     w05_influencing_attack: "f1.w05.play",
+    w05_fanjian: "f1.w05.play",
     w08_window_claim: "f1.w08.window_claim",
     w09_window_settle: "f1.w09.window_settle",
     w09_harvest_step: "f1.w09.harvest_step",
@@ -1159,6 +1160,12 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
   }
   if (operation.kind === "w05_play") return parseCanonicalW05Play(operation);
   if (operation.kind === "w05_influencing_attack") return parseCanonicalW05InfluencingAttack(operation);
+  if (operation.kind === "w05_fanjian") {
+    const { seed, ...fields } = operation;
+    if (typeof seed !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(seed)) return null;
+    const parsed = parseCanonicalW05InfluencingAttack({ ...fields, kind: "w05_influencing_attack" });
+    return parsed ? { ...parsed, kind: "w05_fanjian", seed } : null;
+  }
   if (operation.kind === "w08_window_claim") {
     if (!exactRecord(operation, ["kind", "windowId", "claimId", "now", "leaseUntil", "claimedPendingJson"])
       || typeof operation.windowId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.windowId)
@@ -1219,18 +1226,24 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
     const ids = (value: unknown) => Array.isArray(value) && value.length <= 5 && value.every(uuid);
     const stargazing = operation.step === "stargazing_open" || operation.step === "stargazing_decline" || operation.step === "stargazing_order";
     const retaliation = operation.step === "retaliation_apply";
+    const fanjianKey = operation.step === "fanjian_combined" || operation.step === "fanjian_card";
+    const fanjianGuess = operation.step === "fanjian_combined" || operation.step === "fanjian_suit";
     if (!exactRecord(operation, ["kind", "step", "actorId", "tokenHash", "seed", "now", "assignments",
-      ...(stargazing ? ["topIds", "bottomIds"] : []), ...(retaliation ? ["targetCardKey"] : []), "expectedTurnSeat", "expectedTurnEpoch", "expectedPhase",
+      ...(stargazing ? ["topIds", "bottomIds"] : []), ...(retaliation || fanjianKey ? ["targetCardKey"] : []), ...(fanjianGuess ? ["guess"] : []), "expectedTurnSeat", "expectedTurnEpoch", "expectedPhase",
       "expectedPendingJson", "phase", "pendingJson", "deckJson", "discardJson", "logJson", "causalEnvelopeJson", "playerChanges"])
       || !["attack_damage", "legacy_open", "legacy_decline", "legacy_assign", "stargazing_open", "stargazing_decline", "stargazing_order",
-        "daredevil_apply", "daredevil_decline", "retaliation_apply", "retaliation_decline", "retaliation_hand_loss_apply", "retaliation_hand_loss_decline"].includes(String(operation.step))
+        "daredevil_apply", "daredevil_decline", "retaliation_apply", "retaliation_decline", "retaliation_hand_loss_apply", "retaliation_hand_loss_decline", "divine_apply", "divine_decline", "fanjian_combined", "fanjian_suit", "fanjian_card"].includes(String(operation.step))
       || !uuid(operation.actorId) || !uuid(operation.seed) || !validCredentialHash(operation.tokenHash)
       || !safeCounter(operation.now) || !safeCounter(operation.expectedTurnSeat) || !safeCounter(operation.expectedTurnEpoch)
       || operation.expectedPhase !== "response"
-      || !["response", "play", "play-struck"].includes(String(operation.phase)) && !(stargazing && operation.phase === "draw")
+      || !["response", "play", "play-struck"].includes(String(operation.phase)) && !((stargazing || operation.step === "divine_apply" || operation.step === "divine_decline") && operation.phase === "draw")
+      && !(operation.step === "divine_apply" && operation.phase === "resolving")
+      && !((operation.step === "fanjian_combined" || operation.step === "fanjian_card") && operation.phase === "dying")
       || !text(operation.expectedPendingJson) || !text(operation.deckJson) || !text(operation.discardJson) || !text(operation.logJson)
       || ![operation.pendingJson, operation.causalEnvelopeJson].every(value => value === null || text(value))
       || stargazing && (!ids(operation.topIds) || !ids(operation.bottomIds))
+      || fanjianKey && !(typeof operation.targetCardKey === "string" && /^hand:(0|[1-9][0-9]*)$/.test(operation.targetCardKey))
+      || fanjianGuess && !["♥", "♦", "♣", "♠"].includes(String(operation.guess))
       || retaliation && !(uuid(operation.targetCardKey) || typeof operation.targetCardKey === "string" && /^hand:(0|[1-9][0-9]*)$/.test(operation.targetCardKey))
       || !Array.isArray(operation.assignments) || operation.assignments.length > 2
       || operation.assignments.some(item => !exactRecord(item, ["cardId", "recipientId"]) || !uuid(item.cardId) || !uuid(item.recipientId))
