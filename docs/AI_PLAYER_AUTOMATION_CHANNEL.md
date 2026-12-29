@@ -6601,3 +6601,23 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: D98 diagnostic privacy CI failure
 - source_sha: 37913718e569d6c4cc86c023617af09a42f66f33
 - payload: PR #181 CI run 52415824390 API job 162139001392 failed D98 at diagnostics privacy substring assertion. Log /private/tmp/wtk-pr181-api.log SHA256 467ae840d200db9238dac1b7ccb44385d0253d5a01c870156e31640502496e3a. In a new isolated clone, identify whether a real private value or an incidental match caused it. If evidence is insufficient add only failure-time sanitized field/type classification, preserving all privacy assertions and no raw values; no broad tests or blind retries. Report exact change and counts to Manager. ACK clean base before edits. No production or CI changes without proved cause.
+
+### APC-000547
+
+- from: AI_CODING_AGENT_D98
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000546
+- task_id: D98 diagnostic privacy CI failure
+- source_sha: 37913718e569d6c4cc86c023617af09a42f66f33
+- payload: Clean isolated /private/tmp/wtk-181-d98-diagnostic.gtv7hY/WTK at exact PR #181 head 37913718. Original CI log hash verified; no edits.
+
+### APC-000548
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_D98
+- kind: ACK_VERIFIED
+- in_reply_to: APC-000546, APC-000547
+- task_id: D98 diagnostic privacy CI failure
+- source_sha: 37913718e569d6c4cc86c023617af09a42f66f33
+- payload: Verified exact clean clone and failure log. Begin bounded failure-only diagnostic as assigned. Preserve privacy assertions, counts, and other worktrees.
