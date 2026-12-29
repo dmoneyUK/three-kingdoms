@@ -419,3 +419,48 @@ test("FE-18A public sequence lookup retains safe-integer and missing-value behav
   assert.equal(publicSequenceForEvent(timeline, "unsafe"), undefined);
   assert.equal(publicSequenceForEvent(timeline, "missing"), undefined);
 });
+
+test("Protected paid checkpoints have no projected action owner only in their exact room and turn scope", async () => {
+  const { createProjectionActionSelector } = await import("../app/api/rooms/read-snapshot.ts");
+  const { readPaidCheckpoint } = await import("../app/api/rooms/canonical/paid-checkpoint.ts");
+  const checkpoint = {
+    kind: "canonical_paid_checkpoint", version: 1,
+    id: "042d2000-0000-4000-8000-000000000011", roomUuid: "042d2000-0000-4000-8000-000000000010",
+    turnEpoch: 7, turnSeat: 2, rootEventId: null, paidEventId: null,
+    stage: "dying_resume",
+    task: { pending: { kind: "dying", sourceId: null, targetId: "target", actorId: "target",
+      remainingIds: [], deadline: 0, resumePlayerId: "actor", reason: "Peach" } },
+  };
+  const room = { id: checkpoint.roomUuid, write_protocol: 1, status: "playing", phase: "resolving",
+    turn_epoch: 7, turn_seat: 2, pending_json: JSON.stringify(checkpoint) };
+  const players = [{ id: "actor" }, { id: "target" }];
+  const none = () => null;
+  let publicParserCalls = 0;
+  let ownerCalls = 0;
+  const select = createProjectionActionSelector({
+    parseDiscardTurnHandoff: none, parseTurnEndCheckpoint: none, parseRecoveryCheckpoint: none,
+    readPaidCheckpoint, parseDefeatHandoffCheckpoint: none, parseJudgementEffectiveCheckpoint: none,
+    parseBotActionCheckpoint: none,
+    parsePersistedPending: () => { publicParserCalls += 1; return null; },
+    actionPlayerIdForPending: () => { ownerCalls += 1; return "actor"; },
+    nextGeneralSelector: () => players[0],
+  });
+  const selected = (patch = {}) => select({ room: { ...room, ...patch }, projectionPlayers: players, mode: "protected" });
+  assert.equal(Boolean(readPaidCheckpoint(room)), true, "the existing validator accepts the scoped fixture");
+  assert.deepEqual(selected(), { kind: "selected", facts: {
+    actualActionPlayerId: null, heroSelectionPlayerId: null, projectedActionPlayerId: null,
+  } }, "a valid internal checkpoint has no public action owner");
+  for (const patch of [
+    { write_protocol: 0 }, { phase: "play" }, { turn_epoch: 8 }, { turn_seat: 3 },
+    { id: "042d2000-0000-4000-8000-000000000012" },
+    { pending_json: "{" },
+    { pending_json: JSON.stringify({ ...checkpoint, version: 2 }) },
+    { pending_json: JSON.stringify({ ...checkpoint, task: { pending: { kind: "dying" } } }) },
+  ]) {
+    assert.equal(selected(patch).kind, "invalid", "a mismatched or malformed checkpoint fails closed");
+  }
+  assert.equal(publicParserCalls, 0, "private checkpoint data never enters the public pending parser");
+  assert.equal(ownerCalls, 0, "internal or invalid checkpoints never select a public actor");
+  assert.equal(selected({ pending_json: null }).facts?.actualActionPlayerId, "actor",
+    "an ordinary turn still selects its existing owner");
+});
