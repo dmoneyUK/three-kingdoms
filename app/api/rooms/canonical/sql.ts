@@ -400,20 +400,21 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
     if (!actor || !target) throw new TypeError("The canonical Influencing actor or target is unavailable.");
     const actorSnapshotStep = 10 + snapshot.players.findIndex((player) => player.id === actor.id);
     const targetSnapshotStep = 10 + snapshot.players.findIndex((player) => player.id === target.id);
+    const entourage = input.mode === "ENTOURAGE_DODGE";
     extra.push(input.actorId, input.tokenHash, input.expectedTurnSeat, input.expectedTurnEpoch,
-      input.expectedPhase, input.observedAtMs, input.targetId);
+      input.expectedPhase, input.observedAtMs, input.targetId, ...(entourage ? [input.expectedPendingJson] : []));
     operation = `r.status = 'playing' AND r.write_protocol = 1 AND r.turn_seat IS ?${turnSeat}
-      AND r.turn_epoch = ?${turnEpoch} AND r.phase IS ?${phase} AND r.pending_json IS NULL
+      AND r.turn_epoch = ?${turnEpoch} AND r.phase IS ?${phase} AND r.pending_json IS ${entourage ? `?${next + 7}` : "NULL"}
       AND EXISTS(SELECT 1 FROM players actor WHERE actor.room_id = r.id AND actor.id = ?${actorId}
-        AND actor.token_hash = ?${tokenHash} AND actor.alive = 1 AND actor.seat = ?${turnSeat}
-        AND actor.hero = 'liu-bei' AND actor.role = 'Lord'
+        AND actor.token_hash = ?${tokenHash} AND actor.alive = 1 AND ${entourage ? "actor.seat >= 0" : `actor.seat = ?${turnSeat}`}
+        AND actor.hero = '${entourage ? "cao-cao" : "liu-bei"}' AND actor.role = 'Lord'
         AND actor.controller_type IN ('human', 'test')
         AND actor.is_test_player = CASE WHEN actor.controller_type = 'test' THEN 1 ELSE 0 END
         AND NOT EXISTS(SELECT 1 FROM bot_work w WHERE w.room_id = r.id AND w.status = 'claimed')
         AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = r.id
           AND s.lease_until > ?${observedAt}))
       AND EXISTS(SELECT 1 FROM players target WHERE target.room_id = r.id AND target.id = ?${targetId}
-        AND target.alive = 1 AND target.id IS NOT ?${actorId})
+        AND target.alive = 1 AND target.id IS NOT ?${actorId} ${entourage ? "AND target.seat = r.turn_seat" : ""})
       AND ${noResponseRowsPredicate("r")}
       AND EXISTS(SELECT 1 FROM canonical_tx_step actor_snapshot WHERE actor_snapshot.room_uuid = ?1
         AND actor_snapshot.sequence = ?2 AND actor_snapshot.step_id = ${actorSnapshotStep} AND actor_snapshot.ok = 1)
@@ -1880,7 +1881,7 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
     const rowGuards = rows.map((_, index) => `AND EXISTS(SELECT 1 FROM canonical_tx_step row_${index}
       WHERE row_${index}.room_uuid = ?1 AND row_${index}.sequence = ?2 AND row_${index}.step_id = ${101 + index} AND row_${index}.ok = 1)`).join("\n");
     statements.push(spec(`UPDATE rooms SET phase = ?3, pending_json = ?4, deck_json = ?5, discard_json = ?6,
-      log_json = ?7, skill_state_json = ?8, causal_envelope_json = ?9
+      log_json = ?7, skill_state_json = ?8, causal_envelope_json = ?9, shared_response_commit_id = NULL
       WHERE id = ?1 AND code = ?10 AND write_protocol = 1 AND status = 'playing' AND phase = 'resolving'
         AND pending_json IS ?11 AND turn_seat IS ?12 AND turn_epoch = ?13
         AND deck_json IS ?14 AND discard_json IS ?15 AND log_json IS ?16 AND skill_state_json IS ?17
@@ -1925,7 +1926,8 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
     statements.push(guardStep(room.id, permit.sequence, 51, `EXISTS(SELECT 1 FROM rooms r WHERE r.id = ?1 AND r.code = ?11
       AND r.write_protocol = 1 AND r.status = 'playing' AND r.turn_seat IS ?12 AND r.turn_epoch = ?13
       AND r.phase IS ?4 AND r.pending_json IS ?5 AND r.deck_json IS ?6 AND r.discard_json IS ?7
-      AND r.log_json IS ?8 AND r.skill_state_json IS ?9 AND r.causal_envelope_json IS ?10)
+      AND r.log_json IS ?8 AND r.skill_state_json IS ?9 AND r.causal_envelope_json IS ?10
+      AND r.shared_response_commit_id IS NULL)
       AND NOT EXISTS(SELECT 1 FROM shared_response_window_submissions s WHERE s.room_id = ?1 AND s.window_id = ?14)
       AND EXISTS(SELECT 1 FROM canonical_tx_step s WHERE s.room_uuid = ?1 AND s.sequence = ?2 AND s.step_id = 50 AND s.value = ?15 AND s.ok = 1)
       ${playerChecks}`, [...values.slice(2, 9), room.code, room.turn_seat, room.turn_epoch, input.windowId, rows.length, ...values.slice(13)]));
@@ -1943,6 +1945,7 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
     const postStep = deleteStep + 1;
     statements.push(spec(`UPDATE rooms SET phase = ?1, pending_json = ?2, deck_json = ?3, discard_json = ?4,
         log_json = ?5, causal_envelope_json = ?6, skill_state_json = ?7
+        ${tableKind === "shared" ? ", shared_response_commit_id = NULL" : ""}
       WHERE id = ?8 AND code = ?9 AND write_protocol = 1 AND status = 'playing'
         AND turn_seat IS ?10 AND turn_epoch = ?11 AND phase = 'resolving' AND pending_json IS ?12
         AND deck_json IS ?13 AND discard_json IS ?14 AND log_json IS ?15
@@ -1996,7 +1999,8 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
       `EXISTS(SELECT 1 FROM rooms r WHERE r.id = ?4 AND r.code = ?5 AND r.write_protocol = 1
         AND r.status = 'playing' AND r.turn_seat IS ?6 AND r.turn_epoch IS ?7
         AND r.phase IS ?8 AND r.pending_json IS ?9 AND r.deck_json IS ?10 AND r.discard_json IS ?11
-        AND r.log_json IS ?12 AND r.skill_state_json IS ?13 AND r.causal_envelope_json IS ?14)
+        AND r.log_json IS ?12 AND r.skill_state_json IS ?13 AND r.causal_envelope_json IS ?14
+        ${tableKind === "shared" ? "AND r.shared_response_commit_id IS NULL" : ""})
         AND NOT EXISTS(SELECT 1 FROM ${table} current WHERE current.room_id = ?4 AND current.window_id = ?15)
         AND EXISTS(SELECT 1 FROM canonical_tx_step room_changed WHERE room_changed.room_uuid = ?4
           AND room_changed.sequence = ?16 AND room_changed.step_id = 30 AND room_changed.value = 1 AND room_changed.ok = 1)
