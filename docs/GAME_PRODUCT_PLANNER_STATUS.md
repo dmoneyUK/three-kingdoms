@@ -1,23 +1,22 @@
 # WTK Game Product Planner — 当前项目状态
 
-**2026-12-28 · Main 5b623bea**
+**2026-12-29 · Main 10231e94 · 产品清单 R3**
 
-[产品交付清单](WTK_PRODUCT_DELIVERY_SCORECARD.md) R2 的整项完成为 AI 8/27、UX3 4/11、合计 12/38（31.6%）。场景覆盖为 AI 12.1667/27、UX3 5.4167/11、合计 17.5833/38（46.3%）。
+[产品交付清单](WTK_PRODUCT_DELIVERY_SCORECARD.md) 的整项完成为 AI 9/27、UX3 4/11、合计 13/38（34.2%）。固定场景覆盖为 AI 14.6667/27、UX3 5.4167/11、合计 20.0833/38（52.9%）。这两项分别衡量完整结果和固定场景覆盖，不代表剩余工时。Main 合入、自动发布、环境启用和设备验收分别核验。
 
-- [#159](https://github.com/dmoneyUK/three-kingdoms/pull/159) 已合入普通 Human/Test 濒死救援、放弃后死亡与续接，AI-17 固定场景由 0/3 增至 2/3。[#163](https://github.com/dmoneyUK/three-kingdoms/pull/163) 已验证实际胜负结束，固定场景升至 3/3；嵌套共享救援仍待完成，整项保持开放。该 Main [自动流程](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52280106488) 因既有 C07/D64 自动推进测试超时而跳过部署，故障根因未证实。
-- [#162](https://github.com/dmoneyUK/three-kingdoms/pull/162) 已合入普通 Human/Test 受保护房间闲置关闭，AI-19 由 0/2 增至 1/2。全机器人停止仍待授权。其 Main [自动流程](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52293424614) 成功。#163 的 [Main 自动流程](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52295723295) 在核对时运行中，发布结果单独记录。
-- [#161](https://github.com/dmoneyUK/three-kingdoms/pull/161) 已合入普通受保护救援的客户端授权续读和时钟所有权。后继 Main [自动流程](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52284189728) 的 API、Lint、Browser 与 deploy 均成功。UX-07/10 其余场景仍待完成，固定覆盖分不变。
-- [#143](https://github.com/dmoneyUK/three-kingdoms/pull/143) 已合入诸葛亮观星实际牌序与续回合，AI-11 由 1/3 增至 2/3；AI-16 的其余技能仍待完成。该 PR 的 C07/D64 仅获 Owner 对精确 head 的一次例外，原观星用例通过。
-- [#147](https://github.com/dmoneyUK/three-kingdoms/pull/147) 已合入选定观星私有排序与授权续读，UX-07/08 整组场景仍未完成。后继 Main [自动流程](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52192299619) 成功。
-- [#140](https://github.com/dmoneyUK/three-kingdoms/pull/140) 已合入限定郭嘉受伤后遗计取牌、私下分配与续回合；[#142](https://github.com/dmoneyUK/three-kingdoms/pull/142) 已合入对应私牌到达与时钟续读。AI-15 和 UX-07 其余范围未完成，固定覆盖分不变。
-- [#139](https://github.com/dmoneyUK/three-kingdoms/pull/139) 已合入限定青龙偃月刀后继授权续读。UX-08 保持 4/6。
-- [#122](https://github.com/dmoneyUK/three-kingdoms/pull/122) 已合入选定五谷丰登的无懈、选牌和收尾；牌序随 #143 覆盖，AI-11 当前 2/3，公共牌池分配仍待完成。
-- [#123](https://github.com/dmoneyUK/three-kingdoms/pull/123) 已合入选定闪电、八卦及麒麟弓的授权续读。UX-08 其余路径组已有部分覆盖，尚未整组完成，覆盖分保持 4/6。
-- [#135](https://github.com/dmoneyUK/three-kingdoms/pull/135) 已合入青龙偃月刀追击或放弃，[#138](https://github.com/dmoneyUK/three-kingdoms/pull/138) 已合入拆迁、偷取手牌与雌雄双股剑授权续读。AI-14 和 UX-08 仍有未覆盖范围，固定分数不变。
-- [#136](https://github.com/dmoneyUK/three-kingdoms/pull/136) 修正保护写入初始化竞争，保留原测试预算。此项为质量修复，不增加覆盖分；各 Main 发布结果需按对应运行核实。
-- [#132](https://github.com/dmoneyUK/three-kingdoms/pull/132) 已合入雌雄双股剑选择及伤害续接；[#130](https://github.com/dmoneyUK/three-kingdoms/pull/130) 已合入寒冰剑授权续读。[#134](https://github.com/dmoneyUK/three-kingdoms/pull/134) 已合入贯石斧授权续读。AI-14 和 UX-08 的其余固定场景仍待完成，覆盖分分别保持 2/4 与 4/6。
-- [#129](https://github.com/dmoneyUK/three-kingdoms/pull/129) 已合入顺手牵羊与过河拆桥的隐藏手牌选择及恢复。装备、判定区域和借刀仍待完成，AI-10 整组覆盖保持 0/3。
-- [#127](https://github.com/dmoneyUK/three-kingdoms/pull/127) 已合入五谷丰登最终结果保留与续读。其余到期路径尚待完成，UX-09 保持 1/4。
-- [#125](https://github.com/dmoneyUK/three-kingdoms/pull/125) 已合入限定寒冰剑防止和贯石斧追击，AI-14 的其余伤害反应仍待完成，固定场景覆盖保持 2/4。Main [自动流程](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52175775404) 在核对时运行中。代码合入、部署与启用分别核实。
+## 最近合入
 
-原始状态与历史证据保留在[此前版本](https://github.com/dmoneyUK/three-kingdoms/blob/b2364be8608ea63d0c347fb8c64b930ece5696ec/docs/GAME_PRODUCT_PLANNER_STATUS.md)。具体派工和验收继续由领域 Manager 按原合同负责。
+- [#172](https://github.com/dmoneyUK/three-kingdoms/pull/172) 普通超限弃牌与下一活座交接，AI-18 增至 1/2。[#181](https://github.com/dmoneyUK/three-kingdoms/pull/181) 补普通出杀后的回合结束，回合结束触发仍待完成。
+- [#176](https://github.com/dmoneyUK/three-kingdoms/pull/176) 公开装备与判定区选牌，连同 #129 和 [#184](https://github.com/dmoneyUK/three-kingdoms/pull/184) 普通借刀，AI-10 固定普通场景增至 3/3。装备离手触发与额外嵌套组合仍开放。
+- [#180](https://github.com/dmoneyUK/three-kingdoms/pull/180) 交付普通枭姬、集智、反馈，连同 [#140](https://github.com/dmoneyUK/three-kingdoms/pull/140) 遗计完成 AI-15 的既定普通技能范围。
+- [#175](https://github.com/dmoneyUK/three-kingdoms/pull/175) 超限弃牌后授权续读，[#179](https://github.com/dmoneyUK/three-kingdoms/pull/179) 跨房迟到读隔离，[#190](https://github.com/dmoneyUK/three-kingdoms/pull/190) 受保护支付后读取与胜负画面，[#192](https://github.com/dmoneyUK/three-kingdoms/pull/192) 反馈私牌转移续读。UX 的剩余固定场景仍需覆盖，分数不按 PR 数增加。
+- [#189](https://github.com/dmoneyUK/three-kingdoms/pull/189) 修正并发摸牌冲突状态传递，[#185](https://github.com/dmoneyUK/three-kingdoms/pull/185) 仅补 C07 失败诊断。质量修复不另计产品分。#184 [Main 自动流程](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52494242101) 核对时排队，#192 [自动流程](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52494084545) 当时运行中；#190 [自动流程](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52457363035) 成功。
+
+## 后续顺序
+
+1. AI 继续已派的借刀共享后继、延时判定替换与郭嘉遗计恢复。三败的具体路径由 Manager 与 Architect 直接分析并执行修法。UX 可并行核对 #178 与 #192 的网关合成，等待实际公开选牌续读的精确证据。
+2. 依实际交付继续延时判定后继、共享响应、伤害与回合结束触发、嵌套救援和弃牌。对应 UX 接入真实私牌、时钟、强制选择及下一回合。已交付普通路径保持可用。
+3. 在真实生产者具备后，完成无客户端续接、计时、读取与写入覆盖，以及 UX 的条件刷新、窗口所有权、浏览器组合。机器人租约和正式数据准入依各自前置与授权推进。
+4. 上线前兼容与激活、设备验收按各自授权处理。正式迁移、环境开关和设备验收不由普通 PR 代替。
+
+具体单项范围与固定场景见清单，依赖见 [Master](WTK_MASTER_ROADMAP.md) §§3–4。上述顺序为依赖排序，两个领域可独立推进已授权且无冲突的工作。
