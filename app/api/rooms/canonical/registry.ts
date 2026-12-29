@@ -9,6 +9,7 @@ import { responseDecisionFor, resolveResponseDecision } from "../../../../game/r
 import { cardDefinition, isAttackCard } from "../../../../game/cards";
 import { bindCanonicalIdleExpiry } from "./operations/lifecycle";
 import { readCanonicalYinYang } from "./operations/yin-yang-swords";
+import { readCanonicalCavalryTarget } from "./operations/judgement-extra";
 import { getTriggeredEffects } from "../../../../game/capabilities/triggers";
 import { resolveDamageModifiers } from "../../../../game/capabilities/damage-modifiers";
 import { applyDamage, isDying } from "../../../../game/match/dying.js";
@@ -1128,14 +1129,17 @@ function w05PlayAllowed(snapshot: CanonicalSnapshot,
         discard_json: input.discardJson, log_json: input.logJson, causal_envelope_json: input.causalEnvelopeJson },
         players: players.map(p => p.id === actor.id ? { ...p, hand_json: input.handJson } : p) };
       const bound = readCanonicalYinYang(projected);
-      if (!bound || bound.source.id !== actor.id || bound.target.id !== target.id
-        || bound.attack.sequenceStartCardId !== card.id || input.attackProviderId !== null || card.kind !== "Attack") return false;
+      const cavalry = bound ? null : readCanonicalCavalryTarget(projected);
+      const proof = bound ?? cavalry;
+      if (!proof || proof.source.id !== actor.id || proof.target.id !== target.id
+        || (bound ? bound.attack.sequenceStartCardId : cavalry!.attack.sequenceStartCardId) !== card.id
+        || input.attackProviderId !== null || card.kind !== "Attack") return false;
       const options = getTriggeredEffects({ event: "attack_targeted", sourceId: actor.id, hero: actor.hero,
         sourceEquipment: Object.values(equipment).filter((v): v is Card => Boolean(v)), sourceHand: expectedHand,
         targetId: target.id, targetHero: target.hero, targetHand: cardsFromJson(target.hand_json) ?? [],
         targetEquipment: Object.values(equipmentZoneFor(target) ?? {}).filter((v): v is Card => Boolean(v)),
         sourceGender: heroGender(actor.hero), targetGender: heroGender(target.hero) });
-      if (options.length !== 1 || options[0]?.effectId !== "yin_yang_swords_attack_targeted") return false;
+      if (options.length !== 1 || options[0]?.effectId !== (cavalry ? "ma_chao_cavalry" : "yin_yang_swords_attack_targeted")) return false;
     } else if (pending) {
       const continuation = pending.continuation as Record<string, unknown> | undefined;
       const requirement = pending.requirement as Record<string, unknown> | undefined;
