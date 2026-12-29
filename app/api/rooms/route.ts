@@ -20085,6 +20085,7 @@ const roomReadPrimitives = {
   parseDiscardTurnHandoff,
   parseTurnEndCheckpoint,
   parseRecoveryCheckpoint,
+  readPaidCheckpoint,
   parseDefeatHandoffCheckpoint,
   parseJudgementEffectiveCheckpoint,
   parseBotActionCheckpoint,
