@@ -1,7 +1,8 @@
 import test from "node:test";
 import {
-  assert, card, createHumanGame, query, quote, request, setDeck, setEquipment, setHand, setTurn, sql, state,
+  assert, card, createHumanGame, query, quote, request, roomCardCount, setDeck, setEquipment, setHand, setTurn, sql, state,
 } from "./test-support.mjs";
+import { baseUrl } from "./harness.mjs";
 
 async function openAttack({ judgement, equipment = {}, targetHand = [card("Dodge", "target-dodge")], targetHero = "zhao-yun" } = {}) {
   const game = await createHumanGame();
@@ -122,6 +123,83 @@ for (const [label, suit, suppresses] of [["Heart", "â™¥", true], ["Diamond", "â™
   });
 }
 
+// Exercise the same replacement through the protected writer. The purpose
+// continuation is intentionally left at its private judgement_final checkpoint.
+async function assertProtectedCavalryReplacement() {
+  const post = async (path, body) => {
+    const response = await fetch(`${baseUrl}${path}`, { method: "POST",
+      headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    return { status: response.status, data: await response.json().catch(() => null) };
+  };
+  const created = await post("/__test/canonical", { action: "create-protected-lobby", hostName: "Cavalry replacement" });
+  assert.equal(created.status, 201);
+  const room = { code: created.data.room.code, token: created.data.token,
+    uuid: query(`SELECT id FROM rooms WHERE code=${quote(created.data.room.code)}`) };
+  const action = (action, values = {}) => post("/api/rooms", { action, code: room.code, token: room.token, ...values });
+  const actAs = async (actionName, id, values = {}) => {
+    const view = await state(room.code, room.token, false, id);
+    assert.equal(view.status, 200);
+    return action(actionName, { ...values, context: { actionRevision: view.data.actionRevision,
+      meId: id, phase: view.data.phase, pendingKind: view.data.pending?.kind ?? null, actorId: view.data.actionPlayerId } });
+  };
+  assert.equal((await action("add_test_players", { count: 3, name: "Cavalry" })).status, 200);
+  assert.equal((await action("enable_test_room")).status, 200);
+  const handsBySeat = Object.fromEntries([0, 1, 2, 3].map(seat => [seat, ["Attack", "Dodge", "Peach"]]));
+  assert.equal((await action("configure_test_hands", { presetId: "custom", handsBySeat, expectedRevision: 0 })).status, 200);
+  assert.equal((await action("start")).status, 200);
+  const roster = JSON.parse(query(`SELECT json_group_array(json_object('id',id,'seat',seat,'role',role))
+    FROM (SELECT * FROM players WHERE room_id=${quote(room.uuid)} AND seat >= 0 ORDER BY seat)`));
+  const source = roster.find(player => player.role === "Lord");
+  const target = roster.find(player => player.seat === (source.seat + 1) % 4);
+  const sima = roster.find(player => player.id !== source.id && player.id !== target.id);
+  const other = roster.find(player => ![source.id, target.id, sima.id].includes(player.id));
+  const heroes = new Map([[source.id, "ma-chao"], [target.id, "zhao-yun"], [sima.id, "simayi"], [other.id, "cao-cao"]]);
+  while (query(`SELECT status FROM rooms WHERE id=${quote(room.uuid)}`) === "heroes") {
+    const next = JSON.parse(query(`SELECT json_object('id',id) FROM players WHERE room_id=${quote(room.uuid)}
+      AND seat >= 0 AND hero IS NULL ORDER BY CASE WHEN role='Lord' THEN 0 ELSE 1 END,seat LIMIT 1`));
+    assert.equal((await actAs("choose_hero", next.id, { heroId: heroes.get(next.id) })).status, 200);
+  }
+  const readRoom = () => JSON.parse(query(`SELECT json_object('phase',phase,'seat',turn_seat,'pending',pending_json,
+    'deck',json(deck_json)) FROM rooms WHERE id=${quote(room.uuid)}`));
+  const hand = id => JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(id)}`));
+  const control = () => JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+    'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through) FROM canonical_room_control WHERE room_uuid=${quote(room.uuid)}`));
+  assert.equal(readRoom().seat, source.seat);
+  assert.equal((await actAs("draw", source.id)).status, 200);
+  assert.ok(readRoom().phase.startsWith("play"));
+  const attack = hand(source.id).find(card => card.kind === "Attack");
+  const replacement = hand(sima.id)[0];
+  const original = readRoom().deck[0];
+  assert.ok(attack && replacement && original);
+  assert.equal((await actAs("play_card", source.id, { cardId: attack.id, targetId: target.id })).status, 200);
+  const before = control();
+  assert.equal((await actAs("trigger", source.id, { providerId: "ma_chao_cavalry" })).status, 200);
+  const waiting = JSON.parse(readRoom().pending);
+  assert.equal(waiting.event, "judgement_revealed");
+  assert.equal(waiting.actorId, sima.id);
+  assert.equal(waiting.continuation.judgement.revealedCard.id, original.id);
+  const otherView = (await state(room.code, room.token, false, target.id)).data;
+  assert.equal(otherView.currentAction?.triggerOptions?.length ?? 0, 0);
+  assert.equal((await actAs("trigger", sima.id, { providerId: "sima_yi_guicai", cardId: replacement.id })).status, 200);
+  const roomAfter = readRoom();
+  const checkpoint = JSON.parse(roomAfter.pending);
+  assert.equal(roomAfter.phase, "resolving");
+  assert.equal(checkpoint.stage, "judgement_final");
+  assert.equal(checkpoint.task.judgement.revealedCard.id, original.id);
+  assert.equal(checkpoint.task.finalCard.id, replacement.id);
+  assert.equal(checkpoint.task.originalDestination, "discard");
+  assert.equal(checkpoint.task.finalDestination, "held");
+  assert.equal(roomCardCount(room.code, original.id), 1);
+  assert.equal(roomCardCount(room.code, replacement.id), 0, "the final card is held by the private checkpoint");
+  assert.equal(hand(sima.id).some(card => card.id === replacement.id), false);
+  const after = control();
+  assert.equal(after.s, before.s + 2);
+  assert.equal(after.p, before.p + 2);
+  assert.equal(after.acked, after.reserved);
+  assert.equal(after.sealed, after.reserved);
+  assert.equal((await actAs("trigger", sima.id, { providerId: "sima_yi_guicai", cardId: replacement.id })).status, 409);
+}
+
 test("Cavalry uses the shared Judgement replacement continuation", async () => {
   const game = await createHumanGame();
   const [source, target, sima] = game.room.players;
@@ -219,6 +297,7 @@ test("Cavalry uses the shared Judgement replacement continuation", async () => {
   assert.equal(settled.causalEnvelope, null, "the resumed Attack root settles after Cavalry damage");
   assert.equal(settled.presentationV2.interactionScene, null, "no stale Judgement scene remains after Attack settlement");
   assert.notEqual(settled.currentAction?.kind, "response", "a red replacement must suppress Dodge");
+  await assertProtectedCavalryReplacement();
 });
 
 test("Cavalry keeps Dodge available when Sima Yi replaces the original red Judgement with Black", async () => {

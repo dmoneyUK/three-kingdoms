@@ -42,6 +42,7 @@ import { readCanonicalGreenDragon } from "../app/api/rooms/canonical/operations/
 import { classifyCanonicalAxeResume, readCanonicalAxe, type AxeResumeObligation } from "../app/api/rooms/canonical/operations/rock-cleaving-axe";
 import { classifyCanonicalFrostSwordResume, readCanonicalFrostSword, type FrostSwordResumeObligation } from "../app/api/rooms/canonical/operations/frost-sword";
 import { classifyCanonicalJudgementCheckpoint, readCanonicalJudgementEffectiveWait, readCanonicalJudgementRevealedWait, readCanonicalLightningResolution, readCanonicalEightTrigramsResolution, type JudgementCheckpointObligation } from "../app/api/rooms/canonical/operations/judgement-checkpoint";
+import { readCanonicalCavalryTarget, readCanonicalGanglieTarget, readCanonicalExtraJudgementWait, readCanonicalExtraJudgementFinal, readCanonicalExtraJudgementExit } from "../app/api/rooms/canonical/operations/judgement-extra";
 import { classifyCanonicalHarvestCompletion, readCanonicalHarvestChoice, type HarvestCompletionObligation } from "../app/api/rooms/canonical/operations/choices";
 import { readCanonicalTargetChoice } from "../app/api/rooms/canonical/operations/target-choice";
 import { isCanonicalPaidReactionWait } from "../app/api/rooms/canonical/operations/paid-reactions";
@@ -882,7 +883,7 @@ export function hasCanonicalW05Snapshot(snapshot: CanonicalSnapshot): boolean {
     || !snapshot.players.some((player) => player.seat === room.turn_seat && player.alive === 1)) return false;
   if (room.phase?.startsWith("play")) return room.pending_json === null;
   if (room.phase !== "response" || room.pending_json === null) return false;
-  if (readCanonicalYinYang(snapshot) || isCanonicalPaidReactionWait(snapshot)) return true;
+  if (readCanonicalYinYang(snapshot) || readCanonicalCavalryTarget(snapshot) || isCanonicalPaidReactionWait(snapshot)) return true;
   if (readCanonicalBorrowedSword(snapshot, "choose") || readCanonicalBorrowedSword(snapshot, "force")
     || readCanonicalBorrowedSword(snapshot, "attack")) return true;
   try {
@@ -2212,11 +2213,15 @@ export class BotProgressAlarm {
     const judgementWaitCommit = lastPermit?.operationKind === "f1.w10.judgement_step"
       && lastTerminalRow?.state === "committed" && exactCommit
       && Boolean(readCanonicalJudgementEffectiveWait(snapshot) || readCanonicalLightningResolution(snapshot)
-        || readCanonicalEightTrigramsResolution(snapshot));
+        || readCanonicalEightTrigramsResolution(snapshot) || readCanonicalExtraJudgementWait(snapshot)
+        || readCanonicalExtraJudgementFinal(snapshot) || readCanonicalExtraJudgementExit(snapshot));
+    if (judgementWaitCommit && !coverageKind && hasCanonicalW05Snapshot(snapshot)) coverageKind = "w04_turn_progress";
+    const ganglieCommit = lastPermit?.operationKind === "f1.w11.ordinary_damage" && exactCommit
+      && lastTerminalRow?.state === "committed" && Boolean(readCanonicalGanglieTarget(snapshot));
     if (coverageKind === "w04_turn_progress"
       && permits.at(-1)?.operationKind !== "f1.w04.transition"
       && permits.at(-1)?.operationKind !== "f1.w13.turn_end" && !discardOpenCommit
-      && !judgementWaitCommit && !privateChoiceCommit && !dyingCommit && !turnCommit && !recoveryCommit) {
+      && !judgementWaitCommit && !privateChoiceCommit && !dyingCommit && !turnCommit && !recoveryCommit && !ganglieCommit) {
       return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
     }
     if (coverageKind === "w05_play"

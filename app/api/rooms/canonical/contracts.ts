@@ -159,7 +159,7 @@ export type CanonicalJudgementRecordInput = {
 /** The authenticated start or replacement of the single delayed D101 judgement. */
 export type CanonicalJudgementStepInput = {
   kind: "w10_judgement_step";
-  step: "open" | "replace" | "keep" | "eight_trigrams";
+  step: "open" | "replace" | "keep" | "eight_trigrams" | "extra_open" | "extra_decline" | "extra_replace" | "extra_keep" | "extra_obtain" | "extra_skip";
   actorId: string;
   tokenHash: string;
   seed: string;

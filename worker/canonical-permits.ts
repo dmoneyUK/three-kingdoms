@@ -880,7 +880,7 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
     const textOrNull = (value: unknown) => value === null || typeof value === "string" && value.length <= 100_000;
     if (!exactRecord(operation, ["kind", "step", "actorId", "tokenHash", "seed", "now", "cardId", "expectedPendingJson",
       "expectedS", "expectedP", "phase", "pendingJson", "deckJson", "discardJson", "logJson", "causalEnvelopeJson", "playerChanges"])
-      || !["open", "replace", "keep", "eight_trigrams"].includes(String(operation.step))
+      || !["open", "replace", "keep", "eight_trigrams", "extra_open", "extra_decline", "extra_replace", "extra_keep", "extra_obtain", "extra_skip"].includes(String(operation.step))
       || typeof operation.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.actorId)
       || typeof operation.tokenHash !== "string" || !/^[0-9a-f]{64}$/.test(operation.tokenHash)
       || typeof operation.seed !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.seed)
