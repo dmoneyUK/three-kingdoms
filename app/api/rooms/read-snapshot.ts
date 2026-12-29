@@ -156,6 +156,7 @@ export async function loadRoomReadSnapshot<TRoom, TPlayer>(
     code: string;
     expectedRoomId?: string | null;
     credentialHash: string;
+    canonicalEvidence?: boolean;
     onBatch?: (statementCount: number) => void;
   },
 ): Promise<RoomReadSnapshot<TRoom, TPlayer> | null> {
@@ -168,15 +169,20 @@ export async function loadRoomReadSnapshot<TRoom, TPlayer>(
     database.prepare(ROOM_BY_CODE_SQL).bind(input.code, expectedRoomId, expectedRoomId),
     database.prepare(PLAYERS_FOR_ROOM_SQL).bind(input.code, expectedRoomId, expectedRoomId),
     database.prepare(ACTIVE_WINDOW_SUBMISSIONS_SQL).bind(...submissionsBindings),
+    ...(input.canonicalEvidence ? [prepareReadControl(database, { code: input.code, expectedRoomId }, true)] : []),
   ];
   input.onBatch?.(statements.length);
-  const [roomResult, playersResult, submissionResult] = await database.batch(statements);
+  const [roomResult, playersResult, submissionResult, controlResult] = await database.batch(statements);
   const room = (roomResult?.results?.[0] ?? null) as TRoom | null;
   if (!room) return null;
+  const roomId = (room as { id?: unknown }).id;
+  const evidence = input.canonicalEvidence && typeof roomId === "string"
+    ? canonicalReadEvidence((controlResult?.results ?? []) as ReadControlRow[], roomId) : null;
   return {
     room,
     players: (playersResult?.results ?? []) as TPlayer[],
     activeWindowSubmissions: (submissionResult?.results ?? []) as ActiveWindowSubmissionRow[],
+    ...(evidence ? { canonicalEvidence: evidence } : {}),
   };
 }
 

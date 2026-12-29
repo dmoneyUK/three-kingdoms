@@ -888,6 +888,20 @@ registerProtectedStratagemTest("FND-PORT-03C2A protected Borrowed Sword settles 
   const roots = hand(source.id).filter(card => card.kind === "BorrowedSword");
   const dodge = hand(source.id).find(card => card.kind === "Dodge");
   assert.ok(roots.length === 2 && dodge, "the source holds both physical roots and a Dodge");
+  const assertFollowUp = (view, swordCard, holderId, borrowerId, targetId, providerId, paid) => {
+    const sword = view.timeline.find(event => event.type === "card" && event.action === "play" && event.card?.id === swordCard.id);
+    const attack = view.timeline.find(event => (event.type === "card" || event.type === "cards") && event.action === "play"
+      && (event.card?.id === paid[0].id || event.cards?.[0]?.id === paid[0].id));
+    assert.ok(sword && attack, "the actual public Sword and Attack are present");
+    const expected = { semantics: "PROVEN", visibility: "PUBLIC", borrowedSwordEventId: sword.id,
+      borrowedSwordResolutionId: sword.resolutionId, borrowedSwordCardId: swordCard.id,
+      attackEventId: attack.id, attackResolutionId: attack.resolutionId,
+      borrowerId, holderId, forcedTargetId: targetId, providerId, effectiveKind: "Attack",
+      materials: paid.map(c => ({ cardId: c.id, ownerId: holderId, fromZone: "HAND", toZone: "DISCARD" })) };
+    assert.deepEqual(attack.borrowedSwordFollowUp, expected, "the acknowledged Attack links the exact forced choice and physical payment");
+    assert.deepEqual(view.presentationSnapshot.publicEventFacts.find(fact => fact.eventId === attack.id)?.borrowedSwordFollowUp,
+      expected, "the public fact carries the same verified follow-up");
+  };
   const inventory = protectedRoomCardIds(game.roomId);
   const initial = control();
   for (const [index, root] of roots.entries()) {
@@ -906,6 +920,10 @@ registerProtectedStratagemTest("FND-PORT-03C2A protected Borrowed Sword settles 
     if (index === 0) {
       const forced = await send("respond", holder, { providerId: "card", cardId: attack.id });
       assert.equal(forced.status, 200, "the distinct holder pays the physical Attack");
+      assertFollowUp(forced.data.room, root, holder.id, source.id, source.id, "card", [attack]);
+      const fresh = await state(game.code, game.token, false, source.id);
+      assert.equal(fresh.status, 200, "the authorized viewer can read the committed follow-up");
+      assertFollowUp(fresh.data, root, holder.id, source.id, source.id, "card", [attack]);
       const defended = await send("respond", source, { providerId: "card", cardId: dodge.id });
       assert.equal(defended.status, 200, "the actual target pays the physical Dodge");
       assert.equal(protectedCardIdCount(game.roomId, attack.id), "1");
@@ -913,6 +931,8 @@ registerProtectedStratagemTest("FND-PORT-03C2A protected Borrowed Sword settles 
     } else {
       const declined = await send("decline_response", holder);
       assert.equal(declined.status, 200, "the holder refuses and transfers the Weapon");
+      assert.equal(declined.data.room.timeline.some(event => event.borrowedSwordFollowUp?.borrowedSwordCardId === root.id), false,
+        "a Weapon transfer does not publish a forced Attack");
       assert.equal(hand(source.id).some(card => card.id === weapon.id), true, "the source receives that exact Weapon");
       assert.equal(protectedCardIdCount(game.roomId, weapon.id), "1");
     }
@@ -931,11 +951,11 @@ registerProtectedStratagemTest("FND-PORT-03C2A protected Borrowed Sword settles 
   // and an undefended hit. The original physical Attack/Dodge and transfer
   // cases above remain intact.
   const spearGame = await createProtectedStratagemFixture("Borrowed Spear", {
-      heroBySeat: { 0: "cao-cao", 1: "sun-quan", 2: "simayi", 3: "sun-shangxiang" },
-      handsBySeat: { 0: ["SerpentSpear", "Attack", "Dodge", "Peach"],
-        1: ["BorrowedSword", "Dodge", "Peach", "Attack"], 2: ["Attack", "Dodge"], 3: ["Attack", "Dodge"] },
+      heroBySeat: { 0: "zhao-yun", 1: "sun-quan", 2: "simayi", 3: "sun-shangxiang" },
+      handsBySeat: { 0: ["SerpentSpear", "Dodge", "Dodge", "Peach"],
+        1: ["BorrowedSword", "BorrowedSword", "Dodge", "Peach"], 2: ["Attack", "Dodge"], 3: ["Attack", "Dodge"] },
   });
-  await reachHolderTurn(spearGame, { 0: ["SerpentSpear"], 1: ["BorrowedSword"] });
+  await reachHolderTurn(spearGame, { 0: ["SerpentSpear", "Dodge", "Dodge", "Peach"], 1: ["BorrowedSword", "BorrowedSword"] });
   const spearHolder = spearGame.view.players.find(p => p.seat === 0);
   const borrower = spearGame.view.players.find(p => p.seat === 1);
   assert.ok(spearHolder && borrower);
@@ -949,12 +969,15 @@ registerProtectedStratagemTest("FND-PORT-03C2A protected Borrowed Sword settles 
   const spear = spearHand(spearHolder.id).find(c => c.kind === "SerpentSpear");
   assert.ok(spear);
   assert.equal((await spearSend("play_card", spearHolder, { cardId: spear.id })).status, 200);
-  await finishTurn(spearGame, spearHolder, []);
+  await finishTurn(spearGame, spearHolder, ["Dodge", "Dodge", "Peach"]);
   assert.equal(await wait(() => query(`SELECT phase='draw' AND turn_seat=1 FROM rooms WHERE id=${quote(spearGame.roomId)}`) === "1"), true);
   assert.equal((await spearSend("draw", borrower)).status, 200);
   const spearRoot = spearHand(borrower.id).find(c => c.kind === "BorrowedSword");
-  const materials = spearHand(spearHolder.id).slice(0, 2);
-  assert.ok(spearRoot && materials.length === 2);
+  const secondRoot = spearHand(borrower.id).filter(c => c.kind === "BorrowedSword")[1];
+  const holderCards = spearHand(spearHolder.id);
+  const materials = [holderCards.find(c => c.kind === "Peach"), holderCards.find(c => c.kind === "Dodge")];
+  const conversionCard = holderCards.filter(c => c.kind === "Dodge")[1];
+  assert.ok(spearRoot && secondRoot && materials.every(Boolean) && conversionCard);
   const spearInventory = protectedRoomCardIds(spearGame.roomId);
   const hpBefore = Number(query(`SELECT hp FROM players WHERE id=${quote(borrower.id)}`));
   const controlBefore = JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
@@ -968,10 +991,30 @@ registerProtectedStratagemTest("FND-PORT-03C2A protected Borrowed Sword settles 
   }
   assert.equal(await wait(() => spearPending()?.kind === "borrowed_sword"), true);
   assert.equal((await spearSend("choose_borrowed_sword_target", borrower, { targetId: borrower.id })).status, 200);
-  assert.equal((await spearSend("respond", spearHolder, { providerId: "serpent_spear_attack",
-    cardIds: materials.map(c => c.id) })).status, 200, "the holder pays two real cards for Attack");
+  const spearAttack = await spearSend("respond", spearHolder, { providerId: "serpent_spear_attack",
+    cardIds: materials.map(c => c.id) });
+  assert.equal(spearAttack.status, 200, "the holder pays two real cards for Attack");
+  assertFollowUp(spearAttack.data.room, spearRoot, spearHolder.id, borrower.id, borrower.id, "serpent_spear_attack", materials);
   assert.equal((await spearSend("decline_response", borrower)).status, 200, "the target takes the real Attack");
   assert.equal(Number(query(`SELECT hp FROM players WHERE id=${quote(borrower.id)}`)), hpBefore - 1);
+  assert.equal((await spearSend("play_card", borrower, { cardId: secondRoot.id, targetId: spearHolder.id })).status, 200);
+  const secondWindow = spearPending();
+  assert.equal(secondWindow?.kind, "negation_window");
+  for (const id of secondWindow.seatOrderPlayerIds) {
+    assert.equal((await requestForViewer("decline_response", { code: spearGame.code, token: spearGame.token,
+      windowId: secondWindow.windowId }, id)).status, 200);
+  }
+  assert.equal(await wait(() => spearPending()?.kind === "borrowed_sword"), true);
+  assert.equal((await spearSend("choose_borrowed_sword_target", borrower, { targetId: borrower.id })).status, 200);
+  const singleAttack = await spearSend("respond", spearHolder, { providerId: "zhao_yun_dodge_as_attack", cardId: conversionCard.id });
+  assert.equal(singleAttack.status, 200, "Braveheart pays the real Dodge as Attack");
+  assertFollowUp(singleAttack.data.room, secondRoot, spearHolder.id, borrower.id, borrower.id, "zhao_yun_dodge_as_attack", [conversionCard]);
+  const freshSingle = await state(spearGame.code, spearGame.token, false, borrower.id);
+  assert.equal(freshSingle.status, 200, "the authorized viewer can read the committed conversion");
+  assertFollowUp(freshSingle.data, secondRoot, spearHolder.id, borrower.id, borrower.id, "zhao_yun_dodge_as_attack", [conversionCard]);
+  assert.equal((await spearSend("decline_response", borrower)).status, 200);
+  assert.equal(Number(query(`SELECT hp FROM players WHERE id=${quote(borrower.id)}`)), hpBefore - 2);
+  assert.equal(protectedCardIdCount(spearGame.roomId, conversionCard.id), "1");
   for (const material of materials) assert.equal(protectedCardIdCount(spearGame.roomId, material.id), "1");
   assert.equal(spearPending(), null);
   assert.equal(JSON.stringify(protectedRoomCardIds(spearGame.roomId)) === JSON.stringify(spearInventory), true);
