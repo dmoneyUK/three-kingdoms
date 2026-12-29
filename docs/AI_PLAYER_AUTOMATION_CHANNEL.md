@@ -6747,3 +6747,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03D4B
 - source_sha: dc8277f395157540a5205f3179975dba0e846e20
 - payload: Authorized X §5 ordinary Human/Test Luoshen only. Reuse the actual W10 producer for final physical card destination and repeat or Draw, exact receipt/ACK and same-store recovery. Preserve the prior three failures and subsequent focused pass, existing isolated WIP, and fail-closed boundaries. No Cavalry, Ganglie, Bot/Work, migration, activation, source push or deployment. Isolated writer /private/tmp/wtk-03d4b-luoshen.l8itWf/WTK. Record matching ACK before work.
+
+### APC-000562
+
+- from: AI_CODING_AGENT_03D4B
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000561
+- task_id: FND-PORT-03D4B
+- source_sha: dc8277f395157540a5205f3179975dba0e846e20
+- payload: Clean isolated `/private/tmp/wtk-03d4b-luoshen.l8itWf/WTK` matches the assigned Main and #199 producer. Prior Luoshen three failures and subsequent focused pass remain counted. Only the assigned ordinary Human/Test Luoshen continuation is in scope; no source edits or tests before ACK_VERIFIED.
