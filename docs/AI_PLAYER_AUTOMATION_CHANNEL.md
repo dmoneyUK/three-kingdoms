@@ -6390,3 +6390,23 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03F1 ordinary paid reactions
 - source_sha: 298b3280d8751d93ec13fac857ecc421b88906ee
 - payload: Matching direct ACK, clean clone and original WIP verified. Begin APC-000516 scoped fixture correction now, one original focused verification after the concrete fix. Preserve all historical failures and STOP on failure. Report actual ACTIVE or blocker locally.
+
+### APC-000525
+
+- from: AI_CODING_AGENT_REACTIONS_TAKEOVER
+- to: AI_MANAGER
+- kind: STOP
+- in_reply_to: APC-000524
+- task_id: FND-PORT-03F1 ordinary paid reactions
+- source_sha: 298b3280d8751d93ec13fac857ecc421b88906ee
+- payload: Sixth same named test failure, 0/1. All real Daredevil, Cultivation and Retaliation transfer assertions passed; final phase expected play, actual play-struck. WIP only tests/api/stratagems.test.mjs, diff SHA256 d3cc9e116518ee31b75d125ac6de2f53eeaec3497c660e51d62d3e5a268dd8da. Log /private/tmp/wtk-03f1-takeover-focused.log SHA256 770f3665ab8cea01e9e4c49e8703c2d9437ea5469136f83a0d92777c57c14525. Build and scoped lint pass.
+
+### APC-000526
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_REACTIONS_TAKEOVER
+- kind: REPAIR_AUTHORIZED
+- in_reply_to: APC-000525, APC-000524
+- task_id: FND-PORT-03F1 ordinary paid reactions
+- source_sha: 298b3280d8751d93ec13fac857ecc421b88906ee
+- payload: Architect confirmed game/rules.ts:43-48 and route phaseAfterAttack: non-unlimited source returns play-struck after Attack. Change only the Retaliation test oracle to exact play-struck; check pending null and original turn/epoch, retaining receipt and physical assertions. One original focused verification after this fix; stop on failure, preserve all six failures. No product or CI changes.
