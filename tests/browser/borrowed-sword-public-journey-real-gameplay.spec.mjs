@@ -101,7 +101,8 @@ test("real Borrowed Sword keeps one public root Journey through Negation, target
   const rootEvent = initial.timeline.find((event) => event.type === "card" && event.action === "play" && event.card?.id === root.id);
   expect(rootEvent).toBeTruthy();
   await expectSingleBorrowedJourney(page, rootEvent.id, root.id, seed.players[0].id);
-  await expect(rootDisplay(page, rootEvent.id).locator('[data-public-card-announcement="true"]')).toContainText("SOURCE played Borrowed Sword targeting HOLDER.");
+  await expect(rootDisplay(page, rootEvent.id).locator('[data-public-card-announcement="true"]'))
+    .toContainText(`SOURCE played [${root.rank}${root.suit} Borrowed Sword] targeting HOLDER.`);
 
   const chooser = await passNegationUntilTargetChoice(request, seed);
   expect(chooser.presentationSnapshot.interaction?.stage).toBe("SEQUENTIAL_CHOICE");
@@ -162,7 +163,8 @@ test("real Borrowed Sword keeps one public root Journey through Negation, target
   const attackDisplay = page.locator(`[data-public-card-display="true"][data-public-card-root-event-id="${actualAttack.id}"]`);
   await expect(attackDisplay).toHaveAttribute("data-public-card-motion", "attack-dodge");
   await expect(attackDisplay).toHaveAttribute("data-public-card-actor-id", seed.players[1].id);
-  await expect(attackDisplay.locator('[data-public-card-announcement="true"]')).toContainText("HOLDER played [Attack] on VICTIM.");
+  await expect(attackDisplay.locator('[data-public-card-announcement="true"]'))
+    .toContainText(`HOLDER played [${attack.rank}${attack.suit} Attack] on VICTIM.`);
 
   const victim = await roomView(request, seed, 2);
   expect(victim.currentAction?.requirement).toBe("dodge");

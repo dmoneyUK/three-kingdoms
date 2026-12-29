@@ -35,7 +35,7 @@ import { captureHandViewportSnapshot, useHandRailLayout, useHandRailMeasurementS
 import type { CardEvent, CardGroupEvent, GameEvent, Room } from "../../room-session/room-contracts";
 import { projectAttackDodgeResponseDisplay } from "../../presentation/projection/attack-dodge";
 import { projectDuelExchangeDisplayCandidate, projectLustDuelExchangeDisplayCandidate, type DuelSerpentFrameEvidence, type LustCostFrameProjection, type PublicPlayerIdentity } from "../../presentation/projection/duel";
-import { buildDuelNegationPublicAction, buildSingleTargetNegationPublicAction, deriveSingleTargetNegationNarration, finalizePublicNegationNarration, projectDuelNegationProofCandidate, projectProvenDuelNegationSettlement, projectSingleTargetNegationProofCandidates, projectSingleTargetNegationResponses, projectSingleTargetNegationSettlement, singleTargetNegationActionKey as projectSingleTargetNegationActionKey } from "../../presentation/projection/negation";
+import { buildDuelNegationPublicAction, buildSingleTargetNegationPublicAction, canProjectSingleTargetReactionStage, deriveSingleTargetNegationNarration, finalizePublicNegationNarration, projectDuelNegationProofCandidate, projectProvenDuelNegationSettlement, projectSingleTargetNegationProofCandidates, projectSingleTargetNegationResponses, projectSingleTargetNegationSettlement, singleTargetNegationActionKey as projectSingleTargetNegationActionKey } from "../../presentation/projection/negation";
 import { deriveGroupTargetNegationNarration, deriveHarvestPublicNarration, projectBumperHarvestRootCandidate, projectBumperHarvestSettlementCandidate, projectGroupSettlementCandidate, projectGroupTargetBranchCandidate, projectHalberdOrderedRootCandidate, projectHarvestEffectRecipient, projectOathSimultaneousRootCandidate } from "../../presentation/projection/group-harvest";
 import { cardAcquisitionDisplayAction, cardAcquisitionSettlementCandidate, freshCardAcquisitionSettlements } from "../../presentation/projection/acquisition";
 import { cardAcquisitionNarration, currentPrivateAcquisitionParticipantResult, privateAcquisitionParticipantBeforeExpiry } from "../../presentation/projection/private-acquisition";
@@ -1088,11 +1088,14 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
     setHarvestSubmitting(null);
   }, [room.code, room.meId]);
   const canChooseTargetCard = room.phase === "response" && Boolean(room.pendingTargetCard) && room.isMyAction;
-  const canChooseBorrowedSword = room.phase === "response" && room.isMyAction && room.pendingBorrowedSword?.stage === "choose_target";
+  const canChooseBorrowedSword = room.phase === "response" && room.isMyAction && room.pendingBorrowedSword?.stage === "choose_target"
+    && room.currentAction?.kind === "borrowed_sword" && room.currentAction.actorId === room.meId
+    && canUseAction(room.currentAction, "choose_borrowed_sword_target");
   const borrowedSwordForcedChoiceActive = Boolean(room.phase === "response" && room.isMyAction
     && room.pendingBorrowedSword?.stage === "force_attack"
     && room.pendingBorrowedSword.holderId === room.meId
-    && room.currentAction?.kind === "response" && room.currentAction.requirement === "attack");
+    && room.currentAction?.kind === "response" && room.currentAction.actorId === room.meId
+    && room.currentAction.requirement === "attack");
   const pendingBorrowedSwordEligibleTargetIds = room.pendingBorrowedSword?.eligibleTargetIds;
   const borrowedSwordEligibleTargetIds = useMemo(() => pendingBorrowedSwordEligibleTargetIds ?? [], [pendingBorrowedSwordEligibleTargetIds]);
   // `currentAction` is the server's canonical response discriminator and
@@ -1170,7 +1173,9 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
       if (!me) return;
       const materials = selectedCardIds.map((id) => room.myHand.find((item) => item.id === id)).filter((item): item is Card => Boolean(item));
       if (materials.length !== selectedCardIds.length) return;
-      const responseTarget = room.pendingDying
+      const responseTarget = borrowedSwordForcedChoiceActive
+        ? room.players.find((player) => player.id === room.pendingBorrowedSword?.targetId)?.name ?? me.name
+        : room.pendingDying
         ? room.players.find((player) => player.id === room.pendingDying?.targetId)?.name ?? me.name
         : room.pendingDuel
           ? room.players.find((player) => player.id === room.pendingDuel?.opponentId)?.name ?? me.name
@@ -1182,7 +1187,8 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
           : null;
       // A Negation submitted during the shared window is still a private intent.
       // Only the server-selected winner may create a public card presentation.
-      const presentImmediately = Boolean(optimisticEvent && !privateSharedWindow && !optimisticPlay && !activeEvent && eventQueue.length === 0);
+      const presentImmediately = Boolean(optimisticEvent && !privateSharedWindow && !borrowedSwordForcedChoiceActive
+        && !optimisticPlay && !activeEvent && eventQueue.length === 0);
       if (!presentImmediately || !optimisticEvent) return;
       selfTargetWindowRevision.current += 1;
       materials.forEach((item) => optimisticallyPresentedCards.current.add(item.id));
@@ -3483,7 +3489,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
       && !("drawPlayerId" in event && event.drawPlayerId !== undefined));
   const publicProjectionPlayers = room.players.map(({ id, name }) => ({ id, name }));
   const publicActivityPlayers = room.players.map(({ id, name, seat, alive }) => ({ id, name, seat, alive }));
-  const negationStage = clientPresentation.stage === "NEGATION"
+  const negationStage = canProjectSingleTargetReactionStage(clientPresentation)
     ? buildInteractionStageView(clientPresentation, (playerId) => publicProjectionPlayers.find((player) => player.id === playerId)?.name ?? null)
     : null;
   const negationChain = negationStage ? buildReactionChainView(negationStage) : null;

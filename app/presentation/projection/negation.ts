@@ -3,7 +3,7 @@ import { PUBLIC_H4_CARD_KIND_REFERENCES, type PublicH4Segment } from "../../../g
 import { derivePublicNegationNarration, type PublicActivityPlayer, type PublicNegationNarration } from "../../../game/public-activity";
 import type { PresentationSnapshot } from "../../../game/presentation-snapshot";
 import type { PresentationNegationSettlement } from "../../../game/presentation-v2";
-import type { InteractionStageView, ReactionChainView } from "../../../game/presentation-client";
+import type { InteractionStageView, PresentationClientView, ReactionChainView } from "../../../game/presentation-client";
 import type { VerifiedAmbushmentConversionFrameProof, VerifiedCaptivatingConversionFrameProof } from "../proofs/hero-skill-proofs";
 import { publicNegationResponseCopy, publicPlayCardFaceReferenceForFact, type PublicNegationResponseCopyInput } from "./public-play-card-reference";
 import type { PublicCardDisplayAction } from "../journeys/contracts";
@@ -11,6 +11,12 @@ import type { Card } from "../../../game/model";
 import type { GameEvent } from "../../room-session/room-contracts";
 
 export type NegationPlayerProjection = Pick<PublicActivityPlayer, "id" | "name">;
+
+export function canProjectSingleTargetReactionStage(view: Pick<PresentationClientView, "stage" | "reactionChain">): boolean {
+  return view.stage === "NEGATION"
+    || (view.reactionChain?.rootCard?.cardKind === "BorrowedSword"
+      && (view.stage === "SEQUENTIAL_CHOICE" || view.stage === "FORCED_ACTION"));
+}
 
 export function projectSingleTargetNegationProofCandidates(input: {
   stage: InteractionStageView | null;

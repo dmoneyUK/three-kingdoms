@@ -6,7 +6,7 @@ import type { Room } from "./room-contracts";
 import { isLocalGuoJiaLegacyPostHint, isLocalGuoJiaLegacySuccessor } from "./local-room-read-capability";
 import { isLocalStargazingPostHint, isLocalStargazingSuccessor } from "./local-room-read-capability";
 import { isLocalGreenDragonPostHint, isLocalGreenDragonSuccessor } from "./local-room-read-capability";
-import { isLocalTargetHandPostHint, isLocalTargetHandSuccessor, isLocalYinYangPostHint, isLocalYinYangSuccessor } from "./local-room-read-capability";
+import { isLocalBorrowedSwordPostHint, isLocalBorrowedSwordRead, isLocalBorrowedSwordSuccessor, isLocalTargetHandPostHint, isLocalTargetHandSuccessor, isLocalYinYangPostHint, isLocalYinYangSuccessor } from "./local-room-read-capability";
 import { isLocalTargetPublicRead, isLocalTargetPublicPostHint, isLocalTargetPublicSuccessor } from "./local-room-read-capability";
 import { isLocalDrawTwoNegation, isLocalDrawTwoPostHint, isLocalDrawTwoSuccessor, isLocalEightTrigramsPostHint, isLocalEightTrigramsResponsePostHint, isLocalEightTrigramsResponseSuccessor, isLocalEightTrigramsSuccessor, isLocalEightTrigramsWindow, isLocalGuoJiaPostHint, isLocalGuoJiaSuccessor, isLocalJijiangDamagePostHint, isLocalJijiangDamageSuccessor, isLocalJijiangDodge, isLocalJijiangDodgeSuccessor, isLocalLightningPostHint, isLocalLightningSuccessor, localRoomReadCapability, isLocalKirinPending, isLocalKirinPostHint, isLocalKirinSuccessor, isLocalBumperHarvestFinalHold, isLocalBumperHarvestSuccessor, localBumperHarvestFinalHoldIdentity, isLocalFrostPending, isLocalFrostPostHint, isLocalFrostSuccessor } from "./local-room-read-capability";
 import { isLocalAxePending, isLocalAxePostHint, isLocalAxeSuccessor } from "./local-room-read-capability";
@@ -155,6 +155,7 @@ export function useRoomEntrySession(): RoomEntrySession {
       allowLegacyDyingRead: (candidate) => isLocalDyingWindowRead(candidate ?? null),
       allowLegacyOrdinaryDiscardRead: (candidate) => isLocalOrdinaryDiscardRead(candidate ?? null),
       allowLegacyRetaliationRead: (candidate) => isLocalRetaliationRead(candidate ?? null),
+      allowLegacyBorrowedSwordRead: (candidate) => isLocalBorrowedSwordRead(candidate ?? null),
       canRefreshLocalRetaliationFromPost: (current, candidate, view, action, provider, cardKeys) => {
         const pair = roomSessionStore.getPairedSnapshot();
         const intent = localRetaliationPostIntent(current, action, provider, cardKeys);
@@ -266,6 +267,13 @@ export function useRoomEntrySession(): RoomEntrySession {
           && pair.sessionView.instance === view.instance && pair.sessionView.viewerId === view.viewerId
           && (isLocalKirinPostHint(current, candidate) || isLocalFrostPostHint(current, candidate));
       },
+      canRefreshLocalBorrowedSwordFromPost: (current, candidate, view, action, extra) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        return pair.room === current && view.active && Boolean(view.instance) && view.roomCode === current.code
+          && view.viewerId === current.meId && pair.sessionView.epoch === view.epoch
+          && pair.sessionView.instance === view.instance && pair.sessionView.viewerId === view.viewerId
+          && isLocalBorrowedSwordPostHint(current, candidate, action, extra);
+      },
       canRefreshLocalTargetHandFromPost: (current, candidate, view, index) => {
         const pair = roomSessionStore.getPairedSnapshot();
         return pair.room === current && view.active && Boolean(view.instance) && view.roomCode === current.code
@@ -316,6 +324,13 @@ export function useRoomEntrySession(): RoomEntrySession {
           && view.viewerId === pair.room?.meId && view.roomCode === pair.room?.code
           && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
           && pair.sessionView.viewerId === view.viewerId && isLocalAxeSuccessor(pair.room, candidate, intent));
+      },
+      retainLocalBorrowedSwordResult: (candidate, view, intent, revision) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        return Boolean(pair.room?.actionRevision === revision && view.instance && view.active
+          && view.viewerId === pair.room?.meId && view.roomCode === pair.room?.code
+          && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
+          && pair.sessionView.viewerId === view.viewerId && isLocalBorrowedSwordSuccessor(pair.room, candidate, intent, revision));
       },
       retainLocalCoherentResult: (candidate, view) => {
         const pair = roomSessionStore.getPairedSnapshot();

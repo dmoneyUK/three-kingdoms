@@ -1,5 +1,5 @@
 import type { Room } from "./room-contracts";
-import type { LocalAxeReadIntent, LocalTargetPublicReadIntent, RoomSessionView } from "./room-command-gateway";
+import type { LocalAxeReadIntent, LocalBorrowedSwordReadIntent, LocalTargetPublicReadIntent, RoomSessionView } from "./room-command-gateway";
 import { PRIVATE_HAND_REVEAL_DURATION_MS } from "../../game/private-hand.js";
 import { privateProofWindowContains } from "../../game/room-safety.js";
 import { cardDefinition } from "../../game/cards";
@@ -1387,6 +1387,222 @@ export function ownsCanonicalDyingExpiry(options: {
     && window.targetId === expected.targetId);
 }
 
+export function isBorrowedSwordAttackProvider(provider: string): boolean {
+  return ["card", "guan_yu_red_card_attack", "zhao_yun_dodge_as_attack", "serpent_spear_attack"].includes(provider);
+}
+
+/** The protected Borrowed Sword choice is bound to its public root and exact viewer. */
+function localBorrowedSwordDecision(room: Room | null) {
+  if (!localReadEnabled() || room?.status !== "playing" || room.phase !== "response"
+    || !room.isMyAction || !room.actionRevision || !room.publicPresentationTurn
+    || room.players.some((player) => player.isBot || player.isTestPlayer && !room.isTestRoom)) return null;
+  const pending = room.pendingBorrowedSword, action = room.currentAction;
+  const snapshot = room.presentationSnapshot, scene = snapshot?.interaction, identity = snapshot?.identity;
+  const chain = snapshot?.reactionChain, root = chain?.rootCard, link = chain?.publicEventLinks?.root;
+  if (!pending || !action || action.version !== 3 || !identity || !scene || !chain || !root || !link
+    || chain.semantics !== "PROVEN" || chain.rootEffectState !== "ACTIVE" || root.cardKind !== "BorrowedSword"
+    || !pending.weaponId || root.sourceId !== pending.sourceId || root.targetId !== pending.holderId
+    || root.interactionId !== identity.interactionId || chain.interactionId !== identity.interactionId
+    || root.frameId !== scene.rootFrameId || chain.frameId !== scene.rootFrameId
+    || scene.semantics !== "PROVEN" || scene.interactionId !== identity.interactionId
+    || scene.checkpointId !== identity.checkpointId || scene.presentationRevision !== identity.presentationRevision
+    || scene.decisionActorId !== room.meId || scene.activeResolverId !== room.meId
+    || pending.actorId !== room.meId || action.actorId !== room.meId
+    || !room.players.some((player) => player.id === room.meId && player.alive)
+    || !room.players.some((player) => player.id === pending.sourceId && player.alive)
+    || !room.players.some((player) => player.id === pending.holderId && player.alive)) return null;
+  const events = room.timeline.filter((event) => event.id === link.eventId);
+  const event = events[0];
+  if (events.length !== 1 || event.type !== "card" || event.action !== "play" || event.presentation === false
+    || event.privateToPlayerId || event.card.kind !== "BorrowedSword" || event.resolutionId !== link.resolutionId) return null;
+  if (pending.stage === "choose_target") {
+    if (pending.sourceId !== room.meId || pending.targetId !== pending.holderId || action.kind !== "borrowed_sword"
+      || !action.legalActions.includes("choose_borrowed_sword_target") || scene.stage !== "SEQUENTIAL_CHOICE"
+      || scene.continuity.relation !== "ROOT_FRAME" || scene.activeFrameId !== scene.rootFrameId
+      || scene.sourceId !== pending.sourceId || scene.effect !== "Borrowed Sword"
+      || scene.activeSourceId !== pending.sourceId || scene.activeTargetIds.length !== 1
+      || scene.activeTargetIds[0] !== pending.holderId) return null;
+  } else {
+    if (pending.stage !== "force_attack" || pending.holderId !== room.meId || action.kind !== "response" || action.requirement !== "attack"
+      || !action.legalActions.includes("decline_response") || scene.stage !== "FORCED_ACTION"
+      || scene.effect !== "borrowed_sword_attack" || scene.continuity.relation !== "CHILD_FRAME"
+      || !scene.activeFrameId || scene.activeFrameId === scene.rootFrameId || scene.parentFrameId !== scene.rootFrameId
+      || !scene.rootOrigin || scene.rootOrigin.frameId !== scene.rootFrameId || scene.rootOrigin.sourceId !== pending.sourceId
+      || scene.rootOrigin.effect !== "Borrowed Sword" || scene.rootOrigin.targetIds.length !== 1
+      || scene.rootOrigin.targetIds[0] !== pending.holderId || scene.activeSourceId !== pending.holderId
+      || scene.activeTargetIds.length !== 1 || scene.activeTargetIds[0] !== pending.targetId
+      || !room.players.some((player) => player.id === pending.targetId && player.alive)) return null;
+  }
+  return { pending, action };
+}
+
+export function isLocalBorrowedSwordRead(room: Room | null): boolean {
+  return Boolean(localBorrowedSwordDecision(room));
+}
+
+export function isLocalBorrowedSwordPostHint(
+  current: Room | null, candidate: Room, action: string, extra: Record<string, unknown>,
+): boolean {
+  const decision = localBorrowedSwordDecision(current);
+  if (!current || !decision || candidate.code !== current.code || candidate.status !== "playing"
+    || (candidate.meId !== current.meId && !(current.isTestController && candidate.isTestController))) return false;
+  if (decision.pending.stage === "choose_target") {
+    return action === "choose_borrowed_sword_target" && typeof extra.targetId === "string"
+      && decision.pending.eligibleTargetIds.includes(extra.targetId);
+  }
+  if (action === "decline_response") return extra.providerId === undefined && extra.cardId === undefined && extra.cardIds === undefined;
+  if (action !== "respond" || !decision.action.legalActions.includes("respond") || typeof extra.providerId !== "string"
+    || !isBorrowedSwordAttackProvider(extra.providerId)) return false;
+  const option = decision.action.options?.find((entry) => entry.providerId === extra.providerId && entry.satisfies === "attack");
+  const selection = option?.selection;
+  const ids = Array.isArray(extra.cardIds) ? extra.cardIds : typeof extra.cardId === "string" ? [extra.cardId] : [];
+  return Boolean(selection?.type === "cards" && ids.length >= selection.min && ids.length <= selection.max
+    && new Set(ids).size === ids.length && ids.every((id) => typeof id === "string" && selection.eligibleCardIds.includes(id)
+      && current.myHand.some((card) => card.id === id && (extra.providerId !== "card" || card.kind === "Attack"))));
+}
+
+/** Retain only a committed result of the selected decision. The POST body is never authority. */
+export function isLocalBorrowedSwordSuccessor(
+  current: Room | null, candidate: Room, intent: LocalBorrowedSwordReadIntent, revision: string,
+): boolean {
+  const decision = localBorrowedSwordDecision(current);
+  const before = current?.presentationSnapshot, scene = before?.interaction, identity = before?.identity;
+  const link = before?.reactionChain?.publicEventLinks?.root, after = candidate.presentationSnapshot;
+  if (!current || !decision || !scene || !identity || !link || !after || !Array.isArray(after.publicEventFacts)
+    || current.actionRevision !== revision
+    || candidate.code !== current.code || candidate.meId !== current.meId || candidate.status !== "playing"
+    || !candidate.actionRevision || candidate.actionRevision === revision
+    || candidate.publicPresentationTurn?.epoch !== current.publicPresentationTurn?.epoch) return false;
+
+  const { pending, action } = decision;
+  if (intent.kind === "choose" && (pending.stage !== "choose_target" || !pending.eligibleTargetIds.includes(intent.targetId))
+    || intent.kind === "decline" && pending.stage !== "force_attack"
+    || intent.kind === "attack" && !isLocalBorrowedSwordPostHint(current, current, "respond",
+      { providerId: intent.providerId, cardIds: intent.cardIds })) return false;
+  const roots = current.timeline.filter((event) => event.id === link.eventId);
+  const nextRoots = candidate.timeline.filter((event) => event.id === link.eventId);
+  const root = roots[0], nextRoot = nextRoots[0];
+  if (roots.length !== 1 || nextRoots.length !== 1 || root.type !== "card" || nextRoot.type !== "card"
+    || root.action !== "play" || nextRoot.action !== "play" || root.presentation === false || nextRoot.presentation === false
+    || root.privateToPlayerId || nextRoot.privateToPlayerId || root.resolutionId !== link.resolutionId
+    || nextRoot.resolutionId !== link.resolutionId || root.card.kind !== "BorrowedSword"
+    || nextRoot.card.id !== root.card.id || nextRoot.card.kind !== root.card.kind
+    || nextRoot.card.suit !== root.card.suit || nextRoot.card.rank !== root.card.rank) return false;
+
+  const weapons = current.players.find((player) => player.id === pending.holderId)?.equipmentCards
+    .filter((card) => card.id === pending.weaponId) ?? [];
+  const weapon = weapons[0];
+  if (weapons.length !== 1 || cardDefinition(weapon.kind).equipmentSlot !== "weapon") return false;
+  const sameWeapon = (card: typeof weapon) => card.id === weapon.id && card.kind === weapon.kind
+    && card.suit === weapon.suit && card.rank === weapon.rank;
+  const facts = [...after.publicEventFacts, ...(after.retainedPublicEventFacts ?? [])];
+  const factEventMatches = (fact: (typeof facts)[number]) => {
+    const events = candidate.timeline.filter((event) => event.id === fact.eventId);
+    const event = events[0];
+    return events.length === 1 && event.type === "message" && event.presentation !== false
+      && !event.privateToPlayerId && event.actorId === fact.actorId && event.publicSequence === fact.order
+      && (fact.resolutionId === undefined || event.resolutionId === fact.resolutionId);
+  };
+  const sameRoot = (fact: (typeof facts)[number]) => fact.semantics === "PROVEN" && fact.visibility === "PUBLIC"
+    && fact.identity.interactionId === identity.interactionId && fact.identity.rootFrameId === scene.rootFrameId
+    && fact.rootEventId === link.eventId && fact.actorId === pending.sourceId;
+
+  if (intent.kind === "choose" && pending.stage === "choose_target"
+    && pending.eligibleTargetIds.includes(intent.targetId)) {
+    const next = after.interaction, nextIdentity = after.identity, chain = after.reactionChain;
+    const choice = candidate.pendingBorrowedSword;
+    if (choice?.stage === "force_attack" && choice.sourceId === pending.sourceId && choice.holderId === pending.holderId
+      && choice.actorId === pending.holderId && choice.targetId === intent.targetId && choice.weaponId === pending.weaponId
+      && next && nextIdentity && chain && next.semantics === "PROVEN" && next.stage === "FORCED_ACTION"
+      && next.interactionId === identity.interactionId
+      && next.effect === "borrowed_sword_attack" && next.continuity.relation === "CHILD_FRAME"
+      && next.rootFrameId === scene.rootFrameId && next.parentFrameId === scene.rootFrameId
+      && next.activeFrameId && next.activeFrameId !== scene.rootFrameId && next.rootOrigin?.frameId === scene.rootFrameId
+      && next.rootOrigin.sourceId === pending.sourceId && next.rootOrigin.effect === "Borrowed Sword"
+      && next.rootOrigin.targetIds.length === 1 && next.rootOrigin.targetIds[0] === pending.holderId
+      && next.decisionActorId === pending.holderId && next.activeResolverId === pending.holderId
+      && next.activeSourceId === pending.holderId && next.activeTargetIds.length === 1 && next.activeTargetIds[0] === intent.targetId
+      && nextIdentity.interactionId === identity.interactionId && nextIdentity.presentationRevision === identity.presentationRevision + 1
+      && next.checkpointId === nextIdentity.checkpointId && next.presentationRevision === nextIdentity.presentationRevision
+      && chain.semantics === "PROVEN" && chain.rootEffectState === "ACTIVE" && chain.interactionId === identity.interactionId
+      && chain.frameId === scene.rootFrameId && chain.rootCard?.frameId === scene.rootFrameId
+      && chain.rootCard?.interactionId === identity.interactionId && chain.rootCard?.cardKind === "BorrowedSword"
+      && chain.rootCard?.sourceId === pending.sourceId && chain.rootCard?.targetId === pending.holderId
+      && chain.publicEventLinks?.root.eventId === link.eventId
+      && chain.publicEventLinks?.root.resolutionId === link.resolutionId
+      && candidate.players.find((player) => player.id === pending.holderId)?.equipmentCards.some(sameWeapon)) {
+      const choices = facts.filter((fact) => sameRoot(fact) && fact.category === "EFFECT_APPLIED"
+        && fact.effect?.kind === "target_choice" && fact.effect.label === "Borrowed Sword"
+        && fact.frameId === next.activeFrameId && fact.parentFrameId === scene.rootFrameId
+        && fact.affectedPlayerIds.length === 1 && fact.affectedPlayerIds[0] === intent.targetId
+        && fact.identity.checkpointId === nextIdentity.checkpointId
+        && fact.identity.presentationRevision === nextIdentity.presentationRevision && factEventMatches(fact));
+      if (choices.length === 1) return true;
+    }
+  }
+
+  if (intent.kind === "decline" || intent.kind === "choose") {
+    const transfers = facts.filter((fact) => sameRoot(fact) && fact.category === "CARD_TRANSFERRED"
+      && fact.frameId === scene.activeFrameId && fact.parentFrameId === (scene.parentFrameId ?? undefined)
+      && fact.resolutionId === link.resolutionId && fact.identity.checkpointId === identity.checkpointId
+      && fact.identity.presentationRevision === identity.presentationRevision
+      && fact.effect?.kind === "equipment_to_hand" && fact.affectedPlayerIds.length === 1
+      && fact.affectedPlayerIds[0] === pending.holderId && fact.committedOutcome?.source.kind === "equipment"
+      && fact.committedOutcome.changes.length === 1 && fact.committedOutcome.changes[0].kind === "CARD_TRANSFERRED"
+      && fact.committedOutcome.changes[0].fromPlayerId === pending.holderId
+      && fact.committedOutcome.changes[0].toPlayerId === pending.sourceId
+      && fact.committedOutcome.changes[0].amount === 1 && fact.committedOutcome.changes[0].fromZone === "EQUIPMENT"
+      && fact.committedOutcome.changes[0].toZone === "HAND" && factEventMatches(fact));
+    if (transfers.length !== 1 || candidate.pendingBorrowedSword
+      || candidate.players.some((player) => player.equipmentCards.some((card) => card.id === weapon.id))) return false;
+    if (current.meId !== pending.sourceId) return true;
+    const receipts = candidate.timeline.filter((event) => event.type === "card" && event.action === "gain"
+      && event.presentation === false && event.privateToPlayerId === current.meId && sameWeapon(event.card)
+      && event.privateHandTransfer?.semantics === "PRIVATE_PROVEN" && event.privateHandTransfer.transferId === event.id
+      && event.privateHandTransfer.cardId === weapon.id && event.privateHandTransfer.recipientId === current.meId
+      && event.privateHandTransfer.sourceZone === "equipment" && event.privateHandTransfer.sourcePlayerId === pending.holderId
+      && event.privateHandTransfer.destinationZone === "hand" && event.privateHandTransfer.interactionId === identity.interactionId
+      && event.privateHandTransfer.frameId === scene.activeFrameId);
+    return receipts.length === 1 && candidate.myHand.filter(sameWeapon).length === 1;
+  }
+
+  // Only the Spear conversion carries the previous Borrowed Sword root in the
+  // new Attack's public proof. Other providers start a new root without it.
+  if (pending.stage !== "force_attack" || intent.kind !== "attack" || intent.providerId !== "serpent_spear_attack"
+    || !action.options?.some((option) => option.providerId === intent.providerId && option.satisfies === "attack"
+      && option.selection?.type === "cards" && option.selection.min === 2 && option.selection.max === 2
+      && intent.cardIds.every((id) => option.selection?.type === "cards" && option.selection.eligibleCardIds.includes(id)))
+    || intent.cardIds.length !== 2 || new Set(intent.cardIds).size !== 2) return false;
+  const attack = after.rootAction, attackScene = after.interaction;
+  if (!attack || attack.action !== "ATTACK" || attack.cardKind !== "Attack"
+    || attack.sourceId !== pending.holderId || attack.targetId !== pending.targetId
+    || !("conversionId" in attack) || attack.conversionId !== "serpent_spear_attack"
+    || attack.materialCardIds.length !== 2 || !attack.materialCardIds.every((id, index) => id === intent.cardIds[index])
+    || !attackScene || attackScene.semantics !== "PROVEN" || attackScene.effect !== "borrowed_sword"
+    || attackScene.stage !== "ATTACK_RESPONSE" || attackScene.continuity.relation !== "ROOT_FRAME"
+    || attackScene.rootFrameId !== attack.rootFrameId || attackScene.activeFrameId !== attack.rootFrameId
+    || attackScene.interactionId !== attack.interactionId || attack.interactionId === identity.interactionId) return false;
+  const effects = after.publicCardEffects.filter((effect) => {
+    const context = effect.attackContext;
+    return effect.semantics === "PROVEN" && effect.effectClass === "CONVERSION"
+      && effect.effectId === "serpent_spear_attack" && effect.eventId === attack.rootEventId
+      && effect.activationOwnerId === pending.holderId && effect.targetId === pending.targetId && effect.resultingCardKind === "Attack"
+      && effect.rootEventId === link.eventId && effect.rootResolutionId === link.resolutionId
+      && context?.kind === "BORROWED_SWORD" && context.borrowerId === pending.sourceId
+      && context.providerId === pending.holderId && context.holderId === pending.holderId
+      && context.semanticActorId === pending.holderId && context.targetId === pending.targetId
+      && context.borrowedSwordEventId === link.eventId && context.borrowedSwordResolutionId === link.resolutionId
+      && context.borrowedSwordCardId === root.card.id && effect.materials.length === 2
+      && effect.materials.every((material, index) => material.ownerId === pending.holderId
+        && material.fromZone === "HAND" && material.toZone === "DISCARD" && material.cardId === intent.cardIds[index]);
+  });
+  const attacks = candidate.timeline.filter((event) => event.id === attack.rootEventId);
+  const event = attacks[0];
+  return effects.length === 1 && attacks.length === 1 && event.type === "cards" && event.action === "play"
+    && event.actorId === pending.holderId && event.presentation !== false && !event.privateToPlayerId
+    && event.cards.length === 2 && event.cards.every((card, index) => card.id === intent.cardIds[index]);
+}
+
 /** The current viewer's lawful ordinary discard, used only to request a local coherent read. */
 export function isLocalOrdinaryDiscardRead(room: Room | null): boolean {
   if (!localReadEnabled() || room?.status !== "playing" || room.phase !== "discard"
@@ -1402,7 +1618,8 @@ export function localRoomReadCapability(room: Room | null): "v1" | "local-cohere
   if (!localReadEnabled()) return undefined;
   if (room?.status === "lobby" && !room.isTestRoom && !room.isTestController) return "v1";
   if (room?.status !== "playing") return undefined;
-  if (isLocalOrdinaryDiscardRead(room) || isLocalRetaliationRead(room) || isLocalBumperHarvestFinalHold(room) || isLocalDyingWindowRead(room)) return "local-coherent";
+  if (isLocalOrdinaryDiscardRead(room) || isLocalRetaliationRead(room) || isLocalBumperHarvestFinalHold(room) || isLocalDyingWindowRead(room)
+    || isLocalBorrowedSwordRead(room)) return "local-coherent";
   if (localZhugeStargazing(room) || localGuoJiaJudgement(room) || localGuoJiaArrival(room) || localGuoJiaLegacyWindow(room) || localGuoJiaLegacyArrival(room) || localLightningJudgement(room) || isLocalEightTrigramsWindow(room)
     || localKirinChoice(room) || localFrostChoice(room) || localAxeChoice(room) || localTargetHandChoice(room) || localYinYangChoice(room) || localGreenDragonChoice(room)) return "local-coherent";
   const window = room.presentationV2?.sharedResponseWindow ?? room.presentationSnapshot?.sharedResponseWindow;
