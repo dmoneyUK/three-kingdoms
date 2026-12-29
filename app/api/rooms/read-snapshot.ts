@@ -723,6 +723,7 @@ export type ProjectionActionPrimitives<TRoom, TPlayer, TPending> = Readonly<{
   parseDiscardTurnHandoff: (json: string | null) => object | null;
   parseTurnEndCheckpoint: (json: string | null) => object | null;
   parseRecoveryCheckpoint: (json: string | null) => object | null;
+  readPaidCheckpoint: (room: TRoom) => object | null;
   parseDefeatHandoffCheckpoint: (json: string | null) => object | null;
   parseJudgementEffectiveCheckpoint: (json: string | null) => object | null;
   parseBotActionCheckpoint: (json: string | null) => object | null;
@@ -740,7 +741,7 @@ const PROJECTION_PENDING_KINDS = new Set([
 
 const PROJECTION_CHECKPOINT_KINDS = new Set([
   "turn_end_checkpoint", "recovery_checkpoint", "defeat_handoff",
-  "judgement_effective_checkpoint", "bot_action_checkpoint",
+  "judgement_effective_checkpoint", "bot_action_checkpoint", "canonical_paid_checkpoint",
 ]);
 
 function rawProjectionPending(json: string | null): RawProjectionPending | null | undefined {
@@ -778,6 +779,7 @@ export function createProjectionActionSelector<
 
     let validatedTurnEnd: object | null = null;
     let validatedRecovery: object | null = null;
+    let validatedPaid = false;
     let validatedDefeat: object | null = null;
     let validatedJudgement: object | null = null;
     if (mode === "protected" && protectedRaw && PROJECTION_CHECKPOINT_KINDS.has(protectedRaw.kind)) {
@@ -789,6 +791,11 @@ export function createProjectionActionSelector<
         case "recovery_checkpoint":
           validatedRecovery = primitives.parseRecoveryCheckpoint(room.pending_json);
           if (!validatedRecovery) return { kind: "invalid" };
+          break;
+        case "canonical_paid_checkpoint":
+          // The route validates the private continuation against the exact room and turn.
+          if (room.phase !== "resolving" || !primitives.readPaidCheckpoint(room)) return { kind: "invalid" };
+          validatedPaid = true;
           break;
         case "defeat_handoff":
           validatedDefeat = primitives.parseDefeatHandoffCheckpoint(room.pending_json);
@@ -806,11 +813,11 @@ export function createProjectionActionSelector<
       }
     }
 
-    const discardTurnHandoff = primitives.parseDiscardTurnHandoff(room.pending_json);
+    const discardTurnHandoff = validatedPaid ? null : primitives.parseDiscardTurnHandoff(room.pending_json);
     if (mode === "protected" && (protectedRaw?.kind === "discard_turn_handoff") !== Boolean(discardTurnHandoff)) {
       return { kind: "invalid" };
     }
-    const pending = discardTurnHandoff ? null : primitives.parsePersistedPending(room.pending_json);
+    const pending = discardTurnHandoff || validatedPaid ? null : primitives.parsePersistedPending(room.pending_json);
     if (mode === "protected") {
       const rawKind = protectedRaw?.kind;
       if (rawKind && PROJECTION_PENDING_KINDS.has(rawKind)) {
@@ -829,8 +836,9 @@ export function createProjectionActionSelector<
       ? Boolean(validatedDefeat) : Boolean(primitives.parseDefeatHandoffCheckpoint(room.pending_json)));
     const judgementCheckpointInProgress = resolving && (mode === "protected"
       ? Boolean(validatedJudgement) : Boolean(primitives.parseJudgementEffectiveCheckpoint(room.pending_json)));
+    const paidCheckpointInProgress = resolving && validatedPaid;
     const internalCheckpointInProgress = turnEndInProgress || recoveryInProgress
-      || defeatHandoffInProgress || judgementCheckpointInProgress;
+      || defeatHandoffInProgress || judgementCheckpointInProgress || paidCheckpointInProgress;
     const actualActionPlayerId = discardTurnHandoff || internalCheckpointInProgress
       ? null : primitives.actionPlayerIdForPending(room, pending, [...projectionPlayers]);
 
@@ -841,7 +849,8 @@ export function createProjectionActionSelector<
       if (ownerField && !hasNonemptyRosterId(projectionPlayers, pending[ownerField])) return { kind: "invalid" };
     }
 
-    const hero = room.status === "heroes" ? primitives.nextGeneralSelector([...projectionPlayers]) : null;
+    const hero = room.status === "heroes" && !paidCheckpointInProgress
+      ? primitives.nextGeneralSelector([...projectionPlayers]) : null;
     const heroSelectionPlayerId = hero?.id ?? null;
     const projectedActionPlayerId = heroSelectionPlayerId ?? actualActionPlayerId;
     if (mode === "protected" && [actualActionPlayerId, heroSelectionPlayerId, projectedActionPlayerId]

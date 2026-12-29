@@ -265,7 +265,7 @@ function assertObserverPrivacy(view) {
 export async function runFourBotHeadless({ fullMatch = false,
   profile = fullMatch ? BOT_PROGRESS_PROFILES.FULL_MATCH : BOT_PROGRESS_PROFILES.LOCAL_SUSTAINED,
   deadlineMs = fullMatch ? FULL_MATCH_DEADLINE_MS : BOT_SMOKE_DEADLINE_MS,
-  onRoomCreated, onObservation, postRequest = post } = {}) {
+  onRoomCreated, onObservation, onLocalDeadline, postRequest = post } = {}) {
   if (![BOT_PROGRESS_PROFILES.LOCAL_SUSTAINED, BOT_PROGRESS_PROFILES.HOSTED_INTEGRATION, BOT_PROGRESS_PROFILES.FULL_MATCH].includes(profile)) {
     throw new TypeError(`Unsupported four-Bot progression profile: ${String(profile)}`);
   }
@@ -455,6 +455,11 @@ export async function runFourBotHeadless({ fullMatch = false,
     }
   } catch (error) {
     originalFailure = error;
+    if (profile === BOT_PROGRESS_PROFILES.LOCAL_SUSTAINED
+      && error?.botSmokeFailure?.code === "smoke_deadline" && typeof onLocalDeadline === "function") {
+      // Local failure evidence is best effort and must never change the failure or cleanup.
+      try { onLocalDeadline({ roomId, deadlineAt: overallDeadline }); } catch { /* Evidence unavailable. */ }
+    }
     if (profile === BOT_PROGRESS_PROFILES.HOSTED_INTEGRATION) {
       const failure = error?.botSmokeFailure ?? { code: "hosted_assertion_failed", trace: null };
       console.error(JSON.stringify({ event: "bot_smoke_failure", mode: profile, roomId,

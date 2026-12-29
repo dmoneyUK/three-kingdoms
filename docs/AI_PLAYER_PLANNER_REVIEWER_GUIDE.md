@@ -13,6 +13,7 @@
 > Task authority: `docs/AI_PLAYER_DESIGN.md` · Execution: `docs/AI_PLAYER_AGENT_WORKFLOW.md`
 > Durable sequencing/progress: `docs/AI_PLAYER_ROADMAP.md` (Manager-owned; not implementation permission)
 > Agent checkpoint: `AI_PLAYER_HANDOVER.md` · Repository rules: `AGENTS.md`
+> Current Manager recovery view: [AI Player Manager Handover](AI_PLAYER_MANAGER_HANDOVER.md). Keep current ownership, last assignment and next action there; use APC for durable events.
 
 ## 1. Ownership
 

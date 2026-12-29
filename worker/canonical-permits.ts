@@ -1123,12 +1123,13 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
     const text = (value: unknown) => typeof value === "string" && value.length <= 100_000;
     if (!exactRecord(operation, ["kind", "actorId", "tokenHash", "targetId", "zone", "cardId", "seed", "observedAtMs",
       "expectedTurnSeat", "expectedTurnEpoch", "expectedPendingJson", "phase", "deckJson", "discardJson", "logJson",
-      "skillStateJson", "causalEnvelopeJson", "sourceHandJson", "targetHandJson", "targetEquipmentJson", "targetJudgementJson"])
+      "skillStateJson", "causalEnvelopeJson", "sourceHandJson", "targetHandJson", "targetEquipmentJson", "targetJudgementJson", "pendingJson"])
       || !uuid(operation.actorId) || !uuid(operation.targetId) || operation.actorId === operation.targetId
       || !uuid(operation.cardId) || !uuid(operation.seed) || !validCredentialHash(operation.tokenHash)
       || !["equipment", "judgement"].includes(String(operation.zone))
       || !safeCounter(operation.observedAtMs) || !safeCounter(operation.expectedTurnSeat) || !safeCounter(operation.expectedTurnEpoch)
-      || !["play", "play-struck"].includes(String(operation.phase)) || operation.causalEnvelopeJson !== null
+      || !(operation.pendingJson === null && ["play", "play-struck"].includes(String(operation.phase))
+        || operation.phase === "response" && text(operation.pendingJson)) || operation.causalEnvelopeJson !== null
       || ![operation.expectedPendingJson, operation.deckJson, operation.discardJson, operation.logJson, operation.sourceHandJson,
         operation.targetHandJson, operation.targetEquipmentJson, operation.targetJudgementJson].every(text)
       || operation.skillStateJson !== null && !text(operation.skillStateJson)) return null;
@@ -1154,10 +1155,12 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
     const text = (value: unknown) => typeof value === "string" && value.length <= 100_000;
     const ids = (value: unknown) => Array.isArray(value) && value.length <= 5 && value.every(uuid);
     const stargazing = operation.step === "stargazing_open" || operation.step === "stargazing_decline" || operation.step === "stargazing_order";
+    const retaliation = operation.step === "retaliation_apply";
     if (!exactRecord(operation, ["kind", "step", "actorId", "tokenHash", "seed", "now", "assignments",
-      ...(stargazing ? ["topIds", "bottomIds"] : []), "expectedTurnSeat", "expectedTurnEpoch", "expectedPhase",
+      ...(stargazing ? ["topIds", "bottomIds"] : []), ...(retaliation ? ["targetCardKey"] : []), "expectedTurnSeat", "expectedTurnEpoch", "expectedPhase",
       "expectedPendingJson", "phase", "pendingJson", "deckJson", "discardJson", "logJson", "causalEnvelopeJson", "playerChanges"])
-      || !["attack_damage", "legacy_open", "legacy_decline", "legacy_assign", "stargazing_open", "stargazing_decline", "stargazing_order"].includes(String(operation.step))
+      || !["attack_damage", "legacy_open", "legacy_decline", "legacy_assign", "stargazing_open", "stargazing_decline", "stargazing_order",
+        "daredevil_apply", "daredevil_decline", "retaliation_apply", "retaliation_decline", "retaliation_hand_loss_apply", "retaliation_hand_loss_decline"].includes(String(operation.step))
       || !uuid(operation.actorId) || !uuid(operation.seed) || !validCredentialHash(operation.tokenHash)
       || !safeCounter(operation.now) || !safeCounter(operation.expectedTurnSeat) || !safeCounter(operation.expectedTurnEpoch)
       || operation.expectedPhase !== "response"
@@ -1165,11 +1168,16 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || !text(operation.expectedPendingJson) || !text(operation.deckJson) || !text(operation.discardJson) || !text(operation.logJson)
       || ![operation.pendingJson, operation.causalEnvelopeJson].every(value => value === null || text(value))
       || stargazing && (!ids(operation.topIds) || !ids(operation.bottomIds))
+      || retaliation && !(uuid(operation.targetCardKey) || typeof operation.targetCardKey === "string" && /^hand:(0|[1-9][0-9]*)$/.test(operation.targetCardKey))
       || !Array.isArray(operation.assignments) || operation.assignments.length > 2
       || operation.assignments.some(item => !exactRecord(item, ["cardId", "recipientId"]) || !uuid(item.cardId) || !uuid(item.recipientId))
       || !Array.isArray(operation.playerChanges) || operation.playerChanges.length > 2
-      || operation.playerChanges.some(item => !exactRecord(item, ["playerId", "handJson", "hp"])
-        || !uuid(item.playerId) || !text(item.handJson) || item.hp !== null && !safeCounter(item.hp))) return null;
+      || operation.playerChanges.some(item => {
+        const zones = ["equipmentJson", "judgementJson"].filter(key => Object.hasOwn(item, key));
+        return !exactRecord(item, ["playerId", "handJson", "hp", ...zones]) || zones.length > 1
+          || zones.length > 0 && !retaliation || zones.some(key => !text(item[key]))
+          || !uuid(item.playerId) || !text(item.handJson) || item.hp !== null && !safeCounter(item.hp);
+      })) return null;
     return operation as unknown as Extract<CanonicalOperationInput, { kind: "w09_private_choice" }>;
   }
   if (operation.kind === "w09_harvest_step") {

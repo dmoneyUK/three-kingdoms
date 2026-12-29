@@ -2058,7 +2058,7 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
     if (actorIndex < 0 || targetIndex < 0 || actorIndex === targetIndex) throw new TypeError("The target choice is unavailable.");
     const actor = snapshot.players[actorIndex]!;
     const target = snapshot.players[targetIndex]!;
-    statements.push(spec(`UPDATE rooms SET phase = ?1, pending_json = NULL, deck_json = ?2, discard_json = ?3,
+    statements.push(spec(`UPDATE rooms SET phase = ?1, pending_json = ${input.kind === "w09_target_card" ? "?17" : "NULL"}, deck_json = ?2, discard_json = ?3,
         log_json = ?4, skill_state_json = ?5, causal_envelope_json = NULL
       WHERE id = ?6 AND code = ?7 AND write_protocol = 1 AND status = 'playing'
         AND turn_seat IS ?8 AND turn_epoch = ?9 AND phase = 'response' AND pending_json IS ?10
@@ -2071,7 +2071,8 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
     [input.phase, input.deckJson, input.discardJson, input.logJson, input.skillStateJson, snapshot.room.id,
       snapshot.room.code, input.expectedTurnSeat, input.expectedTurnEpoch, input.expectedPendingJson,
       snapshot.room.deck_json, snapshot.room.discard_json, snapshot.room.log_json,
-      snapshot.room.skill_state_json, snapshot.room.causal_envelope_json, permit.sequence]));
+      snapshot.room.skill_state_json, snapshot.room.causal_envelope_json, permit.sequence,
+      ...(input.kind === "w09_target_card" ? [input.pendingJson] : [])]));
     statements.push(guardChanges(snapshot.room.id, permit.sequence, 30, 1));
     if (input.kind === "w09_target_card") {
       statements.push(spec(`UPDATE players SET equipment_json = ?1, judgement_json = ?2
@@ -2107,7 +2108,7 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
     statements.push(guardStep(snapshot.room.id, permit.sequence, 51,
       `EXISTS(SELECT 1 FROM rooms r WHERE r.id = ?4 AND r.code = ?5 AND r.write_protocol = 1
         AND r.status = 'playing' AND r.turn_seat IS ?6 AND r.turn_epoch = ?7 AND r.phase = ?8
-        AND r.pending_json IS NULL AND r.deck_json IS ?9 AND r.discard_json IS ?10 AND r.log_json IS ?11
+        AND r.pending_json ${publicPost ? "IS ?21" : "IS NULL"} AND r.deck_json IS ?9 AND r.discard_json IS ?10 AND r.log_json IS ?11
         AND r.skill_state_json IS ?12 AND r.causal_envelope_json IS NULL)
         AND EXISTS(SELECT 1 FROM players p WHERE p.room_id = ?4 AND p.id = ?13 AND p.token_hash = ?14 AND p.hand_json IS ?15)
         AND EXISTS(SELECT 1 FROM players p WHERE p.room_id = ?4 AND p.id = ?16 AND p.hand_json IS ?17
@@ -2117,7 +2118,7 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
     [snapshot.room.id, snapshot.room.code, input.expectedTurnSeat, input.expectedTurnEpoch, input.phase,
       input.deckJson, input.discardJson, input.logJson, input.skillStateJson, actor.id, input.tokenHash,
       input.sourceHandJson, target.id, input.targetHandJson, permit.sequence,
-      ...(publicPost ? [input.targetEquipmentJson, input.targetJudgementJson] : [])]));
+      ...(publicPost ? [input.targetEquipmentJson, input.targetJudgementJson, input.pendingJson] : [])]));
   } else if (input.kind === "w09_private_choice") {
     const { room } = snapshot;
     statements.push(spec(`UPDATE rooms SET phase = ?1, pending_json = ?2, deck_json = ?3, discard_json = ?4,
@@ -2133,13 +2134,20 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
     input.playerChanges.forEach((change, index) => {
       const prior = snapshot.players.find(player => player.id === change.playerId);
       if (!prior) throw new TypeError("The private choice recipient is unavailable.");
-      statements.push(spec(`UPDATE players SET hand_json = ?1, hp = ?2 WHERE id = ?3 AND room_id = ?4
-        AND hand_json IS ?5 AND hp IS ?6 AND EXISTS(SELECT 1 FROM canonical_tx_step s
+      const zones = change.equipmentJson !== undefined || change.judgementJson !== undefined;
+      statements.push(spec(`UPDATE players SET hand_json = ?1, hp = ?2
+        ${zones ? ", equipment_json = ?8, judgement_json = ?9" : ""} WHERE id = ?3 AND room_id = ?4
+        AND hand_json IS ?5 AND hp IS ?6
+        ${zones ? "AND equipment_json IS ?10 AND judgement_json IS ?11" : ""}
+        AND EXISTS(SELECT 1 FROM canonical_tx_step s
           WHERE s.room_uuid = ?4 AND s.sequence = ?7 AND s.step_id = 30 AND s.value = 1 AND s.ok = 1)`,
-      [change.handJson, change.hp, change.playerId, room.id, prior.hand_json, prior.hp, permit.sequence]));
+      [change.handJson, change.hp, change.playerId, room.id, prior.hand_json, prior.hp, permit.sequence,
+        ...(zones ? [change.equipmentJson ?? prior.equipment_json, change.judgementJson ?? prior.judgement_json,
+          prior.equipment_json, prior.judgement_json] : [])]));
       statements.push(guardChanges(room.id, permit.sequence, 40 + index, 1));
     });
-    const changedPlayers = input.playerChanges.map((change, index) => ({ change, i: 15 + index * 3 }));
+    const changedPlayers = input.playerChanges.map((change, index) => ({ change, i: 15 + index * 5,
+      prior: snapshot.players.find(player => player.id === change.playerId)! }));
     statements.push(guardStep(room.id, permit.sequence, 80,
       `EXISTS(SELECT 1 FROM rooms r WHERE r.id = ?4 AND r.code = ?5 AND r.phase = ?6
         AND r.pending_json IS ?7 AND r.deck_json IS ?8 AND r.discard_json IS ?9 AND r.log_json IS ?10
@@ -2147,10 +2155,12 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
         AND EXISTS(SELECT 1 FROM canonical_tx_step s WHERE s.room_uuid = ?4
           AND s.sequence = ?14 AND s.step_id = 30 AND s.value = 1 AND s.ok = 1)
         ${changedPlayers.map(({ i }) => `AND EXISTS(SELECT 1 FROM players p WHERE p.room_id = ?4
-          AND p.id = ?${i} AND p.hand_json IS ?${i + 1} AND p.hp IS ?${i + 2})`).join(" ")}`,
+          AND p.id = ?${i} AND p.hand_json IS ?${i + 1} AND p.hp IS ?${i + 2}
+          AND p.equipment_json IS ?${i + 3} AND p.judgement_json IS ?${i + 4})`).join(" ")}`,
       [room.id, room.code, input.phase, input.pendingJson, input.deckJson, input.discardJson, input.logJson,
         input.causalEnvelopeJson, input.expectedTurnSeat, input.expectedTurnEpoch, permit.sequence,
-        ...changedPlayers.flatMap(({ change }) => [change.playerId, change.handJson, change.hp])]));
+        ...changedPlayers.flatMap(({ change, prior }) => [change.playerId, change.handJson, change.hp,
+          change.equipmentJson ?? prior.equipment_json, change.judgementJson ?? prior.judgement_json])]));
   } else if (input.kind === "w09_harvest_step") {
     const actor = snapshot.players.find(player => player.id === input.actorId);
     if (!actor) throw new TypeError("The Harvest actor is unavailable.");

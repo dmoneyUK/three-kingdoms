@@ -56,6 +56,7 @@ import { paidCheckpointHeldCardIds, readPaidCheckpoint, readPaidHandLossResume, 
 import { canonicalJudgementRecordAllowed, canonicalJudgementDestinationAllowed, canonicalJudgementResumeAllowed, readCanonicalDelayedJudgementWindow, readCanonicalDelayedPlacementWindow, readCanonicalEightTrigramsResolution } from "./operations/judgement-checkpoint";
 import { readCanonicalHarvestWindow } from "./operations/choices";
 import { readCanonicalTargetWindow } from "./operations/target-choice";
+import { isCanonicalPaidReactionWait } from "./operations/paid-reactions";
 import { readCanonicalDyingWindow } from "./operations/dying";
 export { readPaidCheckpoint, suspendPaidCheckpoint } from "./paid-checkpoint";
 
@@ -962,6 +963,25 @@ function w05PlayAllowed(snapshot: CanonicalSnapshot,
     const nextEquipment = equipmentZoneFor({ ...actor, equipment_json: input.equipmentJson });
     if (!nextEquipment || canonicalJson(nextEquipment) !== canonicalJson(expectedEquipment)) return false;
     if (input.pendingJson !== null || input.phase !== room.phase) {
+      const suspendedRoom = { ...room, phase: "response", pending_json: input.pendingJson };
+      const projected = { ...snapshot, room: suspendedRoom, players: players.map(player => player.id === actor.id
+        ? { ...player, hand_json: input.handJson, equipment_json: input.equipmentJson } : player) };
+      const paid = parsePending(input.pendingJson);
+      const paidContinuation = paid?.continuation && typeof paid.continuation === "object"
+        && !Array.isArray(paid.continuation) ? paid.continuation as Record<string, unknown> : null;
+      const equipmentWait = Boolean(replaced && actor.hero === "sun-shangxiang" && input.runtimeFence === null
+        && input.phase === "response" && isCanonicalPaidReactionWait(projected)
+        && paid?.actorId === actor.id && paidContinuation
+        && canonicalJson(paidContinuation.loss ?? null) === canonicalJson({ playerId: actor.id, lostCards: [replaced], reason: "replacement" })
+        && canonicalJson(paidContinuation.remaining ?? null) === "[]"
+        && canonicalJson(paidContinuation.resume ?? null) === canonicalJson({ kind: "phase", phase: room.phase, playerId: actor.id })
+        && typeof paid?.readyAfterEventId === "string" && nextLog.some((entry: unknown) => {
+          if (typeof entry !== "string" || !entry.startsWith("@event:")) return false;
+          try { const event = JSON.parse(entry.slice(7)) as Record<string, unknown>;
+            return event.id === paid.readyAfterEventId && event.message === `${actor.name} may use Daredevil.`; }
+          catch { return false; }
+        }));
+      if (!equipmentWait) {
       if (room.test_room !== 1 || actor.hero !== "lu-xun" || input.runtimeFence !== null
         || hand.length !== 1 || nextHand.length !== 0 || replaced || input.phase !== "response"
         || !["play", "play-struck"].includes(room.phase ?? "") || !input.pendingJson) return false;
@@ -986,6 +1006,7 @@ function w05PlayAllowed(snapshot: CanonicalSnapshot,
         || !paidCheckpointOwnershipIsDisjoint({ ...snapshot, room: suspendedRoom,
           players: players.map((player) => player.id === actor.id
             ? { ...player, hand_json: input.handJson, equipment_json: input.equipmentJson } : player) }, checkpoint)) return false;
+      }
     }
     expectedDiscard = replaced ? [...discard, replaced] : [...discard];
   } else if (input.mode === "peach") {
@@ -2815,7 +2836,7 @@ async function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPe
   if (input.kind === "w09_private_choice") {
     const { buildCanonicalPrivateChoice } = await import("../route");
     const expected = buildCanonicalPrivateChoice(snapshot, input.step, input.actorId, input.tokenHash,
-      input.seed, input.now, input.assignments, input.topIds ?? [], input.bottomIds ?? []);
+      input.seed, input.now, input.assignments, input.topIds ?? [], input.bottomIds ?? [], input.targetCardKey ?? null);
     return expected && canonicalJson(expected) === canonicalJson(input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
   }
   if (input.kind === "w09_harvest_step") {
