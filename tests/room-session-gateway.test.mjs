@@ -9,6 +9,7 @@ import { isLocalGuoJiaLegacyPostHint, isLocalGuoJiaLegacySuccessor, isLocalGreen
 import { isLocalStargazingPostHint, isLocalStargazingSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalYinYangPostHint, isLocalYinYangSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalTargetHandPostHint, isLocalTargetHandSuccessor, isLocalTargetPublicRead, isLocalTargetPublicPostHint, isLocalTargetPublicSuccessor } from "../app/room-session/local-room-read-capability.ts";
+import { isLocalBorrowedSwordRead, isLocalBorrowedSwordPostHint, isLocalBorrowedSwordSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalAxePending, isLocalAxePostHint, isLocalAxeSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalDyingPostHint, isLocalDyingWindowRead, ownsCanonicalDyingExpiry } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalRetaliationRead, isLocalRetaliationSuccessor, localRetaliationPostIntent } from "../app/room-session/local-room-read-capability.ts";
@@ -1085,7 +1086,7 @@ function v1Response({ status = 200, value = room(), headers = {}, onJson } = {})
   return response;
 }
 
-function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherentResult, retainLocalAxeResult, canRefreshLocalAxeFromPost, canWaitForLocalAxeRead, allowLegacyDrawTwoRead, allowLegacyDyingRead, allowLegacyTargetPublicRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalDyingFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalEquipmentFromPost, canRefreshLocalTargetHandFromPost, canRefreshLocalTargetPublicFromPost, retainLocalTargetPublicResult, canRefreshLocalYinYangFromPost, canRefreshLocalGreenDragonFromPost, canRefreshLocalGuoJiaLegacyFromPost, canRefreshLocalRetaliationFromPost, canRefreshLocalStargazingFromPost, canWaitForLocalEquipmentRead } = {}) {
+function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherentResult, retainLocalAxeResult, retainLocalBorrowedSwordResult, canRefreshLocalAxeFromPost, canWaitForLocalAxeRead, allowLegacyDrawTwoRead, allowLegacyDyingRead, allowLegacyTargetPublicRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalDyingFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalEquipmentFromPost, canRefreshLocalTargetHandFromPost, canRefreshLocalTargetPublicFromPost, canRefreshLocalBorrowedSwordFromPost, retainLocalTargetPublicResult, canRefreshLocalYinYangFromPost, canRefreshLocalGreenDragonFromPost, canRefreshLocalGuoJiaLegacyFromPost, canRefreshLocalRetaliationFromPost, canRefreshLocalStargazingFromPost, canWaitForLocalEquipmentRead } = {}) {
   const steps = [];
   const requests = [];
   const roomCalls = [];
@@ -1105,6 +1106,7 @@ function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherent
     readCapability,
     retainLocalCoherentResult,
     retainLocalAxeResult,
+    retainLocalBorrowedSwordResult,
     canRefreshLocalAxeFromPost,
     canWaitForLocalAxeRead,
     allowLegacyDrawTwoRead,
@@ -1119,6 +1121,7 @@ function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherent
     canRefreshLocalTargetHandFromPost,
     canRefreshLocalTargetPublicFromPost,
     retainLocalTargetPublicResult,
+    canRefreshLocalBorrowedSwordFromPost,
     canRefreshLocalYinYangFromPost,
     canRefreshLocalGreenDragonFromPost,
     canRefreshLocalGuoJiaLegacyFromPost,
@@ -2448,6 +2451,201 @@ test("local Axe choice waits for the clocked original Attack result or declined 
       assert.equal(h.requests.at(-1).url.searchParams.get("testViewerId"), "source");
       assert.ok(h.store.getClockSnapshot());
     }
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else delete globalThis.document;
+  }
+});
+
+test("Borrowed Sword uses the proven viewer's physical response and a clocked fresh read", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { body: { dataset: { wtkLocalRoomRead: "v1" } } } });
+  try {
+    const rootCard = { id: "root-card", kind: "BorrowedSword", suit: "♥", rank: "5" };
+    const attack = { id: "attack", kind: "Attack", suit: "♠", rank: "A" };
+    const weapon = { id: "weapon", kind: "SerpentSpear", suit: "♣", rank: "K" };
+    const identity = { interactionId: "interaction", checkpointId: "checkpoint", presentationRevision: 2 };
+    const childIdentity = { ...identity, checkpointId: "child-checkpoint", presentationRevision: 3 };
+    const factIdentity = { ...childIdentity, rootFrameId: "frame" };
+    const scene = { semantics: "PROVEN", interactionId: "interaction", rootFrameId: "frame", activeFrameId: "frame",
+      checkpointId: "checkpoint", presentationRevision: 2, stage: "SEQUENTIAL_CHOICE", effect: "Borrowed Sword",
+      sourceId: "source", activeSourceId: "source", decisionActorId: "source", activeResolverId: "source",
+      activeTargetIds: ["holder"], continuity: { relation: "ROOT_FRAME" } };
+    const chain = { semantics: "PROVEN", interactionId: "interaction", frameId: "frame", rootEffectState: "ACTIVE",
+      rootCard: { interactionId: "interaction", frameId: "frame", sourceId: "source", targetId: "holder", cardKind: "BorrowedSword" },
+      publicEventLinks: { root: { eventId: "root", resolutionId: "resolution" } } };
+    const current = room("ABCDE", "source", { isTestRoom: true, isTestController: true, isMyAction: true, phase: "response",
+      actionRevision: "choice", publicPresentationTurn: { epoch: 4, startPublicSequence: null },
+      players: ["source", "holder", "victim"].map((id) => ({ id, name: id, alive: true, isTestPlayer: true,
+        equipmentCards: id === "holder" ? [weapon] : [] })),
+      timeline: [{ type: "card", id: "root", actorId: "source", resolutionId: "resolution", action: "play", card: rootCard }],
+      pendingBorrowedSword: { kind: "borrowed_sword", sourceId: "source", actorId: "source", targetId: "holder", holderId: "holder",
+        stage: "choose_target", weaponId: "weapon", eligibleTargetIds: ["victim"] },
+      currentAction: { version: 3, kind: "borrowed_sword", actorId: "source", legalActions: ["choose_borrowed_sword_target"] },
+      presentationSnapshot: { identity, interaction: scene, reactionChain: chain } });
+    const forced = { ...current, meId: "holder", actionRevision: "forced", myHand: [attack],
+      pendingBorrowedSword: { ...current.pendingBorrowedSword, actorId: "holder", targetId: "victim", stage: "force_attack", eligibleTargetIds: [] },
+      currentAction: { version: 3, kind: "response", actorId: "holder", requirement: "attack", legalActions: ["respond", "decline_response"],
+      options: [{ providerId: "card", satisfies: "attack", activation: "implicit", label: "Attack",
+        selection: { type: "cards", min: 1, max: 1, eligibleCardIds: ["attack"] } }] },
+      presentationSnapshot: { identity: childIdentity, reactionChain: chain, interaction: { ...scene, stage: "FORCED_ACTION",
+        checkpointId: childIdentity.checkpointId, presentationRevision: childIdentity.presentationRevision, sourceId: "holder",
+        effect: "borrowed_sword_attack", parentFrameId: "frame",
+        rootOrigin: { frameId: "frame", sourceId: "source", effect: "Borrowed Sword", targetIds: ["holder"] },
+        activeFrameId: "child", activeSourceId: "holder", activeTargetIds: ["victim"], decisionActorId: "holder",
+        activeResolverId: "holder", continuity: { relation: "CHILD_FRAME" } } } };
+    assert.equal(isLocalBorrowedSwordRead(current), true);
+    assert.equal(isLocalBorrowedSwordRead(forced), true);
+    assert.equal(isLocalBorrowedSwordRead({ ...forced, meId: "source" }), false);
+    assert.equal(isLocalBorrowedSwordRead({ ...forced, presentationSnapshot: { ...forced.presentationSnapshot,
+      reactionChain: { ...chain, rootEffectState: "BLOCKED" } } }), false);
+    assert.equal(isLocalBorrowedSwordRead({ ...forced, presentationSnapshot: { ...forced.presentationSnapshot,
+      interaction: { ...forced.presentationSnapshot.interaction, parentFrameId: "other" } } }), false);
+    assert.equal(isLocalBorrowedSwordPostHint(forced, forced, "respond", { providerId: "card", cardId: "attack" }), true);
+    assert.equal(isLocalBorrowedSwordPostHint(forced, forced, "respond", { providerId: "card", cardId: "other" }), false);
+    assert.equal(isLocalBorrowedSwordPostHint(forced, forced, "respond", { providerId: "unknown", cardId: "attack" }), false);
+    assert.equal(isLocalBorrowedSwordPostHint(forced, forced, "decline_response", {}), true);
+    assert.equal(isLocalBorrowedSwordPostHint(current, current, "choose_borrowed_sword_target", { targetId: "other" }), false);
+    const choiceEvent = { type: "message", id: "choice-event", actorId: "source", publicSequence: 21, message: "choice" };
+    const choiceFact = { semantics: "PROVEN", visibility: "PUBLIC", identity: factIdentity, eventId: "choice-event", order: 21,
+      interactionId: "interaction", frameId: "child", parentFrameId: "frame", rootEventId: "root", category: "EFFECT_APPLIED",
+      actorId: "source", affectedPlayerIds: ["victim"], effect: { kind: "target_choice", label: "Borrowed Sword" } };
+    const successor = { ...forced, meId: "source", myHand: [], isMyAction: false,
+      currentAction: { version: 3, kind: "none", actorId: "holder", legalActions: [] },
+      timeline: [...current.timeline, choiceEvent],
+      presentationSnapshot: { ...forced.presentationSnapshot, publicEventFacts: [choiceFact], publicCardEffects: [] } };
+    const chooseIntent = { kind: "choose", targetId: "victim" };
+    assert.equal(isLocalBorrowedSwordSuccessor(current, successor, chooseIntent, "choice"), true);
+    assert.equal(isLocalBorrowedSwordSuccessor(current, successor, { kind: "choose", targetId: "other" }, "choice"), false);
+    assert.equal(isLocalBorrowedSwordSuccessor(current, successor, chooseIntent, "stale"), false);
+    assert.equal(isLocalBorrowedSwordSuccessor(current, { ...successor, timeline: current.timeline }, chooseIntent, "choice"), false);
+    assert.equal(isLocalBorrowedSwordSuccessor(current, { ...successor, presentationSnapshot: { ...successor.presentationSnapshot,
+      interaction: { ...successor.presentationSnapshot.interaction, interactionId: "other" } } }, chooseIntent, "choice"), false);
+    assert.equal(isLocalBorrowedSwordSuccessor(current, { ...successor, players: successor.players.map((player) => player.id === "holder"
+      ? { ...player, equipmentCards: [{ ...weapon, rank: "Q" }] } : player) }, chooseIntent, "choice"), false);
+    assert.equal(isLocalBorrowedSwordSuccessor(current, { ...successor, presentationSnapshot: { ...successor.presentationSnapshot,
+      publicEventFacts: [{ ...choiceFact, rootEventId: "other" }] } }, chooseIntent, "choice"), false);
+    assert.equal(isLocalBorrowedSwordSuccessor(current, { ...successor, meId: "other" }, chooseIntent, "choice"), false);
+    const transferEvent = { type: "message", id: "transfer-event", actorId: "source", publicSequence: 22,
+      resolutionId: "resolution", message: "transfer" };
+    const transferFact = { ...choiceFact, eventId: "transfer-event", order: 22, resolutionId: "resolution",
+      category: "CARD_TRANSFERRED", affectedPlayerIds: ["holder"], effect: { kind: "equipment_to_hand", label: "Serpent Spear" },
+      committedOutcome: { source: { kind: "equipment", label: "Serpent Spear" },
+        changes: [{ kind: "CARD_TRANSFERRED", fromPlayerId: "holder", toPlayerId: "source", amount: 1, fromZone: "EQUIPMENT", toZone: "HAND" }] } };
+    const resolved = { ...forced, phase: "play", actionRevision: "resolved", isMyAction: false, pendingBorrowedSword: null,
+      players: current.players.map((player) => ({ ...player, equipmentCards: [] })),
+      timeline: [...current.timeline, choiceEvent, transferEvent],
+      presentationSnapshot: { identity: null, interaction: null, reactionChain: null,
+        publicEventFacts: [], retainedPublicEventFacts: [transferFact], publicCardEffects: [] } };
+    assert.equal(isLocalBorrowedSwordSuccessor(forced, resolved, { kind: "decline" }, "forced"), true);
+    assert.equal(isLocalBorrowedSwordSuccessor(forced, { ...resolved, presentationSnapshot: { ...resolved.presentationSnapshot,
+      rootAction: { action: "ATTACK", sourceId: "holder", targetId: "victim", rootEventId: "new-attack" } } },
+    { kind: "attack", providerId: "card", cardIds: ["attack"] }, "forced"), false);
+    assert.equal(isLocalBorrowedSwordSuccessor(forced, { ...resolved, players: current.players }, { kind: "decline" }, "forced"), false);
+    assert.equal(isLocalBorrowedSwordSuccessor(forced, { ...resolved, presentationSnapshot: { ...resolved.presentationSnapshot,
+      retainedPublicEventFacts: [{ ...transferFact, frameId: "other" }] } }, { kind: "decline" }, "forced"), false);
+    const directTransfer = { ...resolved, meId: "source", myHand: [weapon],
+      timeline: [...current.timeline, transferEvent, { type: "card", id: "receipt", action: "gain", presentation: false,
+        privateToPlayerId: "source", card: weapon, privateHandTransfer: { semantics: "PRIVATE_PROVEN", transferId: "receipt",
+          cardId: "weapon", recipientId: "source", sourceZone: "equipment", sourcePlayerId: "holder", destinationZone: "hand",
+          interactionId: "interaction", frameId: "frame" } }],
+      presentationSnapshot: { ...resolved.presentationSnapshot, retainedPublicEventFacts: [{ ...transferFact,
+        identity: { ...identity, rootFrameId: "frame" }, frameId: "frame", parentFrameId: undefined }] } };
+    assert.equal(isLocalBorrowedSwordSuccessor(current, directTransfer, chooseIntent, "choice"), true);
+    assert.equal(isLocalBorrowedSwordSuccessor(current, { ...directTransfer, timeline: directTransfer.timeline.slice(0, -1) },
+      chooseIntent, "choice"), false);
+    const materials = [{ id: "material-a", kind: "Dodge", suit: "♠", rank: "2" },
+      { id: "material-b", kind: "Peach", suit: "♥", rank: "3" }];
+    const spearIntent = { kind: "attack", providerId: "serpent_spear_attack", cardIds: materials.map((card) => card.id) };
+    const spearDecision = { ...forced, myHand: materials, currentAction: { ...forced.currentAction,
+      options: [{ providerId: "serpent_spear_attack", satisfies: "attack", activation: "explicit", label: "Serpent Spear",
+        selection: { type: "cards", min: 2, max: 2, eligibleCardIds: spearIntent.cardIds } }] } };
+    const spearResult = { ...forced, actionRevision: "attack-result", pendingBorrowedSword: null,
+      timeline: [...current.timeline, { type: "cards", id: "attack-event", actorId: "holder", action: "play", cards: materials }],
+      presentationSnapshot: { identity: { interactionId: "attack-interaction" },
+        interaction: { semantics: "PROVEN", effect: "borrowed_sword", stage: "ATTACK_RESPONSE", rootFrameId: "attack-frame",
+          activeFrameId: "attack-frame", continuity: { relation: "ROOT_FRAME" },
+          interactionId: "attack-interaction" },
+        rootAction: { action: "ATTACK", cardKind: "Attack", sourceId: "holder", targetId: "victim", conversionId: "serpent_spear_attack",
+          materialCardIds: spearIntent.cardIds, rootEventId: "attack-event", rootFrameId: "attack-frame", interactionId: "attack-interaction" },
+        publicEventFacts: [], publicCardEffects: [{ semantics: "PROVEN", effectClass: "CONVERSION", effectId: "serpent_spear_attack", eventId: "attack-event",
+          activationOwnerId: "holder", targetId: "victim", resultingCardKind: "Attack", rootEventId: "root", rootResolutionId: "resolution",
+          attackContext: { kind: "BORROWED_SWORD", providerId: "holder", borrowerId: "source", holderId: "holder", semanticActorId: "holder", targetId: "victim",
+            borrowedSwordEventId: "root", borrowedSwordResolutionId: "resolution", borrowedSwordCardId: "root-card" },
+          materials: materials.map((card) => ({ cardId: card.id, ownerId: "holder", fromZone: "HAND", toZone: "DISCARD" })) }] } };
+    assert.equal(isLocalBorrowedSwordSuccessor(spearDecision, spearResult, spearIntent, "forced"), true);
+    assert.equal(isLocalBorrowedSwordSuccessor(spearDecision, { ...spearResult, presentationSnapshot: {
+      ...spearResult.presentationSnapshot, publicCardEffects: [{ ...spearResult.presentationSnapshot.publicCardEffects[0],
+        attackContext: { ...spearResult.presentationSnapshot.publicCardEffects[0].attackContext, borrowedSwordEventId: "other" } }] } },
+    spearIntent, "forced"), false);
+    assert.equal(isLocalBorrowedSwordSuccessor(spearDecision, { ...spearResult, presentationSnapshot: {
+      ...spearResult.presentationSnapshot, publicCardEffects: [{ ...spearResult.presentationSnapshot.publicCardEffects[0],
+        attackContext: { ...spearResult.presentationSnapshot.publicCardEffects[0].attackContext, providerId: "other" } }] } },
+    spearIntent, "forced"), false);
+    const h = v1Harness({ readCapability: (candidate) => localRoomReadCapability(candidate ?? h.store.getSnapshot()),
+      canRefreshLocalBorrowedSwordFromPost: (before, after, _view, action, extra) => isLocalBorrowedSwordPostHint(before, after, action, extra),
+      retainLocalBorrowedSwordResult: (candidate, _view, intent, revision) => isLocalBorrowedSwordSuccessor(h.store.getSnapshot(), candidate, intent, revision) });
+    h.queue(json(current));
+    assert.ok(await h.gateway.restoreSavedSession());
+    h.queue(v1Response({ value: current }));
+    assert.ok(await h.gateway.refresh());
+    const before = h.store.getSnapshot(), count = h.roomCalls.length, fresh = deferred(), readStarted = deferred();
+    assert.equal(isLocalBorrowedSwordRead(before), true);
+    assert.ok(h.store.getClockSnapshot());
+    h.queue(json({ room: { ...current, meId: "host", actionRevision: "foreign" } }), () => {
+      readStarted.resolve();
+      return fresh.promise;
+    });
+    const command = h.gateway.command({ action: "choose_borrowed_sword_target", name: "Player One", code: "ABCDE",
+      room: before, extra: { targetId: "victim" } });
+    await Promise.race([readStarted.promise, command.then(() => { throw new Error("Fresh read did not start"); })]);
+    try {
+      assert.equal(h.roomCalls.length, count);
+      assert.equal(h.store.getSnapshot(), before);
+      assert.equal(h.store.getClockSnapshot(), null);
+      assert.deepEqual([h.requests.at(-1).mode, h.requests.at(-1).tag], ["v1", null]);
+    } finally { fresh.resolve(v1Response({ value: successor })); }
+    assert.equal(await command, true);
+    assert.equal(h.roomCalls.length, count + 1);
+    assert.equal(h.store.getSnapshot().actionRevision, "forced");
+    assert.ok(h.store.getClockSnapshot());
+
+    const recovery = v1Harness({ readCapability: (candidate) => localRoomReadCapability(candidate ?? recovery.store.getSnapshot()),
+      canRefreshLocalBorrowedSwordFromPost: (before, after, _view, action, extra) => isLocalBorrowedSwordPostHint(before, after, action, extra),
+      retainLocalBorrowedSwordResult: (candidate, _view, intent, revision) => isLocalBorrowedSwordSuccessor(recovery.store.getSnapshot(), candidate, intent, revision) });
+    recovery.queue(json(current));
+    assert.ok(await recovery.gateway.restoreSavedSession());
+    recovery.queue(v1Response({ value: current }));
+    assert.ok(await recovery.gateway.refresh());
+    const original = recovery.store.getPairedSnapshot();
+    const publishedCount = recovery.roomCalls.length;
+    const unproven = { ...successor, presentationSnapshot: { ...successor.presentationSnapshot, publicEventFacts: [] } };
+    const recovered = deferred(), recoveryStarted = deferred();
+    recovery.queue(json({ room: current }), v1Response({ value: unproven }), () => {
+      recoveryStarted.resolve();
+      return recovered.promise;
+    });
+    const recoveringCommand = recovery.gateway.command({ action: "choose_borrowed_sword_target", name: "Player One", code: "ABCDE",
+      room: original.room, extra: { targetId: "victim" } });
+    await Promise.race([recoveryStarted.promise, recoveringCommand.then(() => { throw new Error("Authorized recovery did not start"); })]);
+    try {
+      const retired = recovery.store.getPairedSnapshot(), request = recovery.requests.at(-1);
+      assert.equal(recovery.roomCalls.length, publishedCount, "unproven GET must not publish");
+      assert.equal(retired.room, null);
+      assert.equal(recovery.store.getClockSnapshot(), null);
+      assert.ok(retired.sessionView.epoch > original.sessionView.epoch);
+      assert.equal(retired.sessionView.viewerId, original.sessionView.viewerId);
+      assert.equal(retired.sessionView.instance, null);
+      assert.equal(recovery.requests.at(-2).signal.aborted, true);
+      assert.deepEqual([request.method, request.mode, request.tag, request.cache], ["GET", null, null, "no-store"]);
+      assert.equal(request.url.searchParams.get("code"), "ABCDE");
+      assert.equal(request.url.searchParams.get("testViewerId"), "source");
+      assert.equal(request.url.searchParams.get("token") === "component-token", true);
+    } finally { recovered.resolve(json({ ...successor, actionRevision: "recovered" })); }
+    assert.equal(await recoveringCommand, true);
+    assert.equal(recovery.roomCalls.length, publishedCount + 1);
+    assert.equal(recovery.store.getSnapshot().actionRevision, "recovered");
+    assert.equal(recovery.store.getPairedSnapshot().sessionView.viewerId, "source");
   } finally {
     if (previous) Object.defineProperty(globalThis, "document", previous);
     else delete globalThis.document;

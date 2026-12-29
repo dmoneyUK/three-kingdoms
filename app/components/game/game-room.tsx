@@ -1088,11 +1088,14 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
     setHarvestSubmitting(null);
   }, [room.code, room.meId]);
   const canChooseTargetCard = room.phase === "response" && Boolean(room.pendingTargetCard) && room.isMyAction;
-  const canChooseBorrowedSword = room.phase === "response" && room.isMyAction && room.pendingBorrowedSword?.stage === "choose_target";
+  const canChooseBorrowedSword = room.phase === "response" && room.isMyAction && room.pendingBorrowedSword?.stage === "choose_target"
+    && room.currentAction?.kind === "borrowed_sword" && room.currentAction.actorId === room.meId
+    && canUseAction(room.currentAction, "choose_borrowed_sword_target");
   const borrowedSwordForcedChoiceActive = Boolean(room.phase === "response" && room.isMyAction
     && room.pendingBorrowedSword?.stage === "force_attack"
     && room.pendingBorrowedSword.holderId === room.meId
-    && room.currentAction?.kind === "response" && room.currentAction.requirement === "attack");
+    && room.currentAction?.kind === "response" && room.currentAction.actorId === room.meId
+    && room.currentAction.requirement === "attack");
   const pendingBorrowedSwordEligibleTargetIds = room.pendingBorrowedSword?.eligibleTargetIds;
   const borrowedSwordEligibleTargetIds = useMemo(() => pendingBorrowedSwordEligibleTargetIds ?? [], [pendingBorrowedSwordEligibleTargetIds]);
   // `currentAction` is the server's canonical response discriminator and
@@ -1170,7 +1173,9 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
       if (!me) return;
       const materials = selectedCardIds.map((id) => room.myHand.find((item) => item.id === id)).filter((item): item is Card => Boolean(item));
       if (materials.length !== selectedCardIds.length) return;
-      const responseTarget = room.pendingDying
+      const responseTarget = borrowedSwordForcedChoiceActive
+        ? room.players.find((player) => player.id === room.pendingBorrowedSword?.targetId)?.name ?? me.name
+        : room.pendingDying
         ? room.players.find((player) => player.id === room.pendingDying?.targetId)?.name ?? me.name
         : room.pendingDuel
           ? room.players.find((player) => player.id === room.pendingDuel?.opponentId)?.name ?? me.name
@@ -1182,7 +1187,8 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
           : null;
       // A Negation submitted during the shared window is still a private intent.
       // Only the server-selected winner may create a public card presentation.
-      const presentImmediately = Boolean(optimisticEvent && !privateSharedWindow && !optimisticPlay && !activeEvent && eventQueue.length === 0);
+      const presentImmediately = Boolean(optimisticEvent && !privateSharedWindow && !borrowedSwordForcedChoiceActive
+        && !optimisticPlay && !activeEvent && eventQueue.length === 0);
       if (!presentImmediately || !optimisticEvent) return;
       selfTargetWindowRevision.current += 1;
       materials.forEach((item) => optimisticallyPresentedCards.current.add(item.id));
