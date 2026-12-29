@@ -3071,9 +3071,58 @@ test("D98 real mixed game advances Harvest after concurrent human timer races", 
     assert.equal(serverLog.currentState.capture.enabled, true);
     assert.equal(serverLog.recordsReadStatus, "ok");
     const serializedDiagnostics = JSON.stringify(serverLog);
-    for (const privateValue of [room.token, room.code, roomId, humanId, botOneId, botTwoId, sourceId,
-      ...safeDraws.map(({ id }) => id)]) assert.equal(serializedDiagnostics.includes(privateValue), false,
-      `server diagnostics leaked ${privateValue}`);
+    // Classify a failing substring check without disclosing the matching value or arbitrary keys.
+    const classifyPrivacyMatch = (privateValue) => {
+      const fields = new Set([
+        "generatedAt", "eventTimeUtc", "scriptVersion", "gameRef", "operationRef", "eventKey",
+        "revisionRef", "interactionRef", "decisionRef", "ticketRef", "dueAt", "alarmAt", "watchdogAt",
+        "issuedAt", "choiceDeadlineAt", "completeAt", "lastPublishAcceptedAt", "lastPossiblePublishAt",
+        "finalClaimDeadline", "expectedTimerDueAt", "observedTimerDueAt", "roomCode", "roomId", "token",
+        "playerId", "cardId", "hand", "role", "source", "scope", "stage", "effect", "status",
+        "canonical", "runtime", "exactActionWork", "roomLease", "capture", "records", "currentState",
+      ]);
+      const matches = new Map();
+      let visited = 0;
+      let truncated = false;
+      const record = (section, field, type, match) => {
+        const key = `${section}/${field}/${type}/${match}`;
+        if (matches.has(key)) matches.get(key).count++;
+        else if (matches.size < 24) matches.set(key, { section, field, type, match, count: 1 });
+        else truncated = true;
+      };
+      const visit = (value, section, field, depth) => {
+        if (++visited > 100_000 || depth > 32) { truncated = true; return; }
+        if (Array.isArray(value)) {
+          for (const item of value) visit(item, section, field, depth + 1);
+        } else if (value && typeof value === "object") {
+          for (const [key, item] of Object.entries(value)) {
+            const childSection = depth === 0 ? key === "records" ? "records" : key === "currentState" ? "currentState" : "envelope" : section;
+            const childField = fields.has(key) ? key : "other_field";
+            if (JSON.stringify(key).includes(privateValue)) {
+              record(childSection, childField, "key", key === privateValue ? "exact" : "substring");
+            }
+            visit(item, childSection, childField, depth + 1);
+          }
+        } else if (JSON.stringify(value).includes(privateValue)) {
+          record(section, field, value === null ? "null" : typeof value,
+            String(value) === privateValue ? "exact" : "substring");
+        }
+      };
+      if (!privateValue) return { matches: [], truncated: false };
+      visit(serverLog, "envelope", "other_field", 0);
+      return { matches: [...matches.values()], truncated };
+    };
+    const privateValues = [
+      ["viewer_token", room.token], ["room_code", room.code], ["room_id", roomId],
+      ["player_id", humanId], ["player_id", botOneId], ["player_id", botTwoId], ["player_id", sourceId],
+      ...safeDraws.map(({ id }) => ["card_id", id]),
+    ];
+    for (const [kind, privateValue] of privateValues) {
+      const present = serializedDiagnostics.includes(privateValue);
+      assert.equal(present, false, present
+        ? `server diagnostics privacy match ${JSON.stringify({ kind, ...classifyPrivacyMatch(privateValue) })}`
+        : "server diagnostics privacy");
+    }
     const unauthenticated = await post("download_server_diagnostics", { token: "" });
     assert.equal(unauthenticated.status, 403);
     const foreignRoom = await request("create", { name: "unrelated diagnostics viewer" });
