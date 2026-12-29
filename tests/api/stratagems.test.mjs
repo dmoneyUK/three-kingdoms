@@ -822,15 +822,11 @@ registerProtectedStratagemTest("FND-PORT-02D1 PROTECTED: reveals Bumper Harvest 
 });
 
 registerProtectedStratagemTest("FND-PORT-03C2A protected Borrowed Sword settles a real Attack or transfers the Weapon", { timeout: 120_000 }, async () => {
-  let game;
-  for (let attempt = 0; attempt < 16; attempt++) {
-    const candidate = await createProtectedStratagemFixture(`Borrowed ${attempt + 1}`, {
-      handsBySeat: { 0: ["ZhugeCrossbow", "Attack", "Dodge", "Peach"],
-        1: ["BorrowedSword", "BorrowedSword", "Dodge", "Peach"], 2: ["Attack", "Dodge"], 3: ["Attack", "Dodge"] },
-    });
-    if (Number(query(`SELECT turn_seat FROM rooms WHERE id=${quote(candidate.roomId)}`)) === 0) { game = candidate; break; }
-  }
-  assert.ok(game, "a lawful protected Lord starts in seat zero");
+  const game = await createProtectedStratagemFixture("Borrowed", {
+    handsBySeat: { 0: ["ZhugeCrossbow", "Attack", "Dodge"],
+      1: ["BorrowedSword", "BorrowedSword", "Dodge"], 2: ["Attack", "Dodge"], 3: ["Attack", "Dodge"] },
+    heroBySeat: { 0: "cao-cao", 1: "xiahou-dun", 2: "simayi", 3: "sun-quan" },
+  });
   const holder = game.view.players.find(player => player.seat === 0);
   const source = game.view.players.find(player => player.seat === 1);
   assert.ok(holder && source, "the real source and Weapon holder are seated");
@@ -843,12 +839,49 @@ registerProtectedStratagemTest("FND-PORT-03C2A protected Borrowed Sword settles 
     for (let n = 0; n < 240; n++) { if (predicate()) return true; await new Promise(resolve => setTimeout(resolve, 75)); }
     return false;
   };
-  const drawn = await drawProtectedCurrentActor(game);
+  const finishTurn = async (fixture, actor, keepKinds) => {
+    const act = (action, fields = {}) => requestForViewer(action, { code: fixture.code, token: fixture.token, ...fields }, actor.id);
+    assert.equal((await act("end_turn")).status, 200, "the current seat legally ends its turn");
+    const row = JSON.parse(query(`SELECT json_object('phase',phase,'hp',hp,'hand',json(hand_json)) FROM players JOIN rooms ON rooms.id=players.room_id WHERE players.id=${quote(actor.id)}`));
+    if (row.phase === "discard") {
+      const keep = [...keepKinds];
+      const expendable = row.hand.filter(card => {
+        const index = keep.indexOf(card.kind);
+        if (index < 0) return true;
+        keep.splice(index, 1);
+        return false;
+      });
+      const required = row.hand.length - row.hp;
+      assert.ok(!keep.length && required > 0 && expendable.length >= required, "the legal discard preserves the fixture's required cards");
+      assert.equal((await act("discard_cards", { cardIds: expendable.slice(0, required).map(card => card.id) })).status, 200,
+        "the current seat discards the exact excess");
+    }
+    assert.equal(await wait(() => query(`SELECT phase='draw' AND turn_seat=${(actor.seat + 1) % 4} FROM rooms WHERE id=${quote(fixture.roomId)}`) === "1"), true,
+      "the next living seat begins its real turn");
+  };
+  const reachHolderTurn = async (fixture, keepBySeat) => {
+    const seatOfTurn = () => Number(query(`SELECT turn_seat FROM rooms WHERE id=${quote(fixture.roomId)}`));
+    for (let turn = 0; turn < 4 && seatOfTurn() !== 0; turn++) {
+      const seat = seatOfTurn();
+      const actor = fixture.view.players.find(player => player.seat === seat);
+      assert.ok(actor, "the actual current seat is present");
+      const draw = await requestForViewer("draw", { code: fixture.code, token: fixture.token }, actor.id);
+      assert.equal(draw.status, 200, "the current seat completes its real Draw Phase");
+      assert.equal(draw.data.room.phase, "play", "no unrelated draw choice interrupts the fixture");
+      await finishTurn(fixture, actor, keepBySeat[seat] ?? []);
+    }
+    assert.equal(seatOfTurn(), 0, "the Weapon holder reaches its own turn through normal play");
+  };
+  await reachHolderTurn(game, { 0: ["ZhugeCrossbow", "Attack"], 1: ["BorrowedSword", "BorrowedSword", "Dodge"] });
+  const holderDraw = await send("draw", holder);
+  assert.equal(holderDraw.status, 200, "the holder completes its real Draw Phase");
+  assert.equal(holderDraw.data.room.phase, "play");
+  const drawn = (await state(game.code, game.token, false, holder.id)).data;
   const weapon = drawn.myHand.find(card => card.kind === "ZhugeCrossbow");
   const attack = drawn.myHand.find(card => card.kind === "Attack");
   assert.ok(weapon && attack, "the holder owns the physical Weapon and Attack");
   assert.equal((await send("play_card", holder, { cardId: weapon.id })).status, 200, "the holder equips the Weapon");
-  assert.equal((await send("end_turn", holder)).status, 200, "the holder ends its turn");
+  await finishTurn(game, holder, ["Attack"]);
   assert.equal(await wait(() => query(`SELECT phase='draw' AND turn_seat=1 FROM rooms WHERE id=${quote(game.roomId)}`) === "1"), true,
     "the source begins its real turn");
   assert.equal((await send("draw", source)).status, 200, "the source draws");
@@ -897,16 +930,12 @@ registerProtectedStratagemTest("FND-PORT-03C2A protected Borrowed Sword settles 
   // Exercise the same protected root with a real two-card Attack conversion
   // and an undefended hit. The original physical Attack/Dodge and transfer
   // cases above remain intact.
-  let spearGame;
-  for (let attempt = 0; attempt < 16; attempt++) {
-    const candidate = await createProtectedStratagemFixture(`Borrowed Spear ${attempt + 1}`, {
+  const spearGame = await createProtectedStratagemFixture("Borrowed Spear", {
       heroBySeat: { 0: "cao-cao", 1: "sun-quan", 2: "simayi", 3: "sun-shangxiang" },
       handsBySeat: { 0: ["SerpentSpear", "Attack", "Dodge", "Peach"],
         1: ["BorrowedSword", "Dodge", "Peach", "Attack"], 2: ["Attack", "Dodge"], 3: ["Attack", "Dodge"] },
-    });
-    if (Number(query(`SELECT turn_seat FROM rooms WHERE id=${quote(candidate.roomId)}`)) === 0) { spearGame = candidate; break; }
-  }
-  assert.ok(spearGame, "the spear holder begins its lawful first turn");
+  });
+  await reachHolderTurn(spearGame, { 0: ["SerpentSpear"], 1: ["BorrowedSword"] });
   const spearHolder = spearGame.view.players.find(p => p.seat === 0);
   const borrower = spearGame.view.players.find(p => p.seat === 1);
   assert.ok(spearHolder && borrower);
@@ -914,11 +943,13 @@ registerProtectedStratagemTest("FND-PORT-03C2A protected Borrowed Sword settles 
     { code: spearGame.code, token: spearGame.token, ...fields }, actor.id);
   const spearHand = id => JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(id)}`));
   const spearPending = () => JSON.parse(query(`SELECT COALESCE(pending_json,'null') FROM rooms WHERE id=${quote(spearGame.roomId)}`));
-  const spearDraw = await drawProtectedCurrentActor(spearGame);
-  const spear = spearDraw.myHand.find(c => c.kind === "SerpentSpear");
+  const spearDraw = await spearSend("draw", spearHolder);
+  assert.equal(spearDraw.status, 200);
+  assert.equal(spearDraw.data.room.phase, "play");
+  const spear = spearHand(spearHolder.id).find(c => c.kind === "SerpentSpear");
   assert.ok(spear);
   assert.equal((await spearSend("play_card", spearHolder, { cardId: spear.id })).status, 200);
-  assert.equal((await spearSend("end_turn", spearHolder)).status, 200);
+  await finishTurn(spearGame, spearHolder, []);
   assert.equal(await wait(() => query(`SELECT phase='draw' AND turn_seat=1 FROM rooms WHERE id=${quote(spearGame.roomId)}`) === "1"), true);
   assert.equal((await spearSend("draw", borrower)).status, 200);
   const spearRoot = spearHand(borrower.id).find(c => c.kind === "BorrowedSword");
