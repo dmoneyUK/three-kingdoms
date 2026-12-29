@@ -1,3 +1,4 @@
+import { parsePublicBorrowedSwordFollowUp, type PublicBorrowedSwordFollowUp } from "./borrowed-sword-follow-up";
 import { CARD_DEFINITIONS } from "./cards";
 import { CARD_KINDS, type CardKind, type CardRank, type CardSuit, type EquipmentZone } from "./model";
 import { matchingVerifiedPlayerCopySegments, type VerifiedPlayerCopySegment } from "./verified-player-copy";
@@ -118,6 +119,7 @@ export type PublicPresentationEvent = {
   effect?: PublicEffectDescriptor;
   committedOutcome?: CommittedPublicOutcome;
   bumperHarvestPick?: PublicBumperHarvestPick;
+  borrowedSwordFollowUp?: PublicBorrowedSwordFollowUp;
 };
 
 /** Minimal metadata appended to an already-committed public room event. */
@@ -151,6 +153,7 @@ export type PublicPresentationEventFactDraft = {
 export type PublicPresentationEventFactProjection = Omit<PublicPresentationEventFactDraft, "committedOutcome"> & {
   committedOutcome?: CommittedPublicOutcome;
   bumperHarvestPick?: PublicBumperHarvestPick;
+  borrowedSwordFollowUp?: PublicBorrowedSwordFollowUp;
 };
 
 /** Server proof for one committed choice from the already-public Harvest pool. */
@@ -216,6 +219,12 @@ export function collectPublicPresentationEventFacts(input: {
       if ((effect?.kind === "bumper_harvest_pick" || hasHarvestPickProof) && !bumperHarvestPick) return;
       const frame = frameRows.find((row) => row.frameId === raw.frameId);
       if (raw.parentFrameId !== undefined && raw.parentFrameId !== (frame?.parentFrameId ?? undefined)) return;
+      const followUp = parsePublicBorrowedSwordFollowUp(event.borrowedSwordFollowUp);
+      const borrowedSwordFollowUp = followUp && raw.category === "CARD_PLAYED"
+        && followUp.attackEventId === event.id && followUp.attackResolutionId === event.resolutionId
+        && raw.rootEventId === event.id && raw.actorId === followUp.holderId && event.actorId === followUp.holderId
+        && Array.isArray(raw.affectedPlayerIds) && raw.affectedPlayerIds.length === 1
+        && raw.affectedPlayerIds[0] === followUp.forcedTargetId ? followUp : null;
       const fact: PublicPresentationEventFactProjection = {
         semantics: "PROVEN", visibility: "PUBLIC", eventId: event.id,
         ...(typeof event.resolutionId === "string" ? { resolutionId: event.resolutionId } : {}), order,
@@ -232,6 +241,7 @@ export function collectPublicPresentationEventFacts(input: {
         ...(Number.isSafeInteger(raw.amount) && (raw.amount as number) >= 0 ? { amount: raw.amount as number } : {}),
         ...(record(raw.effect) ? { effect: raw.effect as { kind: string; label?: string } } : {}),
         ...(bumperHarvestPick ? { bumperHarvestPick } : {}),
+        ...(borrowedSwordFollowUp ? { borrowedSwordFollowUp } : {}),
       };
       const committedIdentity = identity(raw.committedIdentity);
       const rawActorId = nonEmptyString(raw.actorId) ? raw.actorId : undefined;
@@ -714,6 +724,11 @@ function publicEvent(value: unknown, current: PresentationSemanticIdentity): Pub
     || (item.rootEventId !== undefined && !nonEmptyString(item.rootEventId))
     || (item.effect !== undefined && (!record(item.effect) || !nonEmptyString(record(item.effect)?.kind)
       || record(item.effect)?.label !== undefined && !nonEmptyString(record(item.effect)?.label)))) return null;
+  const followUp = parsePublicBorrowedSwordFollowUp(item.borrowedSwordFollowUp);
+  const borrowedSwordFollowUp = followUp && item.category === "CARD_PLAYED" && item.eventId === followUp.attackEventId
+    && item.resolutionId === followUp.attackResolutionId && item.rootEventId === followUp.attackEventId
+    && item.actorId === followUp.holderId && affectedPlayerIds?.length === 1
+    && affectedPlayerIds[0] === followUp.forcedTargetId ? followUp : null;
   const outcomeIdentity = identity(record(item.committedOutcome)?.identity);
   const outcomeCopySegments = publicOutcomeCopySegments(item.outcomeCopySegments, item.outcomeLabel);
   const committedOutcome = item.committedOutcome === undefined || !outcomeIdentity
@@ -756,6 +771,7 @@ function publicEvent(value: unknown, current: PresentationSemanticIdentity): Pub
     } } : {}),
     ...(committedOutcome ? { committedOutcome } : {}),
     ...(bumperHarvestPick ? { bumperHarvestPick } : {}),
+    ...(borrowedSwordFollowUp ? { borrowedSwordFollowUp } : {}),
   };
 }
 
@@ -830,7 +846,8 @@ function retainedPublicFactFromEvent(event: Record<string, unknown>): PublicPres
   if (!fact || !committedIdentity || fact.interactionId !== committedIdentity.interactionId || !nonEmptyString(fact.rootEventId)
     || !RETAINABLE_PUBLIC_EVENT_CATEGORIES.has(fact.category as PublicPresentationEventCategory)
     || fact.category === "CARD_EQUIPPED" && !isCommittedPublicEquipmentFact(event, fact)) return null;
-  const retained = publicEvent(retainedPublicFactWithOutcome(event, fact, committedIdentity, committedIdentity), committedIdentity);
+  const retained = publicEvent({ ...retainedPublicFactWithOutcome(event, fact, committedIdentity, committedIdentity),
+    ...(event.borrowedSwordFollowUp ? { borrowedSwordFollowUp: event.borrowedSwordFollowUp } : {}) }, committedIdentity);
   if (!retained) return null;
   if (fact.category === "CARD_DISCARDED" && !isCommittedPublicDiscardFact(event, fact)
     && !retained.committedOutcome?.changes.some((change) => change.kind === "CARD_DISCARDED")) return null;

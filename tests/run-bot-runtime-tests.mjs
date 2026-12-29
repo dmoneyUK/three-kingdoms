@@ -24,7 +24,7 @@ const testEnv = {
   GAME_TEST_PROFILE: "bot-runtime",
 };
 const requestedNamePattern = process.env.GAME_TEST_NAME_PATTERN;
-const protectedPortNames = "(?:FND-PORT-01A PROTECTED:|FND-PORT-04C1 PROTECTED: idle lobby closes once through its canonical receipt$|FND-PORT-03D3 protected delayed Judgement resumes after real responses and card destinations$|FND-PORT-03D4B protected Lightning hit damages and resumes the turn$|FND-PORT-03D4B protected Eight Trigrams resolves red and black Dodge$|FND-PORT-03F1 protected paid reactions preserve actual cards and resume$|FND-PORT-03F1 protected Retaliation proves Second Wind private hand loss$|FND-PORT-03D1 protected Bumper Harvest resolves real Negation and choices$|FND-PORT-03D2 protected Dismantle and Steal resolve a private hand choice$|FND-PORT-03C2A protected Borrowed Sword settles a real Attack or transfers the Weapon$|FND-PORT-03F2A protected Legacy distributes actual cards after damage and resumes Play$|FND-PORT-03F2B protected Stargazing orders the actual private deck and resumes Draw$|FND-PORT-03F2B PROTECTED: Fanjian and Divine Wisdom preserve real cards and resume$)";
+const protectedPortNames = "(?:FND-PORT-01A PROTECTED:|FND-PORT-04C1 PROTECTED: idle lobby closes once through its canonical receipt$|FND-PORT-03D3 protected delayed Judgement resumes after real responses and card destinations$|FND-PORT-03D4B protected Lightning hit damages and resumes the turn$|FND-PORT-03D4B protected Eight Trigrams resolves red and black Dodge$|FND-PORT-03D4B protected Cavalry reuses the actual Judgement replacement$|FND-PORT-03F1 protected Retaliation proves Second Wind private hand loss$|FND-PORT-03F1 protected paid reactions preserve actual cards and resume$|FND-PORT-03D1 protected Bumper Harvest resolves real Negation and choices$|FND-PORT-03D2 protected Dismantle and Steal resolve a private hand choice$|FND-PORT-03C2A protected Borrowed Sword settles a real Attack or transfers the Weapon$|FND-PORT-03F2A protected Legacy distributes actual cards after damage and resumes Play$|FND-PORT-03F2B protected Stargazing orders the actual private deck and resumes Draw$|FND-PORT-03F2B PROTECTED: Fanjian and Divine Wisdom preserve real cards and resume$)";
 const protectedPortNamePattern = requestedNamePattern
   ? `^(?=[\\s\\S]*(?:${requestedNamePattern}))${protectedPortNames}`
   : `^${protectedPortNames}`;
@@ -43,7 +43,7 @@ const protectedPort01cNamePattern = requestedNamePattern
 const runGroups = mode === "all"
   ? [
     { label: "runtime-and-cards", files, namePattern: requestedNamePattern },
-    { label: "port-01a-protected", files: ["tests/api/lobby-heroes-wei.test.mjs", "tests/api/concurrency.test.mjs", "tests/api/stratagems.test.mjs", "tests/api/equipment.test.mjs"],
+    { label: "port-01a-protected", files: ["tests/api/lobby-heroes-wei.test.mjs", "tests/api/concurrency.test.mjs", "tests/api/stratagems.test.mjs", "tests/api/ma-chao.test.mjs", "tests/api/equipment.test.mjs"],
       namePattern: protectedPortNamePattern },
     { label: "port-01c-protected", files: ["tests/api/four-bot-test-mode.test.mjs"],
       namePattern: protectedPort01cNamePattern },

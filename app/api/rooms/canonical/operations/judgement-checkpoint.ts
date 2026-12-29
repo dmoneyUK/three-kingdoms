@@ -69,7 +69,7 @@ function checkpointCausal(value: unknown) {
     && (causal.parentFrameId === undefined || causal.parentFrameId === null || typeof causal.parentFrameId === "string" && causal.parentFrameId)
     && (causal.causeNodeId === undefined || typeof causal.causeNodeId === "string" && causal.causeNodeId));
 }
-function checkpointJudgementHeader(value: unknown, actorId: string): value is JudgementContinuation {
+export function checkpointJudgementHeader(value: unknown, actorId: string): value is JudgementContinuation {
   const judgement = record(value);
   return Boolean(judgement && judgement.targetId === actorId
     && checkpointOnlyKeys(judgement, ["targetId", "purpose", "revealedCard", "revealedEventId", "activationEventId", "actionRootEventId", "causal", "resume", "resolutionId"])
@@ -231,7 +231,7 @@ function cardsInArray(value: string | null): Card[] | null {
   } catch { return null; }
 }
 
-function judgementCardLocations(snapshot: CanonicalSnapshot): JudgementCardLocation[] | null {
+export function judgementCardLocations(snapshot: CanonicalSnapshot): JudgementCardLocation[] | null {
   const deck = cardsInArray(snapshot.room.deck_json);
   const discard = cardsInArray(snapshot.room.discard_json);
   if (!deck || !discard) return null;
@@ -254,11 +254,11 @@ function judgementCardLocations(snapshot: CanonicalSnapshot): JudgementCardLocat
   return new Set(locations.map(location => location.card.id)).size === locations.length ? locations : null;
 }
 
-function sameJudgementCard(left: Card, right: Card): boolean {
+export function sameJudgementCard(left: Card, right: Card): boolean {
   return left.id === right.id && left.kind === right.kind && left.suit === right.suit && left.rank === right.rank;
 }
 
-function judgementLogRecords(value: string | null): Record<string, unknown>[] | null {
+export function judgementLogRecords(value: string | null): Record<string, unknown>[] | null {
   let log: unknown;
   try { log = JSON.parse(value ?? "[]"); } catch { return null; }
   if (!Array.isArray(log) || !log.every(entry => typeof entry === "string")) return null;

@@ -85,7 +85,8 @@ import { judgementRosterIsHumanOrControlledTest, readCanonicalDelayedJudgementWi
 import type { CanonicalPrivateChoiceInput, CanonicalJudgementRecordInput, CanonicalJudgementStepInput, CanonicalJudgementDestinationInput, CanonicalJudgementResumeInput, CanonicalW09WindowSettleInput, CanonicalHarvestStepInput, CanonicalTargetHandInput, CanonicalTargetCardInput } from "./canonical/contracts";
 import { readCanonicalHarvestChoice, readCanonicalHarvestWindow } from "./canonical/operations/choices";
 import { readCanonicalBorrowedSwordWindow, readCanonicalTargetWindow, selectCanonicalTargetHand, selectCanonicalTargetCard } from "./canonical/operations/target-choice";
-import { readCanonicalBorrowedSword, canTransferBorrowedWeapon } from "./canonical/operations/borrowed-sword";
+import { readCanonicalBorrowedSword, canTransferBorrowedWeapon, canonicalBorrowedSwordFollowUp, projectCanonicalBorrowedSwordFollowUps } from "./canonical/operations/borrowed-sword";
+import type { PublicBorrowedSwordFollowUp } from "../../../game/borrowed-sword-follow-up";
 import { CanonicalPermitStore } from "./canonical/permit-store";
 import { executeRegisteredCanonicalOperation } from "./canonical/writer";
 import { createCanonicalPermitTransport, hasCanonicalDyingWindowOwner, hasCanonicalTriggerOriginOwner } from "../../../worker/canonical-permits";
@@ -95,8 +96,9 @@ import { bindCanonicalLossOrigin, readCanonicalLossOriginEvidence } from "./cano
 import { executeCanonicalWindowSubmission } from "./canonical/operations/window-submission";
 import { readCanonicalSnapshot } from "./canonical/room-snapshot";
 import { readCanonicalTurnHandoff } from "./canonical/operations/turn";
-import type { CanonicalRecoveryInput, CanonicalDyingInput, CanonicalSnapshot, CanonicalW04TransitionInput, CanonicalW05InfluencingAttackInput, CanonicalW05PlayInput, CanonicalW05StratagemContinueInput, CanonicalW05StratagemRootInput } from "./canonical/contracts";
+import { readCanonicalCavalryTarget, readCanonicalExtraJudgementWait, readCanonicalGanglieTarget } from "./canonical/operations/judgement-extra";
 import { readCanonicalEntourageWindow } from "./canonical/operations/window-settle";
+import type { CanonicalRecoveryInput, CanonicalDyingInput, CanonicalSnapshot, CanonicalW04TransitionInput, CanonicalW05InfluencingAttackInput, CanonicalW05PlayInput, CanonicalW05StratagemContinueInput, CanonicalW05StratagemRootInput } from "./canonical/contracts";
 import { allowsLocalProtectedLobbyTest } from "./canonical/protocol";
 import { shouldLookupAuthenticatedSession } from "../internal-bot-session";
 import { emitBotDiagnostic, emitBotDecisionDiagnostic, emitTargetCardIssueDiagnostic, type BotDecisionCard, type BotDecisionDiagnosticContext,
@@ -119,7 +121,7 @@ export const runtime = "edge";
 type TargetCardZone = "hand" | "equipment" | "judgement";
 const PRIVATE_STEAL_RESULT_WINDOW_MS = 12_000;
 type PresentationImportance = "essential" | "informational";
-type PresentationMeta = { botTargetPressure?: TargetPressureRecord; sharedResponseContribution?: SharedResponseContribution; entourageInvocation?: EntourageInvocation; resolutionId?: string; importance?: PresentationImportance; finalResult?: boolean; playedAs?: "attack" | "dodge" | "peach"; actorId?: string; effectNotice?: boolean; judgement?: boolean; initialDeal?: boolean; publicFact?: PublicPresentationEventFactDraft; publicJudgementPresentation?: PublicJudgementPresentationRecord; publicZoneTransition?: PublicPhysicalZoneTransition; publicZoneTransitions?: readonly PublicPhysicalZoneTransition[]; publicDiscardContext?: PresentationPublicDiscardContext; negationSettlement?: PresentationNegationSettlementProof; selfTargetAction?: PresentationSelfTargetActionProof; attackDodgeResponse?: PresentationAttackDodgeResponseProof; duelAttackResponse?: PresentationDuelAttackResponseProof; lustDuelAttackResponse?: PresentationLustDuelAttackResponseProof; publicSkillEffect?: PresentationSkillEffectActionEvent; publicDiaoChanNotice?: DiaoChanSkillNoticeProof; publicDeflectionAction?: PresentationDeflectionActionProof; publicCardEffects?: readonly PresentationPublicCardEffectProof[]; publicSkillEffectSettlement?: PresentationSkillEffectSettlementProof; publicDismantleSettlement?: PresentationDismantleSettlementProof; publicStealSettlement?: PresentationStealSettlementProof; publicCardAcquisitionSettlement?: PresentationCardAcquisitionSettlementProof; publicAttackHitSettlement?: PresentationAttackHitSettlementProof; publicGroupSettlement?: PresentationGroupSettlementProof; publicBumperHarvestSettlement?: PresentationBumperHarvestSettlementProof; bumperHarvestRoot?: { semantics: "PROVEN"; sourceId: string; cardId: string; interactionId?: string; rootFrameId?: string } };
+type PresentationMeta = { canonicalBorrowedSwordFollowUp?: PublicBorrowedSwordFollowUp; botTargetPressure?: TargetPressureRecord; sharedResponseContribution?: SharedResponseContribution; entourageInvocation?: EntourageInvocation; resolutionId?: string; importance?: PresentationImportance; finalResult?: boolean; playedAs?: "attack" | "dodge" | "peach"; actorId?: string; effectNotice?: boolean; judgement?: boolean; initialDeal?: boolean; publicFact?: PublicPresentationEventFactDraft; publicJudgementPresentation?: PublicJudgementPresentationRecord; publicZoneTransition?: PublicPhysicalZoneTransition; publicZoneTransitions?: readonly PublicPhysicalZoneTransition[]; publicDiscardContext?: PresentationPublicDiscardContext; negationSettlement?: PresentationNegationSettlementProof; selfTargetAction?: PresentationSelfTargetActionProof; attackDodgeResponse?: PresentationAttackDodgeResponseProof; duelAttackResponse?: PresentationDuelAttackResponseProof; lustDuelAttackResponse?: PresentationLustDuelAttackResponseProof; publicSkillEffect?: PresentationSkillEffectActionEvent; publicDiaoChanNotice?: DiaoChanSkillNoticeProof; publicDeflectionAction?: PresentationDeflectionActionProof; publicCardEffects?: readonly PresentationPublicCardEffectProof[]; publicSkillEffectSettlement?: PresentationSkillEffectSettlementProof; publicDismantleSettlement?: PresentationDismantleSettlementProof; publicStealSettlement?: PresentationStealSettlementProof; publicCardAcquisitionSettlement?: PresentationCardAcquisitionSettlementProof; publicAttackHitSettlement?: PresentationAttackHitSettlementProof; publicGroupSettlement?: PresentationGroupSettlementProof; publicBumperHarvestSettlement?: PresentationBumperHarvestSettlementProof; bumperHarvestRoot?: { semantics: "PROVEN"; sourceId: string; cardId: string; interactionId?: string; rootFrameId?: string } };
 type AttackDodgeProofDiagnostic = {
   result: "PROVEN" | "REJECTED" | "NOT_ATTEMPTED";
   reason: string;
@@ -1591,7 +1593,7 @@ function freshDecision<T extends { readyAfterEventId?: string }>(pending: T, log
 }
 
 function presentationMeta(log: string[], meta: PresentationMeta | undefined, defaultImportance: PresentationImportance) {
-  return { ...(meta?.botTargetPressure ? { botTargetPressure: meta.botTargetPressure } : {}), ...(meta?.sharedResponseContribution ? { sharedResponseContribution: meta.sharedResponseContribution } : {}), ...(meta?.entourageInvocation ? { entourageInvocation: meta.entourageInvocation } : {}), resolutionId: meta?.resolutionId ?? latestResolutionId(log), importance: meta?.importance ?? defaultImportance, ...(meta?.finalResult ? { finalResult: true } : {}), ...(meta?.playedAs ? { playedAs: meta.playedAs } : {}), ...(meta?.actorId ? { actorId: meta.actorId } : {}), ...(meta?.effectNotice ? { effectNotice: true } : {}), ...(meta?.judgement ? { judgement: true } : {}), ...(meta?.initialDeal ? { initialDeal: true } : {}), ...(meta?.publicFact ? { publicFact: meta.publicFact } : {}), ...(meta?.publicJudgementPresentation ? { publicJudgementPresentation: meta.publicJudgementPresentation } : {}), ...(meta?.publicZoneTransition ? { publicZoneTransition: meta.publicZoneTransition } : {}), ...(meta?.publicZoneTransitions?.length ? { publicZoneTransitions: meta.publicZoneTransitions } : {}), ...(meta?.publicDiscardContext ? { publicDiscardContext: meta.publicDiscardContext } : {}), ...(meta?.negationSettlement ? { negationSettlement: meta.negationSettlement } : {}), ...(meta?.selfTargetAction ? { selfTargetAction: meta.selfTargetAction } : {}), ...(meta?.attackDodgeResponse ? { attackDodgeResponse: meta.attackDodgeResponse } : {}), ...(meta?.duelAttackResponse ? { duelAttackResponse: meta.duelAttackResponse } : {}), ...(meta?.lustDuelAttackResponse ? { lustDuelAttackResponse: meta.lustDuelAttackResponse } : {}), ...(meta?.publicSkillEffect ? { publicSkillEffect: meta.publicSkillEffect } : {}), ...(meta?.publicDiaoChanNotice ? { publicDiaoChanNotice: meta.publicDiaoChanNotice } : {}), ...(meta?.publicDeflectionAction ? { publicDeflectionAction: meta.publicDeflectionAction } : {}), ...(meta?.publicCardEffects?.length ? { publicCardEffects: meta.publicCardEffects } : {}), ...(meta?.publicSkillEffectSettlement ? { publicSkillEffectSettlement: meta.publicSkillEffectSettlement } : {}), ...(meta?.publicDismantleSettlement ? { publicDismantleSettlement: meta.publicDismantleSettlement } : {}), ...(meta?.publicStealSettlement ? { publicStealSettlement: meta.publicStealSettlement } : {}), ...(meta?.publicCardAcquisitionSettlement ? { publicCardAcquisitionSettlement: meta.publicCardAcquisitionSettlement } : {}), ...(meta?.publicAttackHitSettlement ? { publicAttackHitSettlement: meta.publicAttackHitSettlement } : {}), ...(meta?.publicGroupSettlement ? { publicGroupSettlement: meta.publicGroupSettlement } : {}), ...(meta?.publicBumperHarvestSettlement ? { publicBumperHarvestSettlement: meta.publicBumperHarvestSettlement } : {}), ...(meta?.bumperHarvestRoot ? { bumperHarvestRoot: meta.bumperHarvestRoot } : {}) };
+  return { ...(meta?.canonicalBorrowedSwordFollowUp ? { canonicalBorrowedSwordFollowUp: meta.canonicalBorrowedSwordFollowUp } : {}), ...(meta?.botTargetPressure ? { botTargetPressure: meta.botTargetPressure } : {}), ...(meta?.sharedResponseContribution ? { sharedResponseContribution: meta.sharedResponseContribution } : {}), ...(meta?.entourageInvocation ? { entourageInvocation: meta.entourageInvocation } : {}), resolutionId: meta?.resolutionId ?? latestResolutionId(log), importance: meta?.importance ?? defaultImportance, ...(meta?.finalResult ? { finalResult: true } : {}), ...(meta?.playedAs ? { playedAs: meta.playedAs } : {}), ...(meta?.actorId ? { actorId: meta.actorId } : {}), ...(meta?.effectNotice ? { effectNotice: true } : {}), ...(meta?.judgement ? { judgement: true } : {}), ...(meta?.initialDeal ? { initialDeal: true } : {}), ...(meta?.publicFact ? { publicFact: meta.publicFact } : {}), ...(meta?.publicJudgementPresentation ? { publicJudgementPresentation: meta.publicJudgementPresentation } : {}), ...(meta?.publicZoneTransition ? { publicZoneTransition: meta.publicZoneTransition } : {}), ...(meta?.publicZoneTransitions?.length ? { publicZoneTransitions: meta.publicZoneTransitions } : {}), ...(meta?.publicDiscardContext ? { publicDiscardContext: meta.publicDiscardContext } : {}), ...(meta?.negationSettlement ? { negationSettlement: meta.negationSettlement } : {}), ...(meta?.selfTargetAction ? { selfTargetAction: meta.selfTargetAction } : {}), ...(meta?.attackDodgeResponse ? { attackDodgeResponse: meta.attackDodgeResponse } : {}), ...(meta?.duelAttackResponse ? { duelAttackResponse: meta.duelAttackResponse } : {}), ...(meta?.lustDuelAttackResponse ? { lustDuelAttackResponse: meta.lustDuelAttackResponse } : {}), ...(meta?.publicSkillEffect ? { publicSkillEffect: meta.publicSkillEffect } : {}), ...(meta?.publicDiaoChanNotice ? { publicDiaoChanNotice: meta.publicDiaoChanNotice } : {}), ...(meta?.publicDeflectionAction ? { publicDeflectionAction: meta.publicDeflectionAction } : {}), ...(meta?.publicCardEffects?.length ? { publicCardEffects: meta.publicCardEffects } : {}), ...(meta?.publicSkillEffectSettlement ? { publicSkillEffectSettlement: meta.publicSkillEffectSettlement } : {}), ...(meta?.publicDismantleSettlement ? { publicDismantleSettlement: meta.publicDismantleSettlement } : {}), ...(meta?.publicStealSettlement ? { publicStealSettlement: meta.publicStealSettlement } : {}), ...(meta?.publicCardAcquisitionSettlement ? { publicCardAcquisitionSettlement: meta.publicCardAcquisitionSettlement } : {}), ...(meta?.publicAttackHitSettlement ? { publicAttackHitSettlement: meta.publicAttackHitSettlement } : {}), ...(meta?.publicGroupSettlement ? { publicGroupSettlement: meta.publicGroupSettlement } : {}), ...(meta?.publicBumperHarvestSettlement ? { publicBumperHarvestSettlement: meta.publicBumperHarvestSettlement } : {}), ...(meta?.bumperHarvestRoot ? { bumperHarvestRoot: meta.bumperHarvestRoot } : {}) };
 }
 function publicFactFor(causal: CausalContext | undefined, category: PublicPresentationEventFactDraft["category"], fields: Partial<Pick<PublicPresentationEventFactDraft, "rootEventId" | "actorId" | "affectedPlayerIds" | "label" | "outcomeLabel" | "outcomeCopySegments" | "amount" | "effect" | "bumperHarvestPickProof" | "committedOutcome">> = {}, envelope?: CausalEnvelope | null, rootIdentity?: NonNullable<PublicPresentationEventFactDraft["committedIdentity"]>): PublicPresentationEventFactDraft | undefined {
   if (!causal?.interactionId || !causal.frameId) return undefined;
@@ -5926,9 +5928,10 @@ function simpleTurnInputs(snapshot: CanonicalSnapshot, allowDefeatedSeats = fals
   }
   const startContext = turnStartContext(next);
   const startOptions = getTriggeredEffects(startContext);
-  if (privateOpportunityWindowEffectIds(startContext, []).length || startOptions.length
-    && (startOptions.length !== 1 || !(next.hero === "zhuge-liang" && startOptions[0]?.effectId === "zhuge_liang_stargazing"
-      || next.hero === "lady-gan" && startOptions[0]?.effectId === "lady_gan_divine_wisdom"))) return null;
+  const supportedStart = startOptions.length === 1 && (next.hero === "zhuge-liang" && startOptions[0]?.effectId === "zhuge_liang_stargazing"
+    || next.hero === "zhen-ji" && startOptions[0]?.effectId === "zhen_ji_luoshen"
+    || next.hero === "lady-gan" && startOptions[0]?.effectId === "lady_gan_divine_wisdom");
+  if (privateOpportunityWindowEffectIds(startContext, []).length || startOptions.length && !supportedStart) return null;
   return { players, ending, next };
 }
 
@@ -5965,7 +5968,7 @@ function simpleTurnTransition(snapshot: CanonicalSnapshot, step: "turn_end" | "t
     pendingJson = null;
     nextLog = addLogWithId(log, `${ending.name}'s turn-end effects finish; the next living character begins.`, undefined, undefined, eventId).log;
     const start = turnStartTransition(next, nextLog, harvestStepId(eventId, 1));
-    if (start.pending && (!["zhuge-liang", "lady-gan"].includes(next.hero ?? "") || start.phase !== "response") || !start.pending && start.phase !== "draw") return null;
+    if (start.pending && (!["zhuge-liang", "zhen-ji", "lady-gan"].includes(next.hero ?? "") || start.phase !== "response") || !start.pending && start.phase !== "draw") return null;
     pendingJson = start.pending ? serializePending(start.pending) : null;
     nextLog = start.log;
     resultPhase = start.phase;
@@ -6058,7 +6061,7 @@ export function buildCanonicalTurnHandoff(snapshot: CanonicalSnapshot, step: Can
     } else {
       if (step !== "handoff_advance" || handoff.stage !== "advancing" || now < handoff.deadline || now > Date.now()) return null;
       const start = turnStartTransition(next, log, seed);
-      if (start.pending && (!["zhuge-liang", "lady-gan"].includes(next.hero ?? "") || start.phase !== "response")
+      if (start.pending && (!["zhuge-liang", "zhen-ji", "lady-gan"].includes(next.hero ?? "") || start.phase !== "response")
         || !start.pending && start.phase !== "draw") return null;
       phase = start.phase; pendingJson = start.pending ? serializePending(start.pending) : null;
       log = start.log; skillStateJson = start.skillState; turnStartPublicSequence = start.startPublicSequence;
@@ -6377,7 +6380,18 @@ function buildCanonicalEightTrigramsStep(snapshot: CanonicalSnapshot, command: D
     log = addLogWithId(log, "The discard pile is shuffled into a new draw deck.", undefined, undefined, delayedJudgementId(command.seed, 8)).log;
   }
   const draw = drawJudgementCard(deck, discard);
-  if (!draw.card) return null;
+  if (!draw.card) {
+    const resolutionId = pending.resolutionId ?? root.rootResolutionId;
+    const failure = addLogWithId(log, `${actor.name}'s Eight Trigrams has no Judgement card; the Dodge requirement remains.`,
+      undefined, { resolutionId, actorId: actor.id }, delayedJudgementId(command.seed, 3));
+    const retry = withPresentationBarrier({ ...pending, resolutionId, deadline: nextResponseDeadline(actor),
+      disabledProviderIds: [...new Set([...(pending.disabledProviderIds ?? []), "eight_trigrams_dodge"])] }, failure.log, failure.eventId);
+    const resumed = advanceCausalSemanticCheckpoint(envelope, pending.causal.frameId, { stage: "ATTACK_RESPONSE",
+      current: { currentSourceId: source.id, currentEffect: attack.origin, currentTargetIds: [actor.id], resolvingPlayerId: actor.id } });
+    return { ...base, phase: "response", pendingJson: serializePending(retry), deckJson: JSON.stringify(draw.deck),
+      discardJson: JSON.stringify(draw.discard), logJson: JSON.stringify(failure.log),
+      causalEnvelopeJson: JSON.stringify({ ...resumed, checkpoint: { ...resumed.checkpoint, checkpointId: delayedJudgementId(command.seed, 4) } }), playerChanges: [] };
+  }
   const card = draw.card;
   // The ordinary Attack can lack a pending resolution ID. Reuse its public
   // root ID so permit reconstruction never generates a second random ID.
@@ -6389,12 +6403,26 @@ function buildCanonicalEightTrigramsStep(snapshot: CanonicalSnapshot, command: D
     resolutionId, causal: pending.causal,
     resume: { kind: "response", actorId: actor.id, requirement: pending.requirement, reason: pending.reason,
       providerId: "eight_trigrams_dodge", resolutionId, continuation: attack } };
-  // Other heroes' judgement or post-Dodge choices need their own continuation.
-  if (judgementReplacementActor(players, judgement)
-    || getTriggeredEffects(judgementEffectiveTriggerContext(actor, judgement, card)).length
-    || getTriggeredEffects({ event: "attack_dodged", sourceEquipment: equipmentCards(source),
+  // Replacement and post-effective choices retain the real public reveal and
+  // the same Attack root. Other post-Dodge triggers still need their own port.
+  if (getTriggeredEffects({ event: "attack_dodged", sourceEquipment: equipmentCards(source),
       sourceHand: parse<Card[]>(source.hand_json, []), targetHand: parse<Card[]>(actor.hand_json, []),
       targetEquipment: equipmentCards(actor) }).length) return null;
+  const replacement = judgementReplacementActor(players, judgement);
+  const effectiveOptions = getTriggeredEffects(judgementEffectiveTriggerContext(actor, judgement, card));
+  if (effectiveOptions.some(option => option.effectId !== "guo_jia_jealousy_of_god") || effectiveOptions.length > 1) return null;
+  if (replacement || effectiveOptions.length) {
+    const nextEnvelope = causalEnvelopeAtStage(room, pending.causal, "JUDGEMENT", {
+      currentSourceId: actor.id, currentEffect: "eight_trigrams", currentTargetIds: [actor.id], resolvingPlayerId: actor.id,
+    }, delayedJudgementId(command.seed, 5));
+    if (!nextEnvelope) return null;
+    const decision = delayedJudgementDecision(room, players, judgement, card, reveal.eventId,
+      reveal.log, nextEnvelope, command.seed, Boolean(replacement));
+    if (!decision) return null;
+    return { ...base, phase: "response", pendingJson: serializePending(decision.pending), deckJson: JSON.stringify(draw.deck),
+      discardJson: JSON.stringify(draw.discard), logJson: JSON.stringify(decision.log),
+      causalEnvelopeJson: JSON.stringify(decision.envelope), playerChanges: [] };
+  }
   const result = resolveJudgement(card, judgementResolutionFor("eight_trigrams"));
   log = attachPublicJudgementPresentation(reveal.log, judgement,
     publicJudgementPresentationRecord(judgement, "FINAL", card, reveal.eventId, reveal.log));
@@ -6426,6 +6454,246 @@ function buildCanonicalEightTrigramsStep(snapshot: CanonicalSnapshot, command: D
     playerChanges: [] };
 }
 
+/** Resolve only a real, authenticated additional Judgement boundary. Purpose
+ * resumption remains a separate paid checkpoint; no legacy writer is invoked. */
+function buildCanonicalExtraJudgementStep(snapshot: CanonicalSnapshot, command: DelayedJudgementCommand,
+  actor: PlayerRow, players: PlayerRow[], room: RoomRow,
+  base: Pick<CanonicalJudgementStepInput, "kind" | "step" | "actorId" | "tokenHash" | "seed" | "now" | "cardId" |
+    "expectedPendingJson" | "expectedS" | "expectedP" | "deckJson" | "discardJson">): CanonicalJudgementStepInput | null {
+  const { step, seed, cardId, now } = command;
+  const id = (index: number) => delayedJudgementId(seed, index);
+  let log = parse<string[]>(room.log_json, []);
+  let deck = parse<Card[]>(room.deck_json, []);
+  let discard = parse<Card[]>(room.discard_json, []);
+  let envelope = parseCausalEnvelope(room.causal_envelope_json);
+  const changes: CanonicalJudgementStepInput["playerChanges"][number][] = [];
+  const pending = parse<TriggerPending | null>(room.pending_json, null);
+  if (room.phase !== "response" || !pending || pending.kind !== "trigger") return null;
+
+  const finalCheckpoint = (judgement: JudgementContinuation, finalCard: Card, finalEventId: string,
+    decision: "not_required" | "obtain" | "decline", destination: "held" | "hand" | "discard") => {
+    const result = resolveJudgement(judgement.revealedCard, judgementResolutionFor(judgement.purpose), finalCard).status;
+    const checkpoint: PaidCheckpoint = { kind: "canonical_paid_checkpoint", version: 1, id: seed,
+      roomUuid: room.id, turnEpoch: room.turn_epoch, turnSeat: room.turn_seat!,
+      rootEventId: judgement.actionRootEventId ?? judgement.revealedEventId ?? null, paidEventId: finalEventId,
+      stage: "judgement_final", task: { judgement, finalCard, finalEventId, decision, result,
+        originalDestination: judgement.revealedCard.id === finalCard.id ? "held" : "discard",
+        finalDestination: destination, ...(destination === "hand" ? { destinationOwnerId: judgement.targetId } : {}) } };
+    return checkpoint;
+  };
+  const finishReveal = (judgement: JudgementContinuation, finalCard: Card, finalEventId: string,
+    allowReplacement: boolean): CanonicalJudgementStepInput | null => {
+    const target = players.find(player => player.id === judgement.targetId && player.alive === 1);
+    if (!target || !envelope) return null;
+    const replacement = allowReplacement ? judgementReplacementActor(players, judgement) : null;
+    const options = getTriggeredEffects(judgementEffectiveTriggerContext(target, judgement, finalCard));
+    if (options.some(option => option.effectId !== "guo_jia_jealousy_of_god") || options.length > 1) return null;
+    if (replacement || options.length) {
+      const decision = delayedJudgementDecision(room, players, judgement, finalCard, finalEventId, log, envelope, seed, Boolean(replacement));
+      if (!decision) return null;
+      return { ...base, phase: "response", pendingJson: serializePending(decision.pending),
+        deckJson: JSON.stringify(deck), discardJson: JSON.stringify(discard), logJson: JSON.stringify(decision.log),
+        causalEnvelopeJson: JSON.stringify(decision.envelope), playerChanges: changes };
+    }
+    const finalEnvelope = delayedJudgementEnvelope(envelope, judgement, target.id, seed, 12);
+    if (!finalEnvelope) return null;
+    envelope = finalEnvelope;
+    log = attachPublicJudgementPresentation(log, judgement,
+      publicJudgementPresentationRecord(judgement, "FINAL", finalCard, finalEventId, log));
+    const result = resolveJudgement(judgement.revealedCard, judgementResolutionFor(judgement.purpose), finalCard);
+    log = addLogWithId(log, `${target.name} judges ${finalCard.rank}${finalCard.suit}. ${result.status === "satisfied" ? result.rule.successText : result.rule.failureText}`,
+      undefined, { resolutionId: judgement.resolutionId, importance: "essential", finalResult: true }, id(10)).log;
+    const checkpoint = finalCheckpoint(judgement, finalCard, finalEventId, "not_required", "held");
+    return { ...base, phase: "resolving", pendingJson: JSON.stringify(checkpoint), deckJson: JSON.stringify(deck),
+      discardJson: JSON.stringify(discard), logJson: JSON.stringify(log),
+      causalEnvelopeJson: JSON.stringify(envelope), playerChanges: changes };
+  };
+
+  if (step === "extra_replace" || step === "extra_keep" || step === "extra_obtain" || step === "extra_skip") {
+    const bound = readCanonicalExtraJudgementWait(snapshot);
+    if (!bound || bound.actor.id !== actor.id) return null;
+    const { judgement, finalEventId: previousEventId } = bound;
+    if (step === "extra_obtain" || step === "extra_skip") {
+      if (pending.event !== "judgement_effective" || cardId !== null || pending.continuation.kind !== "judgement_effective_event") return null;
+      const finalCard = pending.continuation.finalCard;
+      const context = judgementEffectiveTriggerContext(actor, judgement, finalCard);
+      const option = getTriggeredEffects(context);
+      const execution = resolveTriggeredEffect("guo_jia_jealousy_of_god", context, {});
+      if (option.length !== 1 || option[0]?.effectId !== "guo_jia_jealousy_of_god"
+        || execution?.outcome.kind !== "obtain_judgement_card" || execution.outcome.playerId !== actor.id
+        || execution.outcome.cardId !== finalCard.id) return null;
+      const obtain = step === "extra_obtain";
+      const keep = !obtain && judgement.purpose === "luoshen"
+        && resolveJudgement(judgement.revealedCard, judgementResolutionFor(judgement.purpose), finalCard).status === "satisfied";
+      log = addLogWithId(log, obtain ? `${actor.name} obtains the final Judgement card with Jealousy of God.`
+        : `${actor.name} declines Jealousy of God.`, undefined, { resolutionId: judgement.resolutionId }, id(1)).log;
+      if (obtain) {
+        log = addPrivateHandArrivalEvent(log, actor, finalCard, { sourceZone: "judgement", sourcePlayerId: actor.id,
+          rootEventId: previousEventId, rootResolutionId: judgement.resolutionId,
+          interactionId: judgement.causal?.interactionId, frameId: judgement.causal?.frameId }, { eventId: id(2), committedAt: now });
+        changes.push({ playerId: actor.id, handJson: JSON.stringify([...parse<Card[]>(actor.hand_json, []), finalCard]) });
+      } else if (!keep) {
+        discard = [...discard, finalCard];
+        log = addPublicZoneTransitionEvent(log, { message: "The final public Judgement card moves to the Discard.",
+          causal: judgement.causal, envelope, rootEventId: judgement.actionRootEventId, sourceEventId: previousEventId,
+          actorId: actor.id, affectedPlayerIds: [actor.id], card: finalCard, from: { zone: "JUDGEMENT", ownerId: actor.id },
+          to: { zone: "DISCARD", ownerId: null }, eventId: id(2) });
+      }
+      const checkpoint = finalCheckpoint(judgement, finalCard, previousEventId,
+        obtain ? "obtain" : "decline", obtain ? "hand" : keep ? "held" : "discard");
+      return { ...base, phase: "resolving", pendingJson: JSON.stringify(checkpoint), deckJson: JSON.stringify(deck),
+        discardJson: JSON.stringify(discard), logJson: JSON.stringify(log), causalEnvelopeJson: room.causal_envelope_json, playerChanges: changes };
+    }
+    if (pending.event !== "judgement_revealed" || pending.continuation.kind !== "judgement_revealed_event"
+      || step === "extra_keep" && cardId !== null) return null;
+    const context = judgementTriggerContext(actor, judgement);
+    const option = getTriggeredEffects(context).find(item => item.effectId === "sima_yi_guicai");
+    const execution = step === "extra_replace" && cardId
+      ? resolveTriggeredEffect("sima_yi_guicai", context, { cardIds: [cardId] }) : null;
+    const hand = parse<Card[]>(actor.hand_json, []);
+    const replacementId = execution?.outcome.kind === "judgement_replacement" ? execution.outcome.cardId : null;
+    const replacement = replacementId ? hand.find(card => card.id === replacementId) : null;
+    if (!option || step === "extra_replace" && !replacement || !envelope) return null;
+    const finalCard = replacement ?? judgement.revealedCard;
+    const finalEventId = replacement ? id(1) : previousEventId;
+    if (replacement) {
+      const root = publicRootLink(log, judgement.revealedEventId);
+      const materials = publicCardMaterials([replacement], [{ playerId: actor.id, hand, equipment: equipmentCards(actor) }], "JUDGEMENT");
+      if (!root || !materials) return null;
+      log = addCardEventWithPublicEffect(log, actor.name, replacement, bound.target.name, "reveal", {
+        effectId: "sima_yi_guicai", effectClass: "JUDGEMENT", activationOwnerId: actor.id, materials,
+        targetId: bound.target.id, outcome: "REPLACED_JUDGEMENT", ...root,
+        ...(judgement.causal ? { interactionId: judgement.causal.interactionId, rootFrameId: judgement.causal.frameId } : {}),
+      }, { judgement: true, resolutionId: judgement.resolutionId }, finalEventId).log;
+      log = addLogWithId(log, `${judgementActorName(actor)} replaces the Judgement card with ${replacement.rank}${replacement.suit} using Necromancy.`,
+        undefined, undefined, id(2)).log;
+      discard = [...discard, judgement.revealedCard];
+      log = addPublicZoneTransitionEvent(log, { message: "A replaced public Judgement card moves to the Discard.",
+        causal: judgement.causal, envelope, rootEventId: judgement.actionRootEventId, sourceEventId: judgement.revealedEventId,
+        actorId: bound.target.id, affectedPlayerIds: [bound.target.id], card: judgement.revealedCard,
+        from: { zone: "DECK", ownerId: null }, to: { zone: "DISCARD", ownerId: null }, eventId: id(3) });
+      changes.push({ playerId: actor.id, handJson: JSON.stringify(hand.filter(card => card.id !== replacement.id)) });
+    } else log = addLogWithId(log, `${judgementActorName(actor)} declines Necromancy; the revealed Judgement card remains final.`,
+      undefined, undefined, id(2)).log;
+    return finishReveal(judgement, finalCard, finalEventId, false);
+  }
+
+  if (step !== "extra_open" && step !== "extra_decline" || cardId !== null || pending.actorId !== actor.id) return null;
+  let purpose: "luoshen" | "cavalry" | "ganglie";
+  let resume: JudgementContinuation["resume"];
+  let rootEventId: string;
+  let resolutionId: string;
+  let causal: CausalContext;
+  let target = actor;
+  let activationId: string | undefined;
+  if (pending.event === "turn_start" && pending.continuation.kind === "turn_start_event"
+    && pending.continuation.playerId === actor.id && actor.hero === "zhen-ji" && actor.seat === room.turn_seat
+    && !pending.continuation.resolvedEffectIds?.length && !pending.resolvedEffectIds?.length) {
+    const options = getTriggeredEffects(turnStartContext(actor));
+    if (options.length !== 1 || options[0]?.effectId !== "zhen_ji_luoshen"
+      || resolveTriggeredEffect("zhen_ji_luoshen", turnStartContext(actor), {})?.outcome.kind !== "judgement"
+      || room.causal_envelope_json !== null) return null;
+    purpose = "luoshen"; resume = { kind: "luoshen", playerId: actor.id };
+    rootEventId = id(1); resolutionId = id(2); activationId = rootEventId;
+    const frame = createCausalFrame({ frameId: id(3), stage: "JUDGEMENT",
+      origin: { originSourceId: actor.id, originEffect: "luoshen", originalTargetIds: [actor.id] },
+      current: { currentSourceId: actor.id, currentEffect: "luoshen", currentTargetIds: [actor.id], resolvingPlayerId: actor.id } });
+    envelope = createCausalEnvelope({ interactionId: id(4), frames: [frame], activeFrameId: frame.frameId,
+      checkpoint: { checkpointId: id(5), frameId: frame.frameId, stage: "JUDGEMENT" } });
+    causal = contextFor(envelope, frame.frameId);
+  } else if (pending.event === "attack_targeted") {
+    const bound = readCanonicalCavalryTarget(snapshot);
+    if (!bound || bound.source.id !== actor.id) return null;
+    const options = attackTargetedOptions(bound.source as PlayerRow, bound.target as PlayerRow, [], players);
+    if (options.length !== 1 || options[0]?.effectId !== "ma_chao_cavalry") return null;
+    purpose = "cavalry"; resume = { kind: "attack_targeted", declaration: bound.attack };
+    rootEventId = String(bound.root.id); resolutionId = String(bound.root.resolutionId); causal = bound.attack.causal!;
+    if (!envelope || !causal) return null;
+    target = actor;
+  } else if (pending.event === "damage_suffered" && pending.continuation.kind === "damage_suffered_event"
+    && actor.hero === "xiahou-dun") {
+    const damage = pending.continuation;
+    const source = players.find(player => player.id === damage.sourceId && player.alive === 1);
+    const root = gameTimeline(log).find(event => event.id === damage.rootEventId);
+    const frame = envelope?.frames.find(item => item.frameId === damage.causal?.frameId);
+    const card = damage.damageCards?.[0];
+    if (!source || damage.targetId !== actor.id || damage.stage !== "reaction" || damage.amount !== 1
+      || damage.damageCause !== "attack" || damage.resumeGroup || damage.resumeDamageSuffered || damage.resumeTurnEnd
+      || damage.damageCards?.length !== 1 || card?.kind !== "Attack" || !damage.rootEventId || !damage.resolutionId
+      || !root || root.type !== "card" || root.action !== "play" || (root.card as Card | undefined)?.id !== card.id
+      || !damage.causal || !envelope || envelope.interactionId !== damage.causal.interactionId
+      || envelope.activeFrameId !== damage.causal.frameId || frame?.stage !== "DAMAGE"
+      || frame.current.currentSourceId !== source.id || frame.current.currentTargetIds.length !== 1
+      || frame.current.currentTargetIds[0] !== actor.id || checkpointCardLocations(players, deck, discard, card.id).join() !== "DISCARD") return null;
+    const skill = parse<KingSkillState>(room.skill_state_json, {});
+    const options = damageSufferedTriggerOptions(source, actor, 1, undefined, damage.resolvedEffectIds, [card],
+      damage.resolvedDamagePointEffectIds, "attack", damage.physicalSuit, skill, true, [card.id]);
+    if (options.length !== 1 || options[0]?.effectId !== "xiahou_dun_ganglie") return null;
+    purpose = "ganglie"; resume = { kind: "damage_suffered", continuation: { ...damage, secondaryEffectId: "xiahou_dun_ganglie" } };
+    rootEventId = damage.rootEventId; resolutionId = damage.resolutionId; causal = damage.causal; activationId = id(1);
+  } else return null;
+
+  const stopWithoutReveal = (): CanonicalJudgementStepInput | null => {
+    if (purpose === "luoshen") {
+      log = addLogWithId(log, `${actor.name} ${step === "extra_decline" ? "declines Godess of Luo River" : "has no card available for Godess of Luo River"}; normal turn processing begins.`,
+        undefined, { resolutionId, actorId: actor.id }, id(10)).log;
+      return { ...base, phase: "draw", pendingJson: null, deckJson: JSON.stringify(deck), discardJson: JSON.stringify(discard),
+        logJson: JSON.stringify(log), causalEnvelopeJson: null, playerChanges: changes };
+    }
+    if (purpose === "cavalry" && resume.kind === "attack_targeted" && envelope) {
+      const opponent = players.find(player => player.id === resume.declaration.targetId && player.alive === 1);
+      if (!opponent) return null;
+      const declaration = { ...resume.declaration, resolutionId };
+      log = addLogWithId(log, `${actor.name} ${step === "extra_decline" ? "declines Cavalry" : "has no card available for Cavalry"}; the Attack continues normally.`,
+        undefined, { resolutionId, actorId: actor.id }, id(10)).log;
+      const next = advanceCausalSemanticCheckpoint(envelope, causal.frameId, { stage: "ATTACK_RESPONSE", checkpointId: id(11),
+        current: { currentSourceId: actor.id, currentEffect: declaration.origin, currentTargetIds: [opponent.id], resolvingPlayerId: opponent.id } });
+      return { ...base, phase: "response", pendingJson: JSON.stringify(withPresentationBarrier(attackResponseDecision(declaration, opponent), log, id(10))),
+        deckJson: JSON.stringify(deck), discardJson: JSON.stringify(discard), logJson: JSON.stringify(log),
+        causalEnvelopeJson: JSON.stringify(next), playerChanges: changes };
+    }
+    if (purpose === "ganglie" && resume.kind === "damage_suffered") {
+      const damage = { ...resume.continuation, resolvedEffectIds: [...new Set([...(resume.continuation.resolvedEffectIds ?? []), "xiahou_dun_ganglie"])],
+        secondaryEffectId: undefined, judgementCard: undefined, stage: "reaction" as const };
+      const next = afterCanonicalPaidDamage(room, damage, players, deck, discard, log, () => id(11));
+      if (!next || next.pending) return null;
+      log = addLogWithId(next.log, `${actor.name} ${step === "extra_decline" ? "declines Stauchness" : "has no card available for Stauchness Judgement"}; normal processing resumes.`,
+        undefined, { resolutionId, actorId: actor.id }, id(12)).log;
+      return { ...base, phase: next.phase, pendingJson: null, deckJson: JSON.stringify(deck), discardJson: JSON.stringify(discard),
+        logJson: JSON.stringify(log), causalEnvelopeJson: null, playerChanges: changes };
+    }
+    return null;
+  };
+  if (step === "extra_decline") return stopWithoutReveal();
+  if (step !== "extra_open" || !envelope) return null;
+  // Freeze the same reshuffle for the initial plan and registry reconstruction.
+  if (!deck.length && discard.length) {
+    deck = [...discard]; discard = [];
+    let state = 0x811c9dc5;
+    for (const character of seed) state = Math.imul(state ^ character.charCodeAt(0), 0x01000193) >>> 0;
+    for (let index = deck.length - 1; index > 0; index--) {
+      state ^= state << 13; state ^= state >>> 17; state ^= state << 5; state >>>= 0;
+      const selected = state % (index + 1); [deck[index], deck[selected]] = [deck[selected]!, deck[index]!];
+    }
+    log = addLogWithId(log, "The discard pile is shuffled into a new draw deck.", undefined, undefined, id(8)).log;
+  }
+  const draw = drawJudgementCard(deck, discard);
+  if (!draw.card) return stopWithoutReveal();
+  deck = draw.deck; discard = draw.discard;
+  if (activationId) log = addLogWithId(log, purpose === "ganglie" ? `${actor.name} uses Stauchness.` : `${actor.name} uses Godess of Luo River.`, undefined,
+    { resolutionId, actorId: actor.id, importance: "essential" }, activationId).log;
+  const reveal = addCardEventWithId(log, target.name, draw.card, target.name, "reveal", true,
+    { judgement: true, resolutionId }, id(6));
+  log = reveal.log;
+  const judgement: JudgementContinuation = { targetId: target.id, purpose, revealedCard: draw.card, revealedEventId: reveal.eventId,
+    ...(activationId ? { activationEventId: activationId } : {}), actionRootEventId: rootEventId, resolutionId, causal, resume };
+  const nextEnvelope = causalEnvelopeAtStage({ ...room, causal_envelope_json: JSON.stringify(envelope) }, causal, "JUDGEMENT",
+    { currentSourceId: target.id, currentEffect: purpose, currentTargetIds: [target.id], resolvingPlayerId: target.id }, id(7));
+  if (!nextEnvelope) return null;
+  envelope = nextEnvelope;
+  return finishReveal(judgement, draw.card, reveal.eventId, true);
+}
+
 /** Pure reconstruction of an authenticated delayed-card start or Necromancy choice. */
 export function buildCanonicalDelayedJudgementStep(snapshot: CanonicalSnapshot, command: DelayedJudgementCommand): CanonicalJudgementStepInput | null {
   const { room, protocol } = snapshot;
@@ -6444,6 +6712,7 @@ export function buildCanonicalDelayedJudgementStep(snapshot: CanonicalSnapshot, 
   const base = { kind: "w10_judgement_step" as const, ...command, expectedPendingJson: room.pending_json,
     expectedS: protocol.control.scheduling_revision, expectedP: protocol.control.projection_revision,
     deckJson: room.deck_json, discardJson: room.discard_json };
+  if (command.step.startsWith("extra_")) return buildCanonicalExtraJudgementStep(snapshot, command, actor, players, gameRoom, base);
   if (command.step === "eight_trigrams") {
     return buildCanonicalEightTrigramsStep(snapshot, command, actor, players, gameRoom, base);
   }
@@ -7613,11 +7882,14 @@ export function buildCanonicalDying(snapshot: CanonicalSnapshot, command: DyingC
     const hp = applyDamage(target.hp ?? 1, amount);
     if (borrowed && isDying(hp)) return null;
     const damageCards = attack.damageCards;
+    const card = damageCards[0]!;
     const discard = parse<Card[]>(room.discard_json, []);
     const recoverable = damageCards.filter(card => discard.filter(c => c.id === card.id).length === 1).map(card => card.id);
-    if (amount !== 1 || damageTriggerOptions(source, target).length
-      || damageSufferedTriggerOptions(source, { ...target, hp }, amount, undefined, [], damageCards, [], "attack",
-        attack.physicalSuit, skill, true, recoverable).length) return null;
+    const postOptions = damageSufferedTriggerOptions(source, { ...target, hp }, amount, undefined, [], damageCards, [], "attack",
+      attack.physicalSuit, skill, true, recoverable);
+    const ganglie = !borrowed && damageCards.length === 1 && !isDying(hp) && target.hero === "xiahou-dun"
+      && postOptions.length === 1 && postOptions[0]?.effectId === "xiahou_dun_ganglie";
+    if (amount !== 1 || damageTriggerOptions(source, target).length || postOptions.length && !ganglie) return null;
     const fact = publicFactFor(attack.causal, "DAMAGE_APPLIED", { rootEventId: root.rootEventId, actorId: source.id,
       affectedPlayerIds: [target.id], label: "Attack", amount, outcomeLabel: "lost 1 HP to damage",
       effect: { kind: "damage_applied" }, committedOutcome: { source: { kind: "damage", label: "Attack", cardKind: "Attack" },
@@ -7628,7 +7900,24 @@ export function buildCanonicalDying(snapshot: CanonicalSnapshot, command: DyingC
       { resolutionId: root.rootResolutionId, actorId: source.id, publicFact: fact }, id(0)).log;
     log = attachAttackHitSettlement(log, root);
     change(target, { hp });
-    if (!isDying(hp)) { phase = attack.resumePhase!; pendingJson = null; causalJson = null; }
+    if (ganglie && attack.causal) {
+      const updated = rows.map(player => player.id === target.id ? { ...player, hp } : player);
+      const damage: DamageSufferedTriggerContinuation = { kind: "damage_suffered_event", sourceId: source.id,
+        targetId: target.id, amount, damagePointIndex: 0, damagePointCount: amount, resumePhase: attack.resumePhase!,
+        resumePlayerId: source.id, sequenceStartCardId: card.id, rootEventId: root.rootEventId, origin: "card",
+        damageCause: "attack", damageCards: [card], physicalSuit: card.suit,
+        stage: "reaction", resolvedEffectIds: [], resolvedDamagePointEffectIds: [], resolutionId: root.rootResolutionId, causal: attack.causal };
+      const next = afterCanonicalPaidDamage(r, damage, updated, parse<Card[]>(room.deck_json, []),
+        parse<Card[]>(room.discard_json, []), log, () => id(10));
+      const nextEnvelope = causalEnvelopeAtStage(r, attack.causal, "DAMAGE", { currentSourceId: source.id,
+        currentEffect: "attack", currentTargetIds: [target.id], resolvingPlayerId: target.id }, id(15));
+      if (!next?.pending || next.pending.kind !== "trigger" || next.pending.event !== "damage_suffered"
+        || next.pending.actorId !== target.id || !nextEnvelope) return null;
+      phase = "response"; pendingJson = serializePending(next.pending); log = next.log; causalJson = JSON.stringify(nextEnvelope);
+      const projected = { ...snapshot, players: updated, room: { ...room, phase, pending_json: pendingJson,
+        log_json: JSON.stringify(log), causal_envelope_json: causalJson } };
+      if (!readCanonicalGanglieTarget(projected)) return null;
+    } else if (!isDying(hp)) { phase = attack.resumePhase!; pendingJson = null; causalJson = null; }
     else {
       const updated = rows.map(p => p.id === target.id ? { ...p, hp } : p);
       const base: DyingPending = { kind: "dying", sourceId: source.id, targetId: target.id, actorId: target.id,
@@ -12942,8 +13231,10 @@ export function buildCanonicalBorrowedSword(snapshot: CanonicalSnapshot,
         { playerId: holder.id, hand: holderHand, equipment: equipmentCards(holderRow) }, target.id, "Attack", "DISCARD", spear);
       const proof = conversion && spear ? { ...conversion, ...root } : conversion;
       if (command.providerId !== "card" && !proof) return null;
-      const meta: PresentationMeta = { resolutionId: id(5), actorId: holder.id,
-        ...(resolved.playedAs ? { playedAs: resolved.playedAs } : {}), ...(fact ? { publicFact: fact } : {}) };
+      const followUp = canonicalBorrowedSwordFollowUp(read, id(1), id(5), command.providerId, attacks);
+      if (!followUp || !fact?.committedIdentity) return null;
+      const meta: PresentationMeta = { resolutionId: id(5), actorId: holder.id, canonicalBorrowedSwordFollowUp: followUp,
+        ...(resolved.playedAs ? { playedAs: resolved.playedAs } : {}), publicFact: fact };
       nextLog = attacks.length === 1
         ? proof ? addCardEventWithPublicEffect(log, holder.name, attacks[0], target.name, "play", proof, meta, id(1)).log
           : addCardEvent(log, holder.name, attacks[0], target.name, "play", true, meta, id(1))
@@ -13405,13 +13696,16 @@ async function roomState(
     return null;
   }
   const credentialHash = readContext?.credentialHash ?? (token ? await hash(token) : "");
-  const snapshot = await loadRoomReadSnapshot<RoomRow, PlayerRow>(env.DB, {
-    code,
-    expectedRoomId: readContext?.expectedRoomId,
-    credentialHash,
-    onBatch: (statementCount) => recordGetRoomRead(readContext, "snapshot", statementCount),
-  });
+  const readInput = { code, expectedRoomId: readContext?.expectedRoomId, credentialHash,
+    onBatch: (statementCount: number) => recordGetRoomRead(readContext, "snapshot", statementCount) };
+  let snapshot = await loadRoomReadSnapshot<RoomRow, PlayerRow>(env.DB, readInput);
   if (!snapshot) return null;
+  if (snapshot.room.write_protocol === 1 && snapshot.room.log_json?.includes("canonicalBorrowedSwordFollowUp")) {
+    snapshot = await loadRoomReadSnapshot<RoomRow, PlayerRow>(env.DB, {
+      ...readInput, expectedRoomId: snapshot.room.id, canonicalEvidence: true,
+    });
+    if (!snapshot) return null;
+  }
   const room = snapshot.room;
   const allPlayers = snapshot.players;
   const latestBotWorkStatus = new Map<string, string>();
@@ -13656,7 +13950,13 @@ async function buildRoomProjection(
     ...(deckReorderPending && me?.id === deckReorderPending.actorId ? { deckReorder: { cards: deckReorderPending.cards, minTop: deckReorderPending.minTop, maxTop: deckReorderPending.maxTop } } : {}),
     ...(!concealPrivateTriggerDecision && presentation ? { presentation } : {}),
   };
-  const viewerTimeline = roomLogTimeline(rawLog, me?.id, decodedLog);
+  const evidence = snapshot.canonicalEvidence;
+  const acknowledgedBorrowedSword = room.write_protocol === 1 && !!evidence
+    && evidence.control.room_uuid === room.id && evidence.control.reserved_high === evidence.control.sealed_through
+    && evidence.control.sealed_through === evidence.control.acked_through;
+  const viewerTimeline = projectCanonicalBorrowedSwordFollowUps(
+    roomLogTimeline(rawLog, me?.id, decodedLog), players, acknowledgedBorrowedSword);
+
   const privateProofCandidatePresent = hasPrivateProofCandidate(rawLog);
   const privateStealResultEvents = viewerTimeline.filter((event) => event.privateStealResult !== undefined);
   const projectedTimeline = viewerTimeline.flatMap((event) => {
@@ -18625,7 +18925,8 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       if (action === "apply_trigger" && execution?.outcome.kind !== "judgement_replacement") return json({ error: "That Necromancy decision is no longer available.", stale: true, room: await roomState(code, token) }, 409);
       if (liveRoom.write_protocol === 1) {
         const result = await executeCanonicalDelayedJudgement(liveRoom, {
-          step: action === "apply_trigger" ? "replace" : "keep", actorId: actor.id, tokenHash: actor.token_hash,
+          step: continuation.judgement.resume.kind === "delayed" ? (action === "apply_trigger" ? "replace" : "keep")
+            : (action === "apply_trigger" ? "extra_replace" : "extra_keep"), actorId: actor.id, tokenHash: actor.token_hash,
           cardId: execution?.outcome.kind === "judgement_replacement" && action === "apply_trigger" ? execution.outcome.cardId : null,
         });
         return result === 200 ? json({ room: await roomState(code, token) })
@@ -18686,6 +18987,13 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       const resolutionId = continuation.judgement.resolutionId
         ?? (typeof finalPublicEvent?.resolutionId === "string" ? finalPublicEvent.resolutionId : undefined);
       if (!resolutionId) return json({ error: "That post-Judgment decision is missing its canonical resolution identity.", stale: true, room: await roomState(code, token) }, 409);
+      if (liveRoom.write_protocol === 1 && continuation.judgement.resume.kind !== "delayed") {
+        if (internalBot) return json({ error: "That protected Judgement choice is unavailable." }, 409);
+        const result = await executeCanonicalDelayedJudgement(liveRoom, {
+          step: action === "apply_trigger" ? "extra_obtain" : "extra_skip", actorId: actor.id, tokenHash: actor.token_hash, cardId: null });
+        return result === 200 ? json({ room: await roomState(code, token) })
+          : json({ error: "This protected Judgement destination could not be committed.", stale: result === 409 }, result);
+      }
       const checkpointContinuation: JudgementEffectiveTriggerContinuation = {
         ...continuation,
         judgement: { ...continuation.judgement, resolutionId },
@@ -18799,6 +19107,36 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         return json({ error: "That turn-start choice is unavailable." }, 409);
       return commitPrivateChoice(liveRoom, me, token, isTestController,
         action === "apply_trigger" ? "divine_apply" : "divine_decline");
+    }
+    if (liveRoom?.write_protocol === 1 && trigger && trigger.actorId === me.id
+      && continuation?.kind === "turn_start_event" && me.hero === "zhen-ji"
+      && (action === "apply_trigger" || action === "decline_trigger_effect")) {
+      if (internalBot || action === "apply_trigger" && triggerExecution?.effectId !== "zhen_ji_luoshen")
+        return json({ error: "That Judgement choice is unavailable." }, 409);
+      const result = await executeCanonicalDelayedJudgement(liveRoom, {
+        step: action === "apply_trigger" ? "extra_open" : "extra_decline", actorId: me.id, tokenHash: me.token_hash, cardId: null });
+      return result === 200 ? json({ room: await roomState(code, token) })
+        : json({ error: "This protected Judgement could not be committed.", stale: result === 409 }, result);
+    }
+    if (liveRoom?.write_protocol === 1 && trigger && trigger.actorId === me.id
+      && continuation?.kind === "damage_suffered_event" && me.hero === "xiahou-dun" && continuation.stage === "reaction"
+      && (action === "apply_trigger" || action === "decline_trigger_effect")) {
+      if (internalBot || action === "apply_trigger" && triggerExecution?.effectId !== "xiahou_dun_ganglie")
+        return json({ error: "That Judgement choice is unavailable." }, 409);
+      const result = await executeCanonicalDelayedJudgement(liveRoom, {
+        step: action === "apply_trigger" ? "extra_open" : "extra_decline", actorId: me.id, tokenHash: me.token_hash, cardId: null });
+      return result === 200 ? json({ room: await roomState(code, token) })
+        : json({ error: "This protected Judgement could not be committed.", stale: result === 409 }, result);
+    }
+    if (liveRoom?.write_protocol === 1 && trigger && trigger.actorId === me.id
+      && continuation?.kind === "attack_targeted_event" && me.hero === "ma-chao"
+      && (action === "apply_trigger" || action === "decline_trigger_effect")) {
+      if (internalBot || action === "apply_trigger" && triggerExecution?.effectId !== "ma_chao_cavalry")
+        return json({ error: "That Judgement choice is unavailable." }, 409);
+      const result = await executeCanonicalDelayedJudgement(liveRoom, {
+        step: action === "apply_trigger" ? "extra_open" : "extra_decline", actorId: me.id, tokenHash: me.token_hash, cardId: null });
+      return result === 200 ? json({ room: await roomState(code, token) })
+        : json({ error: "This protected Judgement could not be committed.", stale: result === 409 }, result);
     }
     if (liveRoom?.write_protocol === 1 && trigger && trigger.actorId === me.id
       && continuation?.kind === "turn_start_event" && me.hero === "zhuge-liang"
@@ -20791,9 +21129,11 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         const target = targets[0];
         const protectedPlay = liveRoom.write_protocol === 1;
         const protectedTargetOptions = protectedPlay ? attackTargetedOptions(me, target, [], players) : [];
-        const protectedYinYang = protectedTargetOptions.length === 1 && protectedTargetOptions[0]?.effectId === YIN_YANG_PROVIDER
-          && card.kind === "Attack" && !attackCardProvider && attackDodgeCount(me) === 1 && !hasBlueSteelSword(me);
-        if (protectedPlay && (targets.length !== 1 || protectedTargetOptions.length > 0 && !protectedYinYang)) {
+        const protectedSinglePhysical = card.kind === "Attack" && !attackCardProvider && attackDodgeCount(me) === 1 && !hasBlueSteelSword(me);
+        const protectedYinYang = protectedTargetOptions.length === 1 && protectedTargetOptions[0]?.effectId === YIN_YANG_PROVIDER && protectedSinglePhysical;
+        const protectedCavalry = protectedTargetOptions.length === 1 && protectedTargetOptions[0]?.effectId === "ma_chao_cavalry"
+          && me.hero === "ma-chao" && protectedSinglePhysical;
+        if (protectedPlay && (targets.length !== 1 || protectedTargetOptions.length > 0 && !protectedYinYang && !protectedCavalry)) {
           return json({ error: "This Attack continuation is held until its optional target effect is supported." }, 503);
         }
         if (!protectedPlay && !await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
@@ -20831,7 +21171,8 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         const targetedActor = attackTargetedActor(me, target, [], players);
         let attackState: CausalRoomState & { discard: Card[] };
         if (targetedActor) {
-          if (protectedPlay && (!protectedYinYang || targetedActor.id !== target.id)) return json({ error: "This Attack-targeted response is held until its optional effect is supported." }, 503);
+          if (protectedPlay && !(protectedYinYang && targetedActor.id === target.id || protectedCavalry && targetedActor.id === me.id))
+            return json({ error: "This Attack-targeted response is held until its optional effect is supported." }, 503);
           const targeted = addLogWithId(log, `${me.name}'s Attack-targeted abilities open for ${target.name}.`);
           const pending = attackTargetedPending(declaration, targetedActor, targeted.log, targeted.eventId);
           attackState = { phase: "response", pending, discard, log: targeted.log, causalEnvelope: envelope };
