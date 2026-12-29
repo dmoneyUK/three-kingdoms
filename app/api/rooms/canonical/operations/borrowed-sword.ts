@@ -3,6 +3,7 @@ import { borrowedSwordLegality } from "../../../../../game/capabilities/borrowed
 import { CARD_KINDS, type Card, type EquipmentZone } from "../../../../../game/model";
 import type { BorrowedSwordPending, ResponsePending } from "../../../../../game/pending";
 import { parseCausalEnvelope } from "../../../../../game/presentation-causality";
+import { parsePublicBorrowedSwordFollowUp, type BorrowedSwordAttackProvider, type PublicBorrowedSwordFollowUp } from "../../../../../game/borrowed-sword-follow-up";
 import { isCanonicalControl, type CanonicalSnapshot } from "../contracts";
 import { judgementRosterIsHumanOrControlledTest } from "./judgement-checkpoint";
 import { readCanonicalBorrowedSwordWindow } from "./target-choice";
@@ -148,3 +149,86 @@ export function canTransferBorrowedWeapon(read: NonNullable<ReturnType<typeof re
   return Boolean(read.weaponUnchanged && weapon && !read.sourceHand.some(c => c.id === weapon.id));
 }
 export { readCanonicalBorrowedSwordWindow };
+
+/** Bind a paid Attack to the exact forced choice and its original public Sword.
+ * Called only by the deterministic W05 builder after physical response resolution.
+ */
+export function canonicalBorrowedSwordFollowUp(
+  read: NonNullable<ReturnType<typeof readCanonicalBorrowedSword>>,
+  attackEventId: string, attackResolutionId: string, providerId: string, materials: readonly Card[],
+): PublicBorrowedSwordFollowUp | null {
+  const { force, frame, env, source, holder, target } = read;
+  const parent = env.frames.find(f => f.frameId === frame.parentFrameId);
+  const ref = frame.origin.originRef;
+  if (!force?.causal || !target || !force.rootEventId || !force.rootResolutionId || !force.rootCardId
+    || !parent || parent.stage !== "SEQUENTIAL_CHOICE" || parent.origin.originSourceId !== source.id
+    || parent.origin.originEffect !== "Borrowed Sword" || parent.origin.originalTargetIds.length !== 1
+    || parent.origin.originalTargetIds[0] !== holder.id || parent.current.currentSourceId !== source.id
+    || parent.current.currentEffect !== "Borrowed Sword" || parent.current.resolvingPlayerId !== source.id
+    || parent.current.currentTargetIds.length !== 1 || parent.current.currentTargetIds[0] !== holder.id
+    || ref?.interactionId !== env.interactionId || ref?.frameId !== parent.frameId
+    || force.causal.interactionId !== env.interactionId || force.causal.frameId !== frame.frameId
+    || force.sourceId !== source.id || force.holderId !== holder.id || force.targetId !== target.id
+    || !materials.every(c => read.holderHand.some(h => sameCard(c, h)))) return null;
+  return parsePublicBorrowedSwordFollowUp({ semantics: "PROVEN", visibility: "PUBLIC",
+    borrowedSwordEventId: force.rootEventId, borrowedSwordResolutionId: force.rootResolutionId,
+    borrowedSwordCardId: force.rootCardId, attackEventId, attackResolutionId,
+    borrowerId: source.id, holderId: holder.id, forcedTargetId: target.id,
+    providerId: providerId as BorrowedSwordAttackProvider, effectiveKind: "Attack",
+    materials: materials.map(c => ({ cardId: c.id, ownerId: holder.id, fromZone: "HAND", toZone: "DISCARD" })) });
+}
+
+/** Project only the public proof of an acknowledged W05 result. The draft is
+ * never exposed directly. Recheck both unique events and the exact physical
+ * conversion against the persisted public timeline.
+ */
+export function projectCanonicalBorrowedSwordFollowUps(
+  timeline: readonly Record<string, unknown>[], players: readonly { id: string; name: string }[], acknowledged: boolean,
+): Record<string, unknown>[] {
+  return timeline.map(event => {
+    const { canonicalBorrowedSwordFollowUp: raw, borrowedSwordFollowUp: _untrusted, ...safe } = event;
+    void _untrusted;
+    if (!acknowledged || !raw) return safe;
+    const p = parsePublicBorrowedSwordFollowUp(raw);
+    if (!p || event.id !== p.attackEventId || event.resolutionId !== p.attackResolutionId
+      || event.actorId !== p.holderId || (event.type !== "card" && event.type !== "cards")
+      || event.action !== "play" || event.presentation === false || event.privateToPlayerId !== undefined) return safe;
+    const roots = timeline.filter(e => e.id === p.borrowedSwordEventId);
+    const attacks = timeline.filter(e => e.id === p.attackEventId);
+    const root = roots[0], rootCard = obj(root?.card), fact = obj(event.publicFact);
+    const borrower = players.find(player => player.id === p.borrowerId);
+    const holder = players.find(player => player.id === p.holderId);
+    const target = players.find(player => player.id === p.forcedTargetId);
+    if (roots.length !== 1 || attacks.length !== 1 || !root || root.type !== "card" || root.action !== "play"
+      || root.presentation === false || root.privateToPlayerId !== undefined || rootCard?.kind !== "BorrowedSword"
+      || rootCard.id !== p.borrowedSwordCardId || root.resolutionId !== p.borrowedSwordResolutionId
+      || !borrower || !holder || !target || root.player !== borrower.name || root.target !== holder.name
+      || event.player !== holder.name || event.target !== target.name || fact?.semantics !== "PROVEN"
+      || fact.visibility !== "PUBLIC" || fact.category !== "CARD_PLAYED" || fact.rootEventId !== p.attackEventId
+      || fact.actorId !== p.holderId || !Array.isArray(fact.affectedPlayerIds)
+      || fact.affectedPlayerIds.length !== 1 || fact.affectedPlayerIds[0] !== p.forcedTargetId
+      || !obj(fact.committedIdentity)) return safe;
+    const physical = Array.isArray(event.cards) ? event.cards : [event.card];
+    if (physical.length !== p.materials.length || physical.some((c, i) => obj(c)?.id !== p.materials[i].cardId)) return safe;
+    const conversions = Array.isArray(event.publicCardEffects)
+      ? event.publicCardEffects.map(obj).filter(effect => effect?.effectClass === "CONVERSION") : [];
+    if (p.providerId === "card") {
+      if (physical.length !== 1 || obj(physical[0])?.kind !== "Attack" || conversions.length || event.playedAs !== undefined) return safe;
+    } else {
+      const effect = conversions[0];
+      const materials = Array.isArray(effect?.materials) ? effect.materials.map(obj) : [];
+      if (conversions.length !== 1 || !effect || effect.semantics !== "PROVEN" || effect.eventId !== p.attackEventId
+        || effect.effectId !== p.providerId || effect.activationOwnerId !== p.holderId || effect.targetId !== p.forcedTargetId
+        || effect.resultingCardKind !== "Attack" || effect.outcome !== "AS_ATTACK" || materials.length !== p.materials.length
+        || materials.some((m, i) => m?.cardId !== p.materials[i].cardId || m.ownerId !== p.holderId
+          || m.fromZone !== "HAND" || m.toZone !== "DISCARD")) return safe;
+      if (p.providerId === "serpent_spear_attack") {
+        const context = obj(effect.attackContext);
+        if (context?.kind !== "BORROWED_SWORD" || context.borrowerId !== p.borrowerId || context.holderId !== p.holderId
+          || context.targetId !== p.forcedTargetId || context.borrowedSwordEventId !== p.borrowedSwordEventId
+          || context.borrowedSwordResolutionId !== p.borrowedSwordResolutionId || context.borrowedSwordCardId !== p.borrowedSwordCardId) return safe;
+      }
+    }
+    return { ...safe, borrowedSwordFollowUp: p };
+  });
+}
