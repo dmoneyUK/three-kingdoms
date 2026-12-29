@@ -1,4 +1,5 @@
 import type { Room } from "./room-contracts";
+import { isProvenBorrowedSwordAttackFollowUp } from "./borrowed-sword-follow-up";
 import type { LocalAxeReadIntent, LocalBorrowedSwordReadIntent, LocalTargetPublicReadIntent, RoomSessionView } from "./room-command-gateway";
 import { PRIVATE_HAND_REVEAL_DURATION_MS } from "../../game/private-hand.js";
 import { privateProofWindowContains } from "../../game/room-safety.js";
@@ -1474,7 +1475,7 @@ export function isLocalBorrowedSwordSuccessor(
     || !candidate.actionRevision || candidate.actionRevision === revision
     || candidate.publicPresentationTurn?.epoch !== current.publicPresentationTurn?.epoch) return false;
 
-  const { pending, action } = decision;
+  const { pending } = decision;
   if (intent.kind === "choose" && (pending.stage !== "choose_target" || !pending.eligibleTargetIds.includes(intent.targetId))
     || intent.kind === "decline" && pending.stage !== "force_attack"
     || intent.kind === "attack" && !isLocalBorrowedSwordPostHint(current, current, "respond",
@@ -1566,41 +1567,8 @@ export function isLocalBorrowedSwordSuccessor(
     return receipts.length === 1 && candidate.myHand.filter(sameWeapon).length === 1;
   }
 
-  // Only the Spear conversion carries the previous Borrowed Sword root in the
-  // new Attack's public proof. Other providers start a new root without it.
-  if (pending.stage !== "force_attack" || intent.kind !== "attack" || intent.providerId !== "serpent_spear_attack"
-    || !action.options?.some((option) => option.providerId === intent.providerId && option.satisfies === "attack"
-      && option.selection?.type === "cards" && option.selection.min === 2 && option.selection.max === 2
-      && intent.cardIds.every((id) => option.selection?.type === "cards" && option.selection.eligibleCardIds.includes(id)))
-    || intent.cardIds.length !== 2 || new Set(intent.cardIds).size !== 2) return false;
-  const attack = after.rootAction, attackScene = after.interaction;
-  if (!attack || attack.action !== "ATTACK" || attack.cardKind !== "Attack"
-    || attack.sourceId !== pending.holderId || attack.targetId !== pending.targetId
-    || !("conversionId" in attack) || attack.conversionId !== "serpent_spear_attack"
-    || attack.materialCardIds.length !== 2 || !attack.materialCardIds.every((id, index) => id === intent.cardIds[index])
-    || !attackScene || attackScene.semantics !== "PROVEN" || attackScene.effect !== "borrowed_sword"
-    || attackScene.stage !== "ATTACK_RESPONSE" || attackScene.continuity.relation !== "ROOT_FRAME"
-    || attackScene.rootFrameId !== attack.rootFrameId || attackScene.activeFrameId !== attack.rootFrameId
-    || attackScene.interactionId !== attack.interactionId || attack.interactionId === identity.interactionId) return false;
-  const effects = after.publicCardEffects.filter((effect) => {
-    const context = effect.attackContext;
-    return effect.semantics === "PROVEN" && effect.effectClass === "CONVERSION"
-      && effect.effectId === "serpent_spear_attack" && effect.eventId === attack.rootEventId
-      && effect.activationOwnerId === pending.holderId && effect.targetId === pending.targetId && effect.resultingCardKind === "Attack"
-      && effect.rootEventId === link.eventId && effect.rootResolutionId === link.resolutionId
-      && context?.kind === "BORROWED_SWORD" && context.borrowerId === pending.sourceId
-      && context.providerId === pending.holderId && context.holderId === pending.holderId
-      && context.semanticActorId === pending.holderId && context.targetId === pending.targetId
-      && context.borrowedSwordEventId === link.eventId && context.borrowedSwordResolutionId === link.resolutionId
-      && context.borrowedSwordCardId === root.card.id && effect.materials.length === 2
-      && effect.materials.every((material, index) => material.ownerId === pending.holderId
-        && material.fromZone === "HAND" && material.toZone === "DISCARD" && material.cardId === intent.cardIds[index]);
-  });
-  const attacks = candidate.timeline.filter((event) => event.id === attack.rootEventId);
-  const event = attacks[0];
-  return effects.length === 1 && attacks.length === 1 && event.type === "cards" && event.action === "play"
-    && event.actorId === pending.holderId && event.presentation !== false && !event.privateToPlayerId
-    && event.cards.length === 2 && event.cards.every((card, index) => card.id === intent.cardIds[index]);
+  return pending.stage === "force_attack" && intent.kind === "attack"
+    && isProvenBorrowedSwordAttackFollowUp(current, candidate, { providerId: intent.providerId, cardIds: intent.cardIds });
 }
 
 /** The current viewer's lawful ordinary discard, used only to request a local coherent read. */
