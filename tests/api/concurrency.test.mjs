@@ -4052,7 +4052,9 @@ async function openProtectedCanonicalResponseWindow(kind, { playerCount = 4 } = 
   assert.equal(added.status, 200, "the real protected route adds the host-controlled test seats");
   const enabled = await protectedRoomPost("enable_test_room", { code: room.code, token: room.token });
   assert.equal(enabled.status, 200, "the real protected route enables the local Test Mode room");
-  const handsBySeat = kind === "shared"
+  const handsBySeat = kind === "entourage"
+    ? Object.fromEntries(Array.from({ length: playerCount }, (_, seat) => [seat, ["Attack", "Dodge"]]))
+    : kind === "shared"
     ? { 0: ["Attack", "Dodge", "Peach"], 1: ["Attack", "Dodge", "Peach"],
       2: ["Attack", "Dodge", "Peach"], 3: ["Attack", "Dodge", "Peach"] }
     : Object.fromEntries(Array.from({ length: playerCount }, (_, seat) => [seat,
@@ -4065,8 +4067,8 @@ async function openProtectedCanonicalResponseWindow(kind, { playerCount = 4 } = 
 
   const selectedHeroes = new Set();
   const lordHero = kind === "shared" ? "liu-bei" : "cao-cao";
-  const safeHeroOrder = kind === "shared"
-    ? ["guan-yu", "zhang-fei", "zhao-yun", "ma-chao", "huang-yueying"]
+  const safeHeroOrder = kind === "entourage" ? ["simayi", "xiahou-dun", "guo-jia"]
+    : kind === "shared" ? ["guan-yu", "zhang-fei", "zhao-yun", "ma-chao", "huang-yueying"]
     : ["simayi", "xiahou-dun", "zhang-liao", "xu-chu", "guo-jia", "zhen-ji", "yue-jin"];
   while (query(`SELECT status FROM rooms WHERE id=${quote(room.roomUuid)}`) === "heroes") {
     const selector = JSON.parse(query(`SELECT json_object('id',id,'role',role,'options',hero_options_json) FROM players
@@ -4093,6 +4095,42 @@ async function openProtectedCanonicalResponseWindow(kind, { playerCount = 4 } = 
     const drawn = await protectedRoomActAs("draw", room, actorId);
     assert.equal(drawn.status, 200, "the Lord completes the protected canonical draw transition");
   } else assert.equal(active.phase, "play", "the first real turn is in the Play Phase");
+
+  if (kind === "entourage") {
+    const ended = await protectedRoomActAs("end_turn", room, lord.id);
+    assert.equal(ended.status, 200, "the Cao Cao fixture legally ends the first turn");
+    const ending = parsePrivateState(query(`SELECT json_object('phase',phase,'hp',p.hp,'hand',p.hand_json)
+      FROM rooms r JOIN players p ON p.room_id=r.id AND p.id=${quote(lord.id)} WHERE r.id=${quote(room.roomUuid)}`));
+    if (ending.phase === "discard") {
+      const hand = JSON.parse(ending.hand);
+      const excess = hand.length - ending.hp;
+      assert.ok(excess > 0, "the first turn has a real excess hand");
+      const discarded = await protectedRoomActAs("discard_cards", room, lord.id,
+        { cardIds: hand.slice(0, excess).map(card => card.id) });
+      assert.equal(discarded.status, 200, "Cao Cao legally discards exactly the excess");
+    }
+    const stopAt = Date.now() + 15_000;
+    let next;
+    while (Date.now() < stopAt) {
+      next = parsePrivateState(query(`SELECT json_object('id',p.id,'seat',p.seat,'phase',r.phase)
+        FROM rooms r JOIN players p ON p.room_id=r.id AND p.seat=r.turn_seat WHERE r.id=${quote(room.roomUuid)}`));
+      if (next?.id !== lord.id && next?.phase === "draw") break;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.equal(next?.id !== lord.id && next?.phase === "draw", true, "the next living seat owns Draw");
+    assert.equal((await protectedRoomActAs("draw", room, next.id)).status, 200, "the next seat legally draws");
+    const hand = parsePrivateState(query(`SELECT hand_json FROM players WHERE id=${quote(next.id)}`));
+    const attack = hand.find(card => card.kind === "Attack");
+    assert.ok(attack, "the current seat owns a physical Attack");
+    assert.equal((await protectedRoomActAs("play_card", room, next.id, { cardId: attack.id, targetId: lord.id })).status,
+      200, "the physical Attack targets the adjacent Cao Cao");
+    const opened = await protectedRoomActAs("respond", room, lord.id, { providerId: "cao_cao_hujia" });
+    assert.equal(opened.status, 200, "Cao Cao opens the real protected Entourage window");
+    const pending = parsePrivateState(query(`SELECT pending_json FROM rooms WHERE id=${quote(room.roomUuid)}`));
+    assert.equal(pending?.continuation?.mode, "ENTOURAGE_DODGE", "the actual Entourage window is persisted");
+    return { ...room, windowId: pending.windowId, participants: pending.eligiblePlayerIds,
+      requesterId: lord.id, sourceId: next.id };
+  }
 
   let windowId;
   let first;
@@ -4438,6 +4476,77 @@ if (process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL) {
 
     let sharedSettled = false;
     let negationAdvanced = false;
+    // Run the independent Entourage fixture while the existing windows await their
+    // deadlines; it never shares a room or a Worker restart with those fixtures.
+    const entourageCheck = (async () => {
+      // The shared W07/W08/W09 path also settles a real Cao Cao invocation.
+      // Submit the lower-priority Dodge first; only the higher-priority payer is charged.
+      const entourage = await openProtectedCanonicalResponseWindow("entourage");
+      const helpers = entourage.participants;
+      assert.ok(helpers.length >= 2, "Entourage has multiple living Wei helpers");
+      const readHand = id => parsePrivateState(query(`SELECT hand_json FROM players WHERE id=${quote(id)}`));
+      const readWatermarks = () => parsePrivateState(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+        'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through) FROM canonical_room_control
+        WHERE room_uuid=${quote(entourage.roomUuid)}`));
+      const high = helpers[0], low = helpers[1];
+      const highHand = readHand(high), lowHand = readHand(low);
+      const highDodge = highHand.find(card => card.kind === "Dodge");
+      const lowDodge = lowHand.find(card => card.kind === "Dodge");
+      assert.ok(highDodge && lowDodge, "both Wei helpers own a physical Dodge");
+      const discardBefore = parsePrivateState(query(`SELECT discard_json FROM rooms WHERE id=${quote(entourage.roomUuid)}`));
+      const beforeEntourage = readWatermarks();
+      const sourceSeat = Number(query(`SELECT seat FROM players WHERE room_id=${quote(entourage.roomUuid)}
+        AND id=${quote(entourage.sourceId)}`));
+      for (const id of [low, high, ...helpers.slice(2)]) {
+        const choice = id === low ? lowDodge : id === high ? highDodge : null;
+        const submitted = await protectedRoomActAs(choice ? "respond" : "decline_response", entourage, id, {
+          windowId: entourage.windowId, ...(choice ? { providerId: "card", cardId: choice.id } : {}),
+        });
+        assert.equal(submitted.status, 200, "each authorized shared choice is acknowledged");
+      }
+      const entourageUntil = Date.now() + 5_000;
+      let settled = false;
+      let room, control;
+      while (Date.now() < entourageUntil) {
+        room = parsePrivateState(query(`SELECT json_object('phase',phase,'seat',turn_seat,'pending',pending_json)
+          FROM rooms WHERE id=${quote(entourage.roomUuid)}`));
+        control = readWatermarks();
+        settled = room.phase === "play-struck" && room.seat === sourceSeat && room.pending === null
+          && control.reserved === control.sealed && control.sealed === control.acked;
+        if (settled) break;
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      if (!settled) {
+        let pending;
+        try { pending = room?.pending ? JSON.parse(room.pending) : null; } catch { pending = undefined; }
+        const fixed = (value, allowed) => value == null ? "none" : allowed.includes(value) ? value : "other";
+        const permit = parsePrivateState(query(`SELECT COALESCE((SELECT json_object('kind',operation_kind,'state',state)
+          FROM canonical_write_permit WHERE room_uuid=${quote(entourage.roomUuid)} ORDER BY sequence DESC LIMIT 1), '{}')`));
+        const h = Number(query(`SELECT COUNT(*) FROM shared_response_window_submissions
+          WHERE room_id=${quote(entourage.roomUuid)} AND window_id=${quote(entourage.windowId)}`));
+        assert.fail(`the exact Entourage winner resumes the original play: ${JSON.stringify({
+          phase: fixed(room?.phase, ["play-struck", "play", "response", "resolving", "finished"]),
+          pending: fixed(pending?.kind, ["shared_response_window", "response", "dying"]),
+          settlement: fixed(pending?.settlement?.state, ["CLAIMED"]),
+          sourceTurn: room?.seat === sourceSeat, control, h,
+          permit: { kind: fixed(permit.kind, ["f1.w05.play", "f1.test.w07.shared_submission", "f1.w08.window_claim", "f1.w09.window_settle"]),
+            state: fixed(permit.state, ["registered", "committed", "no_effect", "sealed_uncommitted"]) },
+        })}`);
+      }
+      assert.equal(JSON.stringify(readHand(high)) === JSON.stringify(highHand.filter(card => card.id !== highDodge.id)), true,
+        "the higher-priority helper pays exactly one Dodge");
+      assert.equal(JSON.stringify(readHand(low)) === JSON.stringify(lowHand), true, "the losing intent pays nothing");
+      const discardAfter = parsePrivateState(query(`SELECT discard_json FROM rooms WHERE id=${quote(entourage.roomUuid)}`));
+      assert.equal(JSON.stringify(discardAfter) === JSON.stringify([...discardBefore, highDodge]), true,
+        "the exact winning Dodge is discarded once");
+      assert.equal(Number(query(`SELECT COUNT(*) FROM shared_response_window_submissions
+        WHERE room_id=${quote(entourage.roomUuid)} AND window_id=${quote(entourage.windowId)}`)), 0,
+      "the old window's exact submissions are retired");
+      const afterEntourage = readWatermarks();
+      for (const field of ["s", "p", "reserved", "sealed", "acked"]) {
+        assert.equal(afterEntourage[field], beforeEntourage[field] + helpers.length + 2, `Entourage advances ${field} once per stage`);
+      }
+    })().then(() => null, error => error);
     const continuationStopAt = Math.max(windowDeadline, sharedDeadline) + 1_500;
     while (Date.now() < continuationStopAt) {
       const sharedTerminal = query(`SELECT phase='play' AND pending_json IS NULL FROM rooms
@@ -4455,6 +4564,8 @@ if (process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL) {
       if (sharedSettled && negationAdvanced) break;
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
+    const entourageError = await entourageCheck;
+    if (entourageError) throw entourageError;
     assert.equal(sharedSettled, true,
       "the expired H window autonomously reaches its no-winner terminal state after restart without a client nudge");
     assert.equal(negationAdvanced, true,

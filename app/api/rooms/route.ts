@@ -1,6 +1,6 @@
 import type { SharedResponseContribution } from "../../../game/shared-response-contribution";
 import { sharedResponseDatabase, withSharedResponseCommit, currentSharedResponseCommit } from "../shared-response-commit";
-import { createSharedResponseWindow, sharedResponseForPlayer } from "../../../game/shared-response-strategies";
+import { createSharedResponseWindow, sharedResponseForPlayer, sharedResponsePriority } from "../../../game/shared-response-strategies";
 import type { SharedResponseWindowPending } from "../../../game/pending";
 import { responseWindowRows, insertResponseWindowChoice, type ResponseSubmissionTable } from "../private-response-window-store";
 import { createProjectionActionSelector, loadRoomReadSnapshot, loadVersionedReadMetadata, readVersionedRoom, readVersionedViewerProjection, resolveRoomStateViewer, viewerActiveWindowSubmission, type RoomReadSnapshot } from "./read-snapshot";
@@ -93,7 +93,8 @@ import { readCanonicalDyingWindowEvidence } from "./canonical/operations/dying";
 import { executeCanonicalWindowSubmission } from "./canonical/operations/window-submission";
 import { readCanonicalSnapshot } from "./canonical/room-snapshot";
 import { readCanonicalTurnHandoff } from "./canonical/operations/turn";
-import type { CanonicalRecoveryInput, CanonicalDyingInput, CanonicalSnapshot, CanonicalW04TransitionInput, CanonicalW05PlayInput, CanonicalW05StratagemContinueInput, CanonicalW05StratagemRootInput } from "./canonical/contracts";
+import type { CanonicalRecoveryInput, CanonicalDyingInput, CanonicalSnapshot, CanonicalW04TransitionInput, CanonicalW05InfluencingAttackInput, CanonicalW05PlayInput, CanonicalW05StratagemContinueInput, CanonicalW05StratagemRootInput } from "./canonical/contracts";
+import { readCanonicalEntourageWindow } from "./canonical/operations/window-settle";
 import { allowsLocalProtectedLobbyTest } from "./canonical/protocol";
 import { shouldLookupAuthenticatedSession } from "../internal-bot-session";
 import { emitBotDiagnostic, emitBotDecisionDiagnostic, emitTargetCardIssueDiagnostic, type BotDecisionCard, type BotDecisionDiagnosticContext,
@@ -7099,6 +7100,145 @@ type DyingCommand = Pick<CanonicalDyingInput, "kind" | "stage" | "actorId" | "to
 
 /** Rebuild the complete ordinary damage/rescue result from the fenced snapshot. */
 /** W09 lowers the claimed ordinary Peach window; W12 owns subsequent defeat/continuation. */
+/** Open Entourage from the actual authenticated Dodge response. IDs are supplied so
+ * the writer can reconstruct the identical proof from its fresh snapshot. */
+export function buildCanonicalEntourageOpen(snapshot: CanonicalSnapshot, command: {
+  actorId: string; tokenHash: string; actionRevision: string; observedAtMs: number;
+  windowId: string; invocationEventId: string;
+}): CanonicalW05InfluencingAttackInput | null {
+  const { room, protocol } = snapshot;
+  const players = [...snapshot.players] as PlayerRow[];
+  const actor = players.find(p => p.id === command.actorId && p.alive === 1);
+  const response = parsePersistedPending(room.pending_json);
+  if (protocol.kind !== "protected" || protocol.control.lifecycle !== "active" || room.write_protocol !== 1
+    || room.status !== "playing" || room.phase !== "response" || room.turn_seat === null
+    || room.shared_response_commit_id !== null || snapshot.work.length || snapshot.scheduler || snapshot.scratchCount
+    || snapshot.submissions.length || !actor || actor.token_hash !== command.tokenHash
+    || !/^[0-9a-f]{64}$/.test(command.tokenHash) || !command.actionRevision || command.actionRevision.length > 512
+    || !Number.isSafeInteger(command.observedAtMs) || command.observedAtMs < 0
+    || !/^[0-9a-f-]{36}$/i.test(command.windowId) || !/^[0-9a-f-]{36}$/i.test(command.invocationEventId)
+    || actor.hero !== "cao-cao" || actor.role !== "Lord" || response?.kind !== "response"
+    || response.actorId !== actor.id || response.delegation || response.continuation.kind !== "attack"
+    || response.continuation.targetId !== actor.id || response.disabledProviderIds?.includes("cao_cao_hujia")) return null;
+  const attack = response.continuation;
+  const source = players.find(p => p.id === attack.sourceId && p.alive === 1 && p.seat === room.turn_seat);
+  const execution = resolveResponseDecision(response, responseContext(actor, players, room.turn_seat), "cao_cao_hujia", {});
+  if (!source || execution?.status !== "delegated" || execution.satisfies !== "dodge") return null;
+  const priority = sharedResponsePriority(players, actor.id, "ENTOURAGE_DODGE");
+  const helper = players.find(p => p.id === priority[0] && p.alive === 1 && p.hero);
+  const envelope = parseCausalEnvelope(room.causal_envelope_json);
+  const log = parse<string[]>(room.log_json, []);
+  const root = publicRootLink(log, attack.rootEventId);
+  const fact = publicFactFor(response.causal, "SKILL_USED", {
+    rootEventId: root?.rootEventId, actorId: actor.id, affectedPlayerIds: [actor.id],
+    label: "Entourage", effect: { kind: "entourage_invocation" },
+  }, envelope);
+  if (!helper?.hero || !root || !fact?.committedIdentity || !attack.sequenceStartCardId || !room.causal_envelope_json) return null;
+  const invocation: EntourageInvocation = { semantics: "PROVEN", providerId: "cao_cao_hujia",
+    invocationEventId: command.invocationEventId, requesterId: actor.id, requesterHeroId: "cao-cao",
+    requesterRole: "Lord", sourceId: source.id, ...root, rootCardId: attack.sequenceStartCardId,
+    interactionId: fact.committedIdentity.interactionId, rootFrameId: fact.committedIdentity.rootFrameId,
+    committedIdentity: fact.committedIdentity };
+  const window = createSharedResponseWindow(players, actor.id, actor.id, {
+    mode: "ENTOURAGE_DODGE", response, invocation,
+  }, command.observedAtMs);
+  if (!window) return null;
+  window.windowId = command.windowId;
+  const nextLog = addLogWithId(log, `${actor.name} (Cao Cao) used Entourage.`, undefined,
+    { resolutionId: root.rootResolutionId, importance: "essential", actorId: actor.id,
+      publicFact: fact, entourageInvocation: invocation }, command.invocationEventId).log;
+  const proofSnapshot: CanonicalSnapshot = { ...snapshot, room: { ...room, log_json: JSON.stringify(nextLog) } };
+  if (!readCanonicalEntourageWindow(proofSnapshot, window)) return null;
+  return { kind: "w05_influencing_attack", mode: "ENTOURAGE_DODGE", actorId: actor.id,
+    tokenHash: command.tokenHash, actionRevision: command.actionRevision,
+    expectedTurnSeat: room.turn_seat, expectedTurnEpoch: room.turn_epoch, expectedPhase: "response",
+    expectedPendingJson: room.pending_json, observedAtMs: command.observedAtMs, targetId: source.id,
+    phase: "response", pendingJson: JSON.stringify(window), logJson: JSON.stringify(nextLog),
+    skillStateJson: room.skill_state_json, causalEnvelopeJson: room.causal_envelope_json };
+}
+
+/** Lower only the revalidated, immutable W08 winner. No ambient legacy claim
+ * marker is used to authorize the payment or to construct its public proof. */
+export function buildCanonicalEntourageSettlement(snapshot: CanonicalSnapshot, windowId: string, claimId: string,
+  now: number, winner: { playerId: string; providerId: string; cardIds: string[]; execution: ResponseExecution } | null
+): import("./canonical/contracts").CanonicalW09WindowSettleInput | null {
+  const pending = parsePersistedPending(snapshot.room.pending_json);
+  const bound = readCanonicalEntourageWindow(snapshot, pending);
+  if (!bound || pending?.kind !== "shared_response_window" || pending.windowId !== windowId
+    || pending.settlement?.claimId !== claimId || pending.settlement.leaseUntil <= now) return null;
+  const { source, requester, window, response: original } = bound;
+  const { room } = snapshot;
+  const players = [...snapshot.players] as PlayerRow[];
+  const log = parse<string[]>(room.log_json, []);
+  const ids = [claimId, deriveCanonicalDefeatId(claimId, 1)];
+  if (!ids[1] || log.some(entry => /^@(event|card|cards|history):/.test(entry) && (() => {
+    try { return ids.includes((JSON.parse(entry.slice(entry.indexOf(":") + 1)) as { id?: string }).id ?? ""); }
+    catch { return true; }
+  })())) return null;
+  const base = { kind: "w09_window_settle" as const, windowId, claimId, now, deckJson: room.deck_json,
+    discardJson: room.discard_json, skillStateJson: room.skill_state_json, causalEnvelopeJson: room.causal_envelope_json };
+  if (!winner) {
+    const resumed: ResponsePending = { ...original,
+      disabledProviderIds: [...new Set([...(original.disabledProviderIds ?? []), "cao_cao_hujia"])],
+      deadline: nextResponseDeadline(requester as PlayerRow) };
+    const nextLog = addLogWithId(log, "No Dodge was provided; the original Dodge decision resumes.", undefined, undefined, claimId).log;
+    return { ...base, transitionKind: "shared_no_winner", phase: "response", pendingJson: JSON.stringify(resumed),
+      logJson: JSON.stringify(nextLog), playerChanges: [] };
+  }
+  const actor = players.find(p => p.id === winner.playerId && p.alive === 1);
+  const response = actor ? sharedResponseForPlayer(window, { id: actor.id, hero: actor.hero, alive: true }) : null;
+  const row = snapshot.submissions.find(r => r.table_kind === "shared" && r.room_id === room.id
+    && r.window_id === windowId && r.player_id === winner.playerId);
+  const choice = row && parsePrivateWindowSubmission(row.submission_json);
+  if (!actor || response?.kind !== "response" || !choice || choice.kind !== "intent"
+    || choice.providerId !== winner.providerId || JSON.stringify(choice.cardIds) !== JSON.stringify(winner.cardIds)
+    || winner.execution.status !== "satisfied" || winner.execution.satisfies !== "dodge"
+    || winner.cardIds.length !== 1 || JSON.stringify(winner.execution.consumeCardIds) !== JSON.stringify(winner.cardIds)) return null;
+  const execution = resolveResponseDecision(response, responseContext(actor, players, room.turn_seat), winner.providerId,
+    { cardIds: winner.cardIds });
+  if (!execution || JSON.stringify(execution) !== JSON.stringify(winner.execution)) return null;
+  const hand = parse<Card[]>(actor.hand_json, []), selected = hand.find(card => card.id === winner.cardIds[0]);
+  const discard = parse<Card[]>(room.discard_json, []);
+  if (!selected || !["card", "zhao_yun_attack_as_dodge", "zhen_ji_black_card_dodge"].includes(winner.providerId)) return null;
+  const proof = attackDodgeResponseProof(log, response, actor.id, room.turn_seat, selected, execution, actor.hero,
+    provenEntourageDecision(response, parseCausalEnvelope(room.causal_envelope_json), bound.timeline), claimId).proof;
+  if (!proof || response.continuation.kind !== "attack" || !response.causal) return null;
+  const attack = response.continuation;
+  const nextHand = hand.filter(card => card.id !== selected.id);
+  // A further trigger needs its own paid checkpoint. Do not consume the
+  // shared winner until that typed continuation can be proved.
+  if (nextHand.length === 0 && getTriggeredEffects({ event: "hand_lost", sourceId: actor.id,
+    sourceEquipment: equipmentCards(actor), sourceHand: nextHand, lostCards: hand, playerId: actor.id, hero: actor.hero }).length) return null;
+  const sourceAfter = source.id === actor.id ? { ...source, hand_json: JSON.stringify(nextHand) } as PlayerRow : source as PlayerRow;
+  const target = requester as PlayerRow;
+  if (getTriggeredEffects({ event: "attack_dodged", sourceEquipment: equipmentCards(sourceAfter),
+    sourceHand: parse<Card[]>(sourceAfter.hand_json, []), targetHand: parse<Card[]>(target.hand_json, []),
+    targetEquipment: equipmentCards(target) }).length) return null;
+  const fact = publicFactFor(response.causal, "EFFECT_APPLIED", { rootEventId: proof.rootEventId, actorId: actor.id,
+    affectedPlayerIds: [target.id], label: "Dodge", effect: { kind: "entourage_dodge" },
+    outcomeLabel: `played Dodge for ${target.name} using Entourage` }, parseCausalEnvelope(room.causal_envelope_json));
+  if (!fact?.committedIdentity) return null;
+  const contribution: SharedResponseContribution = { semantics: "PROVEN", eventId: claimId, windowId,
+    mode: "ENTOURAGE_DODGE", actorId: actor.id, requesterId: target.id, targetId: target.id,
+    cardIds: [selected.id], effectiveKind: "Dodge", message: `${actor.name} played Dodge for ${target.name} using Entourage.` };
+  const meta: PresentationMeta = { actorId: actor.id, resolutionId: proof.rootResolutionId, attackDodgeResponse: proof,
+    publicFact: fact, sharedResponseContribution: contribution,
+    ...(execution.status === "satisfied" && execution.playedAs ? { playedAs: execution.playedAs } : {}) };
+  const conversion = publicConversionDraft(winner.providerId, actor.id, [selected],
+    { playerId: actor.id, hand, equipment: equipmentCards(actor) }, target.id, "Dodge");
+  if (winner.providerId !== "card" && !conversion) return null;
+  const root = publicRootLink(log, attack.rootEventId);
+  if (!root) return null;
+  const played = conversion
+    ? addCardEventWithPublicEffect(log, actor.name, selected, source.name, "play", { ...conversion, ...root }, meta, claimId).log
+    : addCardEventWithId(log, actor.name, selected, source.name, "play", true, meta, claimId).log;
+  const nextLog = addLogWithId(played, `${actor.name} plays Dodge and blocks ${source.name}'s Attack.`,
+    undefined, undefined, ids[1]!).log;
+  return { ...base, transitionKind: "shared_attack_winner", phase: attack.resumePhase ?? "play", pendingJson: null,
+    discardJson: JSON.stringify([...discard, selected]), logJson: JSON.stringify(nextLog), causalEnvelopeJson: null,
+    playerChanges: [{ playerId: actor.id, handJson: JSON.stringify(nextHand) }] };
+}
+
 export function buildCanonicalSharedDyingSettlement(snapshot: CanonicalSnapshot, windowId: string, claimId: string,
   now: number): import("./canonical/contracts").CanonicalW09WindowSettleInput | null {
   const plan = buildCanonicalRescuePlan(snapshot, { windowId, claimId, now, seed: claimId });
@@ -13654,7 +13794,9 @@ async function startSharedDyingWindow(room: RoomRow, pending: DyingPending, play
 }
 async function advanceSharedResponseWindow(roomId: string, code: string, token: string) {
   const room = await env.DB.prepare("SELECT * FROM rooms WHERE id = ?").bind(roomId).first<RoomRow>();
-  if (!room) return;
+  // Protected windows are settled by W08/W09. The legacy resolver's guarded
+  // database proxy is never authority for a protected room.
+  if (!room || !await isExplicitLegacyRoom(env.DB, room)) return;
   const window = sharedWindowFor(room);
   if (!window || !["response", "dying", "resolving"].includes(room.phase ?? "")) return;
   const now = Date.now();
@@ -13686,7 +13828,7 @@ async function advanceSharedResponseWindow(roomId: string, code: string, token: 
     .bind(expectedPending, roomId, room.pending_json, room.phase).run();
   if ((claimedResult.meta.changes ?? 0) === 0) return;
   const claimedRoom = { ...room, phase: "resolving", pending_json: expectedPending };
-  await withSharedResponseCommit({ roomId, expectedPending, claimId: claimed.settlement!.claimId }, async () => {
+  await withSharedResponseCommit({ protocol: "legacy", roomId, expectedPending, claimId: claimed.settlement!.claimId }, async () => {
     if (winner) {
       const response = await commitCanonicalResponse({ room: claimedRoom, me: winner.actor, code, token,
         action: winner.pending.kind === "dying" ? "give_peach" : "respond",
@@ -16858,6 +17000,21 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
           return Boolean(candidate);
         });
         if (!nextId) return json({ error: "No eligible faction character can provide that response.", stale: true, room: await roomState(code, token) }, 409);
+        if (room.write_protocol === 1 && responseExecution.providerId === "cao_cao_hujia") {
+          if (!me || botContext) return json({ error: "That protected Entourage decision is unavailable.", stale: true }, 409);
+          const read = await readCanonicalSnapshot(env.DB, room.id, room.code);
+          if (read.kind !== "snapshot" || read.snapshot.room.pending_json !== room.pending_json)
+            return json({ error: "That Entourage response has changed.", stale: true }, 409);
+          const operation = buildCanonicalEntourageOpen(read.snapshot, { actorId: me.id, tokenHash: me.token_hash,
+            actionRevision: await actionRevisionFor(room, allRoomPlayers, me.id), observedAtMs: Date.now(),
+            windowId: crypto.randomUUID(), invocationEventId: crypto.randomUUID() });
+          if (!operation) return json({ error: "That protected Entourage root is unavailable.", stale: true }, 409);
+          const result = await executeCanonicalInfluencingAttackTransition(env.DB,
+            (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO,
+            room.id, room.code, operation);
+          if (result.kind !== "committed") return json({ error: "The protected Entourage window could not be opened.", stale: result.status === 409 }, result.status);
+          return json({ room: await roomState(code, token) });
+        }
         const next: ResponsePending = { ...responsePending, actorId: nextId, deadline: 0, delegation: { kind: responsePending.requirement.kind as "attack" | "dodge", requesterId: me?.id ?? responsePending.actorId, providerId: responseExecution.providerId, remainingActorIds: responseExecution.delegateIds.filter((candidateId) => candidateId !== nextId) } } satisfies ResponsePending;
         let log = addLog(parse<string[]>(room.log_json, []), `${me?.name ?? "The current character"} invokes ${responseExecution.providerId === "cao_cao_hujia" ? "Entourage" : "Influencing"}; action passes to a faction character.`);
         if (responseExecution.providerId === "cao_cao_hujia" && me?.hero === "cao-cao" && me.role === "Lord"

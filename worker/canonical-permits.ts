@@ -580,7 +580,7 @@ function parseCanonicalW05InfluencingAttack(value: Record<string, unknown>):
   Extract<CanonicalOperationInput, { kind: "w05_influencing_attack" }> | null {
   const fields = ["kind", "actorId", "tokenHash", "actionRevision", "expectedTurnSeat", "expectedTurnEpoch",
     "expectedPhase", "expectedPendingJson", "observedAtMs", "targetId", "phase", "pendingJson", "logJson",
-    "skillStateJson", "causalEnvelopeJson"] as const;
+    "skillStateJson", "causalEnvelopeJson", ...(value.mode === undefined ? [] : ["mode"])] as const;
   if (!exactRecord(value, fields) || value.kind !== "w05_influencing_attack"
     || typeof value.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(value.actorId)
     || !validCredentialHash(value.tokenHash)
@@ -589,7 +589,10 @@ function parseCanonicalW05InfluencingAttack(value: Record<string, unknown>):
     || (value.expectedTurnSeat as number) >= 6
     || !Number.isSafeInteger(value.expectedTurnEpoch) || (value.expectedTurnEpoch as number) < 0
     || typeof value.expectedPhase !== "string" || value.expectedPhase.length < 1 || value.expectedPhase.length > 80
-    || !value.expectedPhase.startsWith("play") || value.expectedPendingJson !== null
+    || (value.mode === "ENTOURAGE_DODGE"
+      ? value.expectedPhase !== "response" || typeof value.expectedPendingJson !== "string"
+        || !value.expectedPendingJson.length || value.expectedPendingJson.length > 100_000
+      : value.mode !== undefined || !value.expectedPhase.startsWith("play") || value.expectedPendingJson !== null)
     || !Number.isSafeInteger(value.observedAtMs) || (value.observedAtMs as number) < 0
     || typeof value.targetId !== "string" || !/^[0-9a-f-]{36}$/i.test(value.targetId)
     || value.targetId === value.actorId || value.phase !== "response"
@@ -601,7 +604,8 @@ function parseCanonicalW05InfluencingAttack(value: Record<string, unknown>):
   return { kind: "w05_influencing_attack", actorId: value.actorId, tokenHash: value.tokenHash as string,
     actionRevision: value.actionRevision, expectedTurnSeat: value.expectedTurnSeat as number,
     expectedTurnEpoch: value.expectedTurnEpoch as number, expectedPhase: value.expectedPhase,
-    expectedPendingJson: null, observedAtMs: value.observedAtMs as number, targetId: value.targetId,
+    ...(value.mode === "ENTOURAGE_DODGE" ? { mode: "ENTOURAGE_DODGE" as const } : {}),
+    expectedPendingJson: value.expectedPendingJson as string | null, observedAtMs: value.observedAtMs as number, targetId: value.targetId,
     phase: "response", pendingJson: value.pendingJson, logJson: value.logJson,
     skillStateJson: value.skillStateJson as string | null, causalEnvelopeJson: value.causalEnvelopeJson };
 }
