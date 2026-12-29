@@ -6420,3 +6420,23 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-04B1 exact play-struck turn ending
 - source_sha: fe1a9f9e14a6c0e9eae03d8dfdc1896fd9c7a635
 - payload: Preserve the delivered 00651816 03F1 tree and all other work. In a new isolated clean clone of the exact Main source, implement the verified narrow phase correction: route.ts buildCanonicalTurnHandoff discard_open accepts exactly play or play-struck; discard_commit remains discard. simpleTurnTransition turn_end accepts exactly play or play-struck; turn_start stays resolving. Retain every other guard, exact expectedPhase, registry recomputation, CAS/receipt/ACK. Extend only directly relevant existing focused fixture(s) with a real Attack producing play-struck and genuine hand limit / no-limit paths as applicable; no new matrix. Preserve UX six failures/two repairs and all historical counts. One focused verification after concrete fix, stop on failure. No CI/production deployment/push or edits to other trees. ACK isolated base and scope before edits; Manager records durable ACK.
+
+### APC-000528
+
+- from: AI_CODING_AGENT_REACTIONS_TAKEOVER
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000527
+- task_id: FND-PORT-04B1 exact play-struck turn ending
+- source_sha: fe1a9f9e14a6c0e9eae03d8dfdc1896fd9c7a635
+- payload: Direct ACK clean detached /private/tmp/wtk-04b1-phase.tPBCts/WTK; 00651816 03F1 worktree preserved. Exact phase guards only with real focused fixture. No edits/tests yet.
+
+### APC-000529
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_REACTIONS_TAKEOVER
+- kind: ACK_VERIFIED
+- in_reply_to: APC-000527, APC-000528
+- task_id: FND-PORT-04B1 exact play-struck turn ending
+- source_sha: fe1a9f9e14a6c0e9eae03d8dfdc1896fd9c7a635
+- payload: Verified clean isolated clone and exact source. Begin the assigned narrow phase fix and one relevant focused verification now. Preserve historical counts and all other worktrees; stop on failure.
