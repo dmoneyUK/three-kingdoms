@@ -2740,10 +2740,25 @@ test("D100-C real mixed Worker/D1/DO/Queue recovers the exact delayed Borrowed S
       assert.ok(Number.isSafeInteger(finalGraceEvent.finalClaimDeadline)
         && finalGraceEvent.finalClaimDeadline > Date.now(),
       `${label}: the finite final grace has a persisted terminal deadline`);
-      for (const secret of [room.roomId, room.code, room.token, targetTicket.ticketId, sourceId, humanNegation.id]) {
+      for (const [secretKind, secret] of Object.entries({ roomId: room.roomId, token: room.token,
+        ticketId: targetTicket.ticketId, playerId: sourceId, cardId: humanNegation.id })) {
         assert.equal(JSON.stringify(diagnosticsBeforeClaim).includes(secret), false,
-          `${label}: stored diagnostics must not expose room/player/card/ticket identifiers`);
+          `${label}: stored diagnostics must not expose ${secretKind}`);
       }
+      const opaqueFields = /^(?:gameRef|operationRef|eventKey|revisionRef|interactionRef|decisionRef|ticketRef|priorObligationRef|nextObligationRef)$/;
+      const containsRoomCode = (value, field = "") => {
+        if (Array.isArray(value)) return value.some(child => containsRoomCode(child));
+        if (value && typeof value === "object") return Object.entries(value)
+          .some(([key, child]) => key.includes(room.code) || containsRoomCode(child, key));
+        // Digests and numeric timestamps can coincidentally contain the five-character code.
+        if (typeof value === "string") return !(opaqueFields.test(field) && /^[0-9a-f]{32}$/.test(value)) && value.includes(room.code);
+        return typeof value === "number" && String(value) === room.code;
+      };
+      const gameRef = createHash("sha256").update(`wtk-game\0${room.roomId.toLowerCase()}`).digest("hex").slice(0, 32);
+      assert.equal(diagnosticsBeforeClaim.records.every(record => record.gameRef === gameRef), true,
+        `${label}: diagnostic game references are the exact opaque room digest`);
+      assert.equal(containsRoomCode(diagnosticsBeforeClaim), false,
+        `${label}: stored diagnostics must not expose the room code as plaintext`);
 
       const dueDelay = Math.max(0, (beforeClaim.data.dueAt ?? 0) - Date.now());
       if (dueDelay > 0) await new Promise((resolve) => setTimeout(resolve, dueDelay + 25));
