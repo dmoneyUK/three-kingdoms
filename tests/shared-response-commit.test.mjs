@@ -21,12 +21,13 @@ function fixture() {
     try { const results = statements.map(s=>s.execute()); sql.exec('COMMIT'); return results; }
     catch(error) {sql.exec('ROLLBACK'); throw error;}
   }};
-  return {sql,database,claim:{roomId:'r',expectedPending:pending,claimId:'c'}};
+  return {sql,database,claim:{protocol:'legacy',roomId:'r',expectedPending:pending,claimId:'c'}};
 }
 
 test('shared commit guard preserves atomic costs and permits original continuation only after its own commit', async()=>{
   const {sql,database,claim}=fixture();
   assert.equal(sharedResponseDatabase(database),database);
+  assert.throws(()=>withSharedResponseCommit({...claim,protocol:'protected'},async()=>{}),/canonical writer/);
   await withSharedResponseCommit(claim,async()=>{
     const db=sharedResponseDatabase(database);
     await db.batch([db.prepare("UPDATE players SET hp=hp-1 WHERE id=?").bind('payer'),

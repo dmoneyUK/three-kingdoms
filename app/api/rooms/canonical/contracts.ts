@@ -505,13 +505,14 @@ export type CanonicalGreenDragonInput = Omit<CanonicalAxeInput, "kind" | "stage"
 
 export type CanonicalW05InfluencingAttackInput = {
   kind: "w05_influencing_attack";
+  mode?: "ENTOURAGE_DODGE";
   actorId: string;
   tokenHash: string;
   actionRevision: string;
   expectedTurnSeat: number;
   expectedTurnEpoch: number;
   expectedPhase: string;
-  expectedPendingJson: null;
+  expectedPendingJson: string | null;
   observedAtMs: number;
   targetId: string;
   phase: "response";
@@ -543,7 +544,7 @@ export type CanonicalW09WindowSettleInput = {
   logJson: string;
   skillStateJson: string | null;
   causalEnvelopeJson: string | null;
-  playerChanges: readonly { playerId: string; handJson?: string; judgementJson?: string; equipmentJson?: string; hp?: number }[];
+  playerChanges: readonly { playerId: string; handJson?: string | null; judgementJson?: string | null; equipmentJson?: string | null; hp?: number; alive?: number }[];
 };
 
 /** A protected Legacy or Stargazing choice. */

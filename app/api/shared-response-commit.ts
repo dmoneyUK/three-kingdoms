@@ -1,9 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
-export type SharedResponseCommit = { roomId: string; expectedPending: string; claimId: string };
+export type SharedResponseCommit = { protocol: "legacy"; roomId: string; expectedPending: string; claimId: string };
 const scope = new AsyncLocalStorage<SharedResponseCommit>();
 export const currentSharedResponseCommit = () => scope.getStore();
 export function withSharedResponseCommit<T>(claim: SharedResponseCommit, work: () => Promise<T>): Promise<T> {
+  if (claim.protocol !== "legacy") throw new Error("Protected shared responses require the canonical writer.");
   return scope.run(claim, work);
 }
 
@@ -14,6 +15,7 @@ export function withSharedResponseCommit<T>(claim: SharedResponseCommit, work: (
 export function sharedResponseDatabase(database: D1Database): D1Database {
   const claim = scope.getStore();
   if (!claim) return database;
+  if (claim.protocol !== "legacy") throw new Error("Protected shared responses require the canonical writer.");
   const guard = `EXISTS (SELECT 1 FROM rooms AS shared_guard WHERE shared_guard.id = ? AND
     ((shared_guard.pending_json = ? AND json_extract(shared_guard.pending_json, '$.settlement.claimId') = ?
       AND json_extract(shared_guard.pending_json, '$.settlement.leaseUntil') > ?)

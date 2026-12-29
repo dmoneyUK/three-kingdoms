@@ -61,6 +61,7 @@ import { readCanonicalTargetWindow, readCanonicalBorrowedSwordWindow } from "./o
 import { readCanonicalBorrowedSword } from "./operations/borrowed-sword";
 import { isCanonicalPaidReactionWait } from "./operations/paid-reactions";
 import { readCanonicalDyingWindow } from "./operations/dying";
+import { canonicalClaimMaterialIsCurrent, canonicalWindowPhysicalZonesAreUnique, readCanonicalEntourageWindow } from "./operations/window-settle";
 export { readPaidCheckpoint, suspendPaidCheckpoint } from "./paid-checkpoint";
 
 const OPERATION_KIND: Record<CanonicalOperationInput["kind"], CanonicalOperationKind> = {
@@ -1962,6 +1963,7 @@ function submissionAllowed(snapshot: CanonicalSnapshot, input: Extract<Canonical
   const continuation = pending.continuation as Record<string, unknown> | undefined;
   const effect = continuation?.effect as Record<string, unknown> | undefined;
   if (input.kind === "w07_shared_submission" && continuation?.mode !== "INFLUENCING_ATTACK"
+    && !(continuation?.mode === "ENTOURAGE_DODGE" && readCanonicalEntourageWindow(snapshot, pending))
     && !(continuation?.mode === "DYING_PEACH" && readCanonicalDyingWindow(snapshot))
     || input.kind === "w07_negation_submission" && effect?.kind !== "draw_two"
       && !readCanonicalHarvestWindow(snapshot, continuation as unknown as NegationContinuation)
@@ -2016,6 +2018,7 @@ function canonicalWindowForClaim(snapshot: CanonicalSnapshot, input: CanonicalW0
   const continuation = pending?.continuation as Record<string, unknown> | undefined;
   const effect = continuation?.effect as Record<string, unknown> | undefined;
   if (shared && continuation?.mode !== "INFLUENCING_ATTACK"
+    && !(continuation?.mode === "ENTOURAGE_DODGE" && readCanonicalEntourageWindow(snapshot, pending))
     && !(continuation?.mode === "DYING_PEACH" && readCanonicalDyingWindow(snapshot)) || negation && effect?.kind !== "draw_two"
     && !readCanonicalHarvestWindow(snapshot, continuation as unknown as NegationContinuation)
     && !readCanonicalTargetWindow(snapshot, continuation as unknown as NegationContinuation)
@@ -2034,12 +2037,14 @@ function canonicalWindowForClaim(snapshot: CanonicalSnapshot, input: CanonicalW0
     || new Set(declared).size !== declared.length) return null;
   const participantIds = declared as string[];
   if (snapshot.protocol.kind !== "protected" || snapshot.protocol.control.lifecycle !== "active"
-    || snapshot.protocol.control.scheduler_initialized !== 1 || snapshot.scratchCount !== 0) return null;
+    || snapshot.protocol.control.scheduler_initialized !== 1 || snapshot.scratchCount !== 0
+    || shared && !canonicalWindowPhysicalZonesAreUnique(snapshot)) return null;
   if (shared) {
     const priority = typeof pending.requesterId === "string"
       ? continuation?.mode === "DYING_PEACH"
         ? sharedResponsePriority(snapshot.players, pending.requesterId, "DYING_PEACH", snapshot.room.turn_seat ?? undefined)
-        : sharedResponsePriority(snapshot.players, pending.requesterId, "INFLUENCING_ATTACK") : [];
+        : sharedResponsePriority(snapshot.players, pending.requesterId,
+          continuation?.mode === "ENTOURAGE_DODGE" ? "ENTOURAGE_DODGE" : "INFLUENCING_ATTACK") : [];
     if (canonicalJson(participantIds) !== canonicalJson(priority)
       || canonicalJson(pending.priorityPlayerIds) !== canonicalJson(priority)) return null;
   } else {
@@ -2122,7 +2127,9 @@ function claimedW09Window(snapshot: CanonicalSnapshot, windowId: string, claimId
   const claimProbe: CanonicalW08WindowClaimInput = { kind: "w08_window_claim", windowId, claimId, now,
     leaseUntil: now + SHARED_RESPONSE_SETTLEMENT_LEASE_MS, claimedPendingJson: "" };
   const window = canonicalWindowForClaim(openSnapshot, claimProbe);
-  return window ? { pending, openSnapshot, window } : null;
+  if (!window || !canonicalClaimMaterialIsCurrent(snapshot, { ...window, openedAt: pending.openedAt, deadline: pending.deadline },
+    settlement.leaseUntil as number, now, SHARED_RESPONSE_SETTLEMENT_LEASE_MS)) return null;
+  return { pending, openSnapshot, window };
 }
 
 function sharedInfluencingWinnerOperation(snapshot: CanonicalSnapshot, context: NonNullable<ReturnType<typeof claimedW09Window>>,
@@ -2248,6 +2255,11 @@ export async function buildCanonicalW09SharedWindowSettleInput(snapshot: Canonic
     return buildCanonicalSharedDyingSettlement(snapshot, windowId, claimId, now);
   }
   const domain = context.pending.continuation as Record<string, unknown> | undefined;
+  if (domain?.mode === "ENTOURAGE_DODGE") {
+    const { buildCanonicalEntourageSettlement } = await import("../route");
+    return buildCanonicalEntourageSettlement(snapshot, windowId, claimId, now,
+      canonicalWindowWinner(context.openSnapshot, context.window));
+  }
   const response = domain?.response as Record<string, unknown> | undefined;
   const attack = response?.continuation as Record<string, unknown> | undefined;
   if (domain?.mode !== "INFLUENCING_ATTACK" || response?.kind !== "response"
@@ -2643,7 +2655,7 @@ async function w09WindowSettleAllowed(snapshot: CanonicalSnapshot, input: Canoni
   if (!context) return false;
   const { pending, openSnapshot, window } = context;
   if (pending.kind === "shared_response_window") {
-    if ((pending.continuation as Record<string, unknown> | undefined)?.mode === "DYING_PEACH") {
+    if (["DYING_PEACH", "ENTOURAGE_DODGE"].includes(String((pending.continuation as Record<string, unknown> | undefined)?.mode))) {
       const expected = await buildCanonicalW09SharedWindowSettleInput(snapshot, input.windowId, input.claimId, input.now);
       return expected !== null && canonicalJson(input) === canonicalJson(expected);
     }
@@ -2954,7 +2966,20 @@ async function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPe
   }
   if (input.kind === "w10_judgement_destination") return canonicalJudgementDestinationAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
   if (input.kind === "w10_judgement_resume") return canonicalJudgementResumeAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
-  if (input.kind === "w05_influencing_attack") return w05InfluencingAttackAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
+  if (input.kind === "w05_influencing_attack") {
+    if (input.mode === "ENTOURAGE_DODGE") {
+      const pending = parsePending(input.pendingJson);
+      const domain = pending?.continuation as Record<string, unknown> | undefined;
+      const invocation = domain?.invocation as Record<string, unknown> | undefined;
+      if (typeof pending?.windowId !== "string" || typeof invocation?.invocationEventId !== "string") return { ok: false, reason: "stale_snapshot" };
+      const { buildCanonicalEntourageOpen } = await import("../route");
+      const expected = buildCanonicalEntourageOpen(snapshot, { actorId: input.actorId, tokenHash: input.tokenHash,
+        actionRevision: input.actionRevision, observedAtMs: input.observedAtMs,
+        windowId: pending.windowId, invocationEventId: invocation.invocationEventId });
+      return expected && canonicalJson(expected) === canonicalJson(input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
+    }
+    return w05InfluencingAttackAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
+  }
   if (input.kind === "w08_window_claim") return w08WindowClaimAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
   if (input.kind === "w09_window_settle") return await w09WindowSettleAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
   if (input.kind === "w06_paid_hand_loss_restore") {

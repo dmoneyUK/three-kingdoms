@@ -580,7 +580,7 @@ function parseCanonicalW05InfluencingAttack(value: Record<string, unknown>):
   Extract<CanonicalOperationInput, { kind: "w05_influencing_attack" }> | null {
   const fields = ["kind", "actorId", "tokenHash", "actionRevision", "expectedTurnSeat", "expectedTurnEpoch",
     "expectedPhase", "expectedPendingJson", "observedAtMs", "targetId", "phase", "pendingJson", "logJson",
-    "skillStateJson", "causalEnvelopeJson"] as const;
+    "skillStateJson", "causalEnvelopeJson", ...(value.mode === undefined ? [] : ["mode"])] as const;
   if (!exactRecord(value, fields) || value.kind !== "w05_influencing_attack"
     || typeof value.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(value.actorId)
     || !validCredentialHash(value.tokenHash)
@@ -589,7 +589,10 @@ function parseCanonicalW05InfluencingAttack(value: Record<string, unknown>):
     || (value.expectedTurnSeat as number) >= 6
     || !Number.isSafeInteger(value.expectedTurnEpoch) || (value.expectedTurnEpoch as number) < 0
     || typeof value.expectedPhase !== "string" || value.expectedPhase.length < 1 || value.expectedPhase.length > 80
-    || !value.expectedPhase.startsWith("play") || value.expectedPendingJson !== null
+    || (value.mode === "ENTOURAGE_DODGE"
+      ? value.expectedPhase !== "response" || typeof value.expectedPendingJson !== "string"
+        || !value.expectedPendingJson.length || value.expectedPendingJson.length > 100_000
+      : value.mode !== undefined || !value.expectedPhase.startsWith("play") || value.expectedPendingJson !== null)
     || !Number.isSafeInteger(value.observedAtMs) || (value.observedAtMs as number) < 0
     || typeof value.targetId !== "string" || !/^[0-9a-f-]{36}$/i.test(value.targetId)
     || value.targetId === value.actorId || value.phase !== "response"
@@ -601,7 +604,8 @@ function parseCanonicalW05InfluencingAttack(value: Record<string, unknown>):
   return { kind: "w05_influencing_attack", actorId: value.actorId, tokenHash: value.tokenHash as string,
     actionRevision: value.actionRevision, expectedTurnSeat: value.expectedTurnSeat as number,
     expectedTurnEpoch: value.expectedTurnEpoch as number, expectedPhase: value.expectedPhase,
-    expectedPendingJson: null, observedAtMs: value.observedAtMs as number, targetId: value.targetId,
+    ...(value.mode === "ENTOURAGE_DODGE" ? { mode: "ENTOURAGE_DODGE" as const } : {}),
+    expectedPendingJson: value.expectedPendingJson as string | null, observedAtMs: value.observedAtMs as number, targetId: value.targetId,
     phase: "response", pendingJson: value.pendingJson, logJson: value.logJson,
     skillStateJson: value.skillStateJson as string | null, causalEnvelopeJson: value.causalEnvelopeJson };
 }
@@ -1626,6 +1630,37 @@ function runtimeSummary(value: unknown): CanonicalPermitRuntimeSummary | null {
       .every((key) => Number.isSafeInteger(summary[key]) && (summary[key] as number) >= 0)
     || summary.alarmAt !== null && (!Number.isSafeInteger(summary.alarmAt) || (summary.alarmAt as number) < 0)) return null;
   return summary as CanonicalPermitRuntimeSummary;
+}
+
+/** Read-only fence for a committed physical loss whose private trigger is still current. */
+export type CanonicalTriggerOriginOwnerFence = {
+  schedulingRevision: number; projectionRevision: number; ackedThrough: number;
+};
+
+export async function hasCanonicalTriggerOriginOwner(namespace: BotProgressNamespace, identity: BotRoomIdentity,
+  fence: CanonicalTriggerOriginOwnerFence): Promise<boolean> {
+  if (!validIdentity(identity)) return false;
+  try {
+    const response = await namespace.get(namespace.idFromName(identity.roomId))
+      .fetch(internalRequest("/canonical/trigger-origin-owner", identity, { fence }));
+    if (!response.ok) return false;
+    const result: unknown = await response.json();
+    return Boolean(result && typeof result === "object" && !Array.isArray(result)
+      && exactRecord(result as Record<string, unknown>, ["owned"]) && (result as { owned: unknown }).owned === true);
+  } catch { return false; }
+}
+
+export function matchesCanonicalTriggerOriginOwner(record: StoredCanonicalPermitState, fence: unknown): boolean {
+  if (!fence || typeof fence !== "object" || Array.isArray(fence)) return false;
+  const f = fence as Record<string, unknown>;
+  return exactRecord(f, ["schedulingRevision", "projectionRevision", "ackedThrough"])
+    && safeCounter(f.schedulingRevision) && safeCounter(f.projectionRevision) && safeCounter(f.ackedThrough)
+    && f.ackedThrough > 0 && record.initState === "ready" && !record.blocked && record.ackPending === null
+    && record.allocatedHigh === record.coveredThrough && record.coveredThrough === record.confirmedAckThrough
+    && record.confirmedAckThrough === f.ackedThrough && record.coveredS === f.schedulingRevision
+    && ["w09_target_card", "w11_damage", "w04_turn_progress"].includes(record.descriptor.kind)
+    && record.descriptor.schedulingRevision === f.schedulingRevision
+    && record.descriptor.projectionRevision === f.projectionRevision && record.serverTransport.state === "idle";
 }
 
 /** Calls only the per-room DO binding's private protocol; no Worker HTTP route is added. */
