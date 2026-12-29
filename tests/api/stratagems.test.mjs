@@ -3596,7 +3596,34 @@ registerProtectedStratagemTest("FND-PORT-03F1 protected paid reactions preserve 
     await settle(game);
     assert.equal(roomValue(game, "pending_json")?.kind, "target_card");
     assert.equal((await send(game, "choose_target_card", { targetCardZone: "equipment", targetCardId: equipment.id }, source)).status, 200);
-    assert.equal(roomValue(game, "pending_json")?.event, "equipment_lost", "the paid equipment loss opens Daredevil");
+    const trigger = roomValue(game, "pending_json");
+    assert.equal(trigger?.event, "equipment_lost", "the paid equipment loss opens Daredevil");
+    const origin = trigger.canonicalLossOrigin;
+    assert.ok(origin && origin.affectedPlayerId === sun.id && origin.lossZone === "equipment"
+      && origin.triggerNoticeEventId === trigger.readyAfterEventId, "the physical loss and notice were committed together");
+    const protectedView = async viewer => {
+      const query = new URLSearchParams({ code: game.code, token: game.token, testViewerId: viewer.id });
+      const response = await fetch(`${baseUrl}/api/rooms?${query}`, { headers: { "X-WTK-Read-Mode": "v1" } });
+      assert.equal(response.status, 200, "the authorized full read succeeds");
+      return response.json();
+    };
+    let own;
+    const until = Date.now() + 2_000;
+    do {
+      own = await protectedView(sun);
+      if (own.currentAction?.triggerOrigin) break;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    } while (Date.now() < until);
+    assert.deepEqual(own.currentAction?.triggerOrigin, {
+      semantics: "PROVEN", originEventId: origin.originEventId, triggerNoticeEventId: trigger.readyAfterEventId,
+      event: "equipment_lost", affectedPlayerId: sun.id, lossZone: "equipment", count: 1,
+    }, "only the committed physical loss identifies this viewer's current trigger");
+    assert.equal(own.currentAction.presentation?.readyAfterEventId, origin.triggerNoticeEventId,
+      "the proof binds the actual presentation barrier");
+    assert.equal((await protectedView(source)).currentAction?.triggerOrigin, undefined,
+      "another controlled seat cannot receive the trigger origin");
+    const ordinary = await state(game.code, game.token, false, sun.id);
+    assert.equal(ordinary.data.currentAction?.triggerOrigin, undefined, "legacy reads do not claim protected ownership");
     const before = control(game), hand = playerValue(sun, "hand_json"), deck = roomValue(game, "deck_json");
     const result = await send(game, use ? "trigger" : "decline_trigger",
       use ? { providerId: "sun_shangxiang_daredevil" } : {}, sun);

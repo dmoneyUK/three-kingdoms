@@ -359,6 +359,23 @@ export type HpRecoveredTriggerContinuation = {
 };
 export type TriggerContinuation = AttackTargetedTriggerContinuation | AttackDodgedTriggerContinuation | DamageAboutToApplyTriggerContinuation | DamageSufferedTriggerContinuation | TurnStartTriggerContinuation | DrawPhaseTriggerContinuation | DiscardPhaseTriggerContinuation | TurnEndTriggerContinuation | JudgementRevealedTriggerContinuation | JudgementEffectiveTriggerContinuation | HeroChoiceTriggerContinuation | HandLossTriggerContinuation | EquipmentLostTriggerContinuation | StratagemUsedTriggerContinuation | HpRecoveredTriggerContinuation;
 
+/** Server-only binding written with the physical loss and its trigger notice. */
+export type CanonicalLossOrigin = {
+  originEventId: string;
+  rootEventId: string;
+  rootResolutionId: string;
+  triggerNoticeEventId: string;
+  event: "equipment_lost" | "hand_lost";
+  affectedPlayerId: string;
+  lossZone: "equipment" | "hand";
+  count: 1;
+};
+
+/** The private viewer receives only the public causal identity of their own trigger. */
+export type TriggerOrigin = Omit<CanonicalLossOrigin, "rootEventId" | "rootResolutionId"> & {
+  semantics: "PROVEN";
+};
+
 /** A capability reaction to an already-established domain event. */
 export type TriggerPending = CausalFields & {
   kind: "trigger";
@@ -369,6 +386,8 @@ export type TriggerPending = CausalFields & {
   resolutionId?: string;
   /** Exact public presentation event that must finish before this decision opens. */
   readyAfterEventId?: string;
+  /** Present only on a supported protected physical-loss commit. Never project directly. */
+  canonicalLossOrigin?: CanonicalLossOrigin;
   /** Optional effects already resolved for this one domain event. */
   resolvedEffectIds?: string[];
   continuation: TriggerContinuation;
