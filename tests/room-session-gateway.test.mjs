@@ -3275,6 +3275,18 @@ test("local committed loss publishes only a scoped clocked successor", async () 
       assert.equal(localCommittedLossPostIntent(current, "trigger", "other", undefined), null);
       assert.equal(localCommittedLossPostIntent({ ...current, currentAction: { ...current.currentAction, triggerOrigin: undefined } }, "trigger", effectId, undefined), null);
       assert.equal(localCommittedLossPostIntent({ ...current, presentationSnapshot: { ...current.presentationSnapshot, publicEventFacts: [fact, fact] } }, "trigger", effectId, undefined), null);
+      if (equipment) {
+        const steal = { ...proof, outcome: "STEAL_RESOLVED", destinationZone: "hand", destinationOwnerId: "player-2" };
+        const stealFact = { ...fact, category: "CARD_TRANSFERRED", committedOutcome: { ...fact.committedOutcome,
+          changes: [{ kind: "CARD_TRANSFERRED", fromPlayerId: "player-1", toPlayerId: "player-2", amount: 1, fromZone: "EQUIPMENT", toZone: "HAND" }] } };
+        const stealRoom = { ...current, timelineHistory: undefined, timeline: [
+          { ...timeline[0], card: { ...rootCard, kind: "Steal" } }, { type: "message", id: "loss", message: "Public transfer", resolutionId: "resolution" }, timeline[2],
+        ], presentationSnapshot: { ...current.presentationSnapshot, publicEventFacts: [stealFact], dismantleSettlements: [],
+          stealSettlements: [steal], cardAcquisitionSettlements: [{ ...steal, acquisitionKind: "STEAL", providerId: "steal_card" }] } };
+        assert.ok(localCommittedLossPostIntent(stealRoom, "trigger", effectId, undefined), "the shared Steal owner is counted once");
+        assert.equal(localCommittedLossPostIntent({ ...stealRoom, presentationSnapshot: { ...stealRoom.presentationSnapshot,
+          cardAcquisitionSettlements: [steal, steal] } }, "trigger", effectId, undefined), null, "duplicate shared proofs still fail closed");
+      }
       const successor = { ...raw, phase: "play", actionRevision: "revision-2", isMyAction: false,
         currentAction: { version: 3, kind: "turn", actorId: "player-2", legalActions: [] } };
       const normalizedSuccessor = normalizeRoomData(successor);

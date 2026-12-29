@@ -45,7 +45,8 @@ function committedLossEvidence(room: Room, origin: LocalCommittedLossIntent["ori
   if (roots.length !== 1 || settlements.length !== 1 || notices.length !== 1 || root.type !== "card" || root.action !== "play"
     || root.presentation === false || root.privateToPlayerId || !root.resolutionId || settlement.resolutionId !== root.resolutionId
     || settlement.presentation === false || settlement.privateToPlayerId || notice.presentation === false || notice.privateToPlayerId) return null;
-  const proofs = [...snapshot.dismantleSettlements, ...snapshot.stealSettlements, ...snapshot.cardAcquisitionSettlements]
+  // Steal is also present in cardAcquisitionSettlements. Use its shared owner once.
+  const proofs = (fact.category === "CARD_DISCARDED" ? snapshot.dismantleSettlements : snapshot.cardAcquisitionSettlements)
     .filter(proof => proof.eventId === origin.originEventId);
   if (proofs.length !== 1) return null;
   const proof = proofs[0];
