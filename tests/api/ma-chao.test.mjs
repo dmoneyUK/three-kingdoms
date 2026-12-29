@@ -200,6 +200,11 @@ async function assertProtectedCavalryReplacement() {
   assert.equal((await actAs("trigger", sima.id, { providerId: "sima_yi_guicai", cardId: replacement.id })).status, 409);
 }
 
+// The protected fixture requires the Bot Runtime's DO and Queue bindings.
+if (process.env.GAME_TEST_PROFILE === "bot-runtime") {
+  test("FND-PORT-03D4B protected Cavalry reuses the actual Judgement replacement", assertProtectedCavalryReplacement);
+}
+
 test("Cavalry uses the shared Judgement replacement continuation", async () => {
   const game = await createHumanGame();
   const [source, target, sima] = game.room.players;
@@ -297,7 +302,6 @@ test("Cavalry uses the shared Judgement replacement continuation", async () => {
   assert.equal(settled.causalEnvelope, null, "the resumed Attack root settles after Cavalry damage");
   assert.equal(settled.presentationV2.interactionScene, null, "no stale Judgement scene remains after Attack settlement");
   assert.notEqual(settled.currentAction?.kind, "response", "a red replacement must suppress Dodge");
-  await assertProtectedCavalryReplacement();
 });
 
 test("Cavalry keeps Dodge available when Sima Yi replaces the original red Judgement with Black", async () => {
