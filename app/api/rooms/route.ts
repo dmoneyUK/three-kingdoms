@@ -85,7 +85,7 @@ import { judgementRosterIsHumanOrControlledTest, readCanonicalDelayedJudgementWi
 import type { CanonicalPrivateChoiceInput, CanonicalJudgementRecordInput, CanonicalJudgementStepInput, CanonicalJudgementDestinationInput, CanonicalJudgementResumeInput, CanonicalW09WindowSettleInput, CanonicalHarvestStepInput, CanonicalTargetHandInput, CanonicalTargetCardInput } from "./canonical/contracts";
 import { readCanonicalHarvestChoice, readCanonicalHarvestWindow } from "./canonical/operations/choices";
 import { readCanonicalBorrowedSwordWindow, readCanonicalTargetWindow, selectCanonicalTargetHand, selectCanonicalTargetCard } from "./canonical/operations/target-choice";
-import { readCanonicalBorrowedSword, canTransferBorrowedWeapon, canonicalBorrowedSwordFollowUp, projectCanonicalBorrowedSwordFollowUps } from "./canonical/operations/borrowed-sword";
+import { readCanonicalBorrowedSword, canTransferBorrowedWeapon, canonicalBorrowedSwordFollowUp, projectCanonicalBorrowedSwordFollowUps, makeBorrowedSwordAttackOrigin, borrowedSwordOriginProven } from "./canonical/operations/borrowed-sword";
 import type { PublicBorrowedSwordFollowUp } from "../../../game/borrowed-sword-follow-up";
 import { CanonicalPermitStore } from "./canonical/permit-store";
 import { executeRegisteredCanonicalOperation } from "./canonical/writer";
@@ -1464,7 +1464,7 @@ function attackResponseDecision(declaration: AttackDeclaration, target: PlayerRo
     deadline: nextResponseDeadline(target),
     ...(declaration.resolutionId ? { resolutionId: declaration.resolutionId } : {}),
     causal: declaration.causal,
-    continuation: { kind: "attack", sourceId: declaration.sourceId, targetId: declaration.targetId, resumePhase: declaration.resumePhase, resumePlayerId: declaration.resumePlayerId, sequenceStartCardId: declaration.sequenceStartCardId, ...(declaration.rootEventId ? { rootEventId: declaration.rootEventId } : {}), origin: declaration.origin, damageCards: declaration.physicalCards, requiredDodgeCount: count, causal: declaration.causal, ...(declaration.resolutionId ? { resolutionId: declaration.resolutionId } : {}), ...(declaration.ignoresArmor ? { ignoresArmor: true } : {}), ...(physicalCard ? { physicalCardId: physicalCard.id } : {}), ...(physicalSuit ? { physicalSuit } : {}) },
+    continuation: { kind: "attack", sourceId: declaration.sourceId, targetId: declaration.targetId, resumePhase: declaration.resumePhase, resumePlayerId: declaration.resumePlayerId, sequenceStartCardId: declaration.sequenceStartCardId, ...(declaration.rootEventId ? { rootEventId: declaration.rootEventId } : {}), origin: declaration.origin, damageCards: declaration.physicalCards, requiredDodgeCount: count, causal: declaration.causal, ...(declaration.resolutionId ? { resolutionId: declaration.resolutionId } : {}), ...(declaration.borrowedSwordOrigin ? { borrowedSwordOrigin: declaration.borrowedSwordOrigin } : {}), ...(declaration.ignoresArmor ? { ignoresArmor: true } : {}), ...(physicalCard ? { physicalCardId: physicalCard.id } : {}), ...(physicalSuit ? { physicalSuit } : {}) },
   };
 }
 function attackTargetedContext(source: PlayerRow, target: PlayerRow, players: PlayerRow[] = []) {
@@ -7749,23 +7749,29 @@ export function buildCanonicalSharedDyingSettlement(snapshot: CanonicalSnapshot,
   }
   const actor = players.find(p => p.id === plan.actorId), target = players.find(p => p.id === plan.targetId);
   if (!actor || !target || !dying.causal || !dying.rootEventId) return null;
+  const conversion = plan.firstAid ? publicConversionDraft("hua_tuo_first_aid", actor.id, [plan.card],
+    { playerId: actor.id, hand: parse<Card[]>(actor.hand_json, []), equipment: equipmentCards(actor as PlayerRow) }, target.id, "Peach", "PUBLIC_PLAY") : null;
+  if (plan.firstAid && !conversion) return null;
+  const label = plan.firstAid ? "First Aid" : "Peach";
   const fact = withCommittedPublicOutcome(publicFactFor(dying.causal, "CARD_PLAYED", {
-    rootEventId: dying.rootEventId, actorId: actor.id, affectedPlayerIds: [target.id], label: "Peach",
-    effect: { kind: "card_play", label: "Peach" },
+    rootEventId: dying.rootEventId, actorId: actor.id, affectedPlayerIds: [target.id], label,
+    effect: { kind: "card_play", label },
   }, parseCausalEnvelope(room.causal_envelope_json)), {
     outcomeLabel: `recovered ${plan.recovery.amountRecovered} HP`,
     changes: [{ kind: "HP_RECOVERED", playerId: target.id, amount: plan.recovery.amountRecovered }],
-    source: { kind: "card", label: "Peach" },
+    source: { kind: plan.firstAid ? "skill" : "card", label },
   });
   if (!fact?.committedIdentity || !fact.committedOutcome) return null;
   const message = `${actor.name} gave Peach to ${target.name}, restoring ${plan.recovery.amountRecovered} HP.`;
   const contribution: SharedResponseContribution = { semantics: "PROVEN", eventId: plan.ids.peach, windowId,
     mode: "DYING_PEACH", actorId: actor.id, requesterId: window.requesterId, targetId: target.id,
     cardIds: [plan.card.id], effectiveKind: "Peach", message };
-  let nextLog = addCardEventWithId(log, actor.name, plan.card, target.name, "play", true,
-    { resolutionId: latestResolutionId(log) ?? id(4), actorId: actor.id, publicFact: fact, sharedResponseContribution: contribution },
-    plan.ids.peach).log;
-  nextLog = addLogWithId(nextLog, `${actor.name} gives Peach to ${target.name}, restoring ${plan.recovery.amountRecovered} HP.`,
+  const meta: PresentationMeta = { resolutionId: latestResolutionId(log) ?? id(4), actorId: actor.id,
+    publicFact: fact, sharedResponseContribution: contribution, ...(plan.firstAid ? { playedAs: "peach" } : {}) };
+  let nextLog = conversion
+    ? addCardEventWithPublicEffect(log, actor.name, plan.card, target.name, "play", conversion, meta, plan.ids.peach).log
+    : addCardEventWithId(log, actor.name, plan.card, target.name, "play", true, meta, plan.ids.peach).log;
+  nextLog = addLogWithId(nextLog, `${actor.name} ${plan.firstAid ? "uses First Aid on" : "gives Peach to"} ${target.name}, restoring ${plan.recovery.amountRecovered} HP.`,
     undefined, undefined, id(4)).log;
   const checkpoint: PaidCheckpoint = { kind: "canonical_paid_checkpoint", version: 1, id: plan.ids.checkpoint,
     roomUuid: room.id, turnEpoch: room.turn_epoch, turnSeat: room.turn_seat!, rootEventId: dying.rootEventId,
@@ -7880,7 +7886,15 @@ export function buildCanonicalDying(snapshot: CanonicalSnapshot, command: DyingC
     const skill = parse<KingSkillState>(room.skill_state_json, {});
     const amount = resolveDamageModifiers({ sourceId: source.id, sourceHero: source.hero, cause: "attack", baseAmount: 1, turnState: skill });
     const hp = applyDamage(target.hp ?? 1, amount);
-    if (borrowed && isDying(hp)) return null;
+    const borrowedOrigin = attack.borrowedSwordOrigin;
+    if (borrowed && isDying(hp) && (!borrowedOrigin || borrowedOrigin.borrowerId !== borrowed.source.id
+      || borrowedOrigin.holderId !== source.id || borrowedOrigin.targetId !== target.id
+      || borrowedOrigin.attackEventId !== attack.rootEventId || borrowedOrigin.attackResolutionId !== attack.resolutionId
+      || borrowedOrigin.materials.length !== attack.damageCards.length
+      || borrowedOrigin.materials.some((card, i) => {
+        const actual = attack.damageCards![i];
+        return !actual || card.id !== actual.id || card.kind !== actual.kind || card.suit !== actual.suit || card.rank !== actual.rank;
+      }) || !borrowedSwordOriginProven(snapshot, borrowedOrigin, attack.causal, "attack"))) return null;
     const damageCards = attack.damageCards;
     const card = damageCards[0]!;
     const discard = parse<Card[]>(room.discard_json, []);
@@ -7921,8 +7935,10 @@ export function buildCanonicalDying(snapshot: CanonicalSnapshot, command: DyingC
     else {
       const updated = rows.map(p => p.id === target.id ? { ...p, hp } : p);
       const base: DyingPending = { kind: "dying", sourceId: source.id, targetId: target.id, actorId: target.id,
-        remainingIds: [], deadline: 0, resumePlayerId: source.id, resumePhase: attack.resumePhase,
-        rootEventId: root.rootEventId, origin: "card", ...(attack.causal ? { causal: attack.causal } : {}),
+        remainingIds: [], deadline: 0, resumePlayerId: borrowed?.source.id ?? source.id, resumePhase: attack.resumePhase,
+        rootEventId: root.rootEventId, origin: borrowed ? "borrowed_sword" : "card",
+        ...(borrowed && borrowedOrigin ? { borrowedSwordOrigin: { ...borrowedOrigin, damageEventId: id(0) } } : {}),
+        ...(attack.causal ? { causal: attack.causal } : {}),
         reason: `Decide whether to give Peach to ${target.name}` };
       if (!openDyingWindow(base, updated)) return null;
     }
@@ -13214,11 +13230,13 @@ export function buildCanonicalBorrowedSword(snapshot: CanonicalSnapshot,
       const envelope = createCausalEnvelope({ interactionId: id(3), frames: [frame], activeFrameId: frame.frameId,
         checkpoint: { checkpointId: id(4), frameId: frame.frameId, stage: "ATTACK_RESPONSE" } });
       const causal = contextFor(envelope, frame.frameId);
+      const borrowedSwordOrigin = makeBorrowedSwordAttackOrigin(snapshot, read, id(1), id(5), command.providerId, attacks);
+      if (!borrowedSwordOrigin) return null;
       const declaration: AttackDeclaration = { sourceId: holder.id, targetId: target.id, origin: "borrowed_sword",
         physicalCards: attacks, ...(attacks.length === 1 ? { attackCard: attacks[0] } : {}),
         ignoresArmor: hasBlueSteelSword(holderRow), requiredDodgeCount: 1,
         sequenceStartCardId: attacks[0].id, rootEventId: id(1), resumePhase: force.resumePhase, resumePlayerId: source.id,
-        resolutionId: id(5), causal };
+        resolutionId: id(5), causal, borrowedSwordOrigin };
       const fact = publicFactFor(causal, "CARD_PLAYED", { rootEventId: id(1), actorId: holder.id,
         affectedPlayerIds: [target.id], label: "Attack", effect: { kind: "card_play", label: "Attack" } }, envelope);
       const root = publicRootLink(log, rootId);
@@ -13754,8 +13772,13 @@ async function buildRoomProjection(
   const projectedResponsePending = responsePending ?? originalDying?.resumePending;
   const pending = persistedPending;
   const responseContinuation = projectedResponsePending?.continuation;
-  const pendingAttack = responseContinuation?.kind === "attack"
-    ? { ...responseContinuation, actorId: projectedResponsePending.actorId, reason: projectedResponsePending.reason, deadline: projectedResponsePending.deadline }
+  const publicAttackContinuation = responseContinuation?.kind === "attack" ? (() => {
+    const { borrowedSwordOrigin, ...safe } = responseContinuation;
+    void borrowedSwordOrigin;
+    return safe;
+  })() : null;
+  const pendingAttack = publicAttackContinuation && projectedResponsePending
+    ? { ...publicAttackContinuation, actorId: projectedResponsePending.actorId, reason: projectedResponsePending.reason, deadline: projectedResponsePending.deadline }
     : null;
   const pendingDuel = responseContinuation?.kind === "duel"
     ? { ...responseContinuation, actorId: projectedResponsePending.actorId, reason: projectedResponsePending.reason, deadline: projectedResponsePending.deadline }
