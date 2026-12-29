@@ -36,7 +36,7 @@ export function hpDisplay(hp: number | null) { return hp !== null && hp <= 0 ? `
 
 export default function Home() {
   const {
-    name, setName, code, setCode, roomSessionStore, room, sessionView, busy, busyAction,
+    name, setName, code, setCode, roomSessionStore, room, sessionView, publicTargetTransportReady, busy, busyAction,
     error, connectionInterrupted, traceAvailable, send, downloadServerDiagnostics, fetchRoom, notePublicCounterReadVisible,
     switchTestViewer, retryGameScreen, leave,
   } = useRoomEntrySession();
@@ -47,7 +47,7 @@ export default function Home() {
     const presentationTurnKey = [room.code, room.meId, room.publicPresentationTurn?.epoch ?? 0, room.publicPresentationTurn?.retireAll ? "finished" : "active"].join(":");
     const gameRoomKey = sessionView.instance === null ? presentationTurnKey
       : JSON.stringify([sessionView.instance, sessionView.epoch, presentationTurnKey]);
-    return <>{connectionStatus}<GameRoomErrorBoundary key={gameRoomKey} room={room} onRecover={retryGameScreen} onLeave={leave}><GameRoom room={room} roomSessionStore={roomSessionStore} sessionEpoch={sessionView.epoch} sessionInstance={sessionView.instance} presentationView={presentationView ?? buildPresentationClientView(null, null)} busy={busy || connectionInterrupted} busyAction={busyAction} error={error} onAction={send} onRefreshRoom={() => fetchRoom({ viewerId: sessionView.viewerId ?? room.meId, forceFresh: true, reason: "game-screen-refresh" })} onLeave={leave} onPublicCounterReadVisible={notePublicCounterReadVisible} onSwitchTestViewer={switchTestViewer} onDownloadServerDiagnostics={downloadServerDiagnostics} /></GameRoomErrorBoundary></>;
+    return <>{connectionStatus}<GameRoomErrorBoundary key={gameRoomKey} room={room} onRecover={retryGameScreen} onLeave={leave}><GameRoom room={room} roomSessionStore={roomSessionStore} sessionEpoch={sessionView.epoch} sessionInstance={sessionView.instance} publicTargetTransportReady={publicTargetTransportReady} presentationView={presentationView ?? buildPresentationClientView(null, null)} busy={busy || connectionInterrupted} busyAction={busyAction} error={error} onAction={send} onRefreshRoom={() => fetchRoom({ viewerId: sessionView.viewerId ?? room.meId, forceFresh: true, reason: "game-screen-refresh" })} onLeave={leave} onPublicCounterReadVisible={notePublicCounterReadVisible} onSwitchTestViewer={switchTestViewer} onDownloadServerDiagnostics={downloadServerDiagnostics} /></GameRoomErrorBoundary></>;
   }
   if (room?.status === "heroes") return <>{connectionStatus}<HeroSelectionView room={{
     code: room.code,

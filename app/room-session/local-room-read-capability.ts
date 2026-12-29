@@ -1,5 +1,5 @@
 import type { Room } from "./room-contracts";
-import type { LocalAxeReadIntent, RoomSessionView } from "./room-command-gateway";
+import type { LocalAxeReadIntent, LocalTargetPublicReadIntent, RoomSessionView } from "./room-command-gateway";
 import { PRIVATE_HAND_REVEAL_DURATION_MS } from "../../game/private-hand.js";
 import { privateProofWindowContains } from "../../game/room-safety.js";
 import { cardDefinition } from "../../game/cards";
@@ -120,7 +120,7 @@ function localReadEnabled() {
 }
 
 /** The server's target-card action and public root own this choice; hand keys stay opaque. */
-function localTargetHandChoice(room: Room | null) {
+function localTargetCardChoice(room: Room | null) {
   if (!localReadEnabled() || room?.status !== "playing" || room.phase !== "response"
     || room.players.some((player) => player.isBot || player.isTestPlayer && !room.isTestRoom)) return null;
   const action = room.currentAction, pending = room.pendingTargetCard;
@@ -129,7 +129,7 @@ function localTargetHandChoice(room: Room | null) {
   if (action?.kind !== "target_card" || action.actorId !== room.meId || !action.legalActions.includes("choose_target_card")
     || !pending || pending.actorId !== room.meId || pending.sourceId !== room.meId || pending.targetId === room.meId
     || pending.cardKind !== "Dismantle" && pending.cardKind !== "Steal"
-    || !selection || selection.targetId !== pending.targetId || !selection.eligibleKeys.some((key) => /^hand:(0|[1-9]\d*)$/.test(key))
+    || !selection || selection.targetId !== pending.targetId || !selection.eligibleKeys.length
     || root?.semantics !== "PROVEN" || root.action !== "STRATAGEM" || root.cardKind !== pending.cardKind
     || root.sourceId !== room.meId || root.targetId !== pending.targetId || !root.rootEventId
     || !identity || root.interactionId !== identity.interactionId || root.checkpointId !== identity.checkpointId
@@ -148,7 +148,89 @@ function localTargetHandChoice(room: Room | null) {
   if (roots.length !== 1 || event.type !== "card" || event.action !== "play" || event.presentation === false
     || event.privateToPlayerId || event.playedAs !== undefined || !event.resolutionId
     || root.cardKind === "Steal" && event.card.kind !== "Steal") return null;
-  return { root, resolutionId: event.resolutionId, targetId: pending.targetId, kind: pending.cardKind, selection };
+  return { root, rootCard: event.card, resolutionId: event.resolutionId, targetId: pending.targetId, kind: pending.cardKind, selection };
+}
+
+function localTargetHandChoice(room: Room | null) {
+  const choice = localTargetCardChoice(room);
+  return choice?.selection.eligibleKeys.some((key) => /^hand:(0|[1-9]\d*)$/.test(key)) ? choice : null;
+}
+
+function localTargetPublicChoice(room: Room | null, intent?: LocalTargetPublicReadIntent) {
+  const choice = localTargetCardChoice(room);
+  const target = room?.players.find((player) => player.id === choice?.targetId);
+  if (!choice || !target) return null;
+  const cards = [
+    ...target.equipmentCards.map((card) => ({ zone: "equipment" as const, card })),
+    ...target.judgementCards.map((card) => ({ zone: "judgement" as const, card })),
+  ].filter(({ card }) => choice.selection.eligibleKeys.includes(card.id));
+  if (!intent) return cards.length ? { ...choice, card: null } : null;
+  const matches = cards.filter(({ card }) => card.id === intent.cardId);
+  return matches.length === 1 && matches[0].zone === intent.zone ? { ...choice, card: matches[0].card } : null;
+}
+
+export function isLocalTargetPublicRead(room: Room | null): boolean {
+  return Boolean(localTargetPublicChoice(room));
+}
+
+export function isLocalTargetPublicPostHint(current: Room | null, candidate: Room, intent: LocalTargetPublicReadIntent): boolean {
+  return Boolean(current && localTargetPublicChoice(current, intent) && candidate.code === current.code
+    && candidate.status === "playing" && (candidate.meId === current.meId || current.isTestController && candidate.isTestController));
+}
+
+/** A public choice is bound to the selected physical card, not merely the effect kind. */
+export function isLocalTargetPublicSuccessor(current: Room | null, candidate: Room, intent: LocalTargetPublicReadIntent): boolean {
+  const choice = localTargetPublicChoice(current, intent);
+  if (!current || !choice?.card || candidate.code !== current.code || candidate.meId !== current.meId || candidate.status !== "playing"
+    || !candidate.actionRevision || candidate.actionRevision === current.actionRevision
+    || !["play", "play-struck", "response"].includes(candidate.phase ?? "")
+    || candidate.phase !== "response" && (candidate.currentAction?.kind !== "turn" || candidate.currentAction.actorId !== current.meId)) return false;
+  const selected = choice.card;
+  const sameCard = (card: typeof selected | null | undefined, expected = selected) => Boolean(card && card.id === expected.id
+    && card.kind === expected.kind && card.suit === expected.suit && card.rank === expected.rank);
+  const target = candidate.players.find((player) => player.id === choice.targetId);
+  if (!target || [...target.equipmentCards, ...target.judgementCards].some((card) => card.id === selected.id)) return false;
+  const snapshot = candidate.presentationSnapshot;
+  if (!snapshot) return false;
+  const matchesRoot = (proof: { rootEventId: string; rootResolutionId: string; sourceId: string; targetId: string; sourceZone: string;
+    affectedCardOwnerId: string | null; affectedCardFace?: typeof selected }) => proof.rootEventId === choice.root.rootEventId
+    && proof.rootResolutionId === choice.resolutionId && proof.sourceId === current.meId && proof.targetId === choice.targetId
+    && proof.sourceZone === intent.zone && proof.affectedCardOwnerId === (intent.zone === "equipment" ? choice.targetId : null)
+    && sameCard(proof.affectedCardFace);
+  if (choice.kind === "Dismantle") {
+    const proofs = snapshot.dismantleSettlements.filter((proof) => proof.semantics === "PROVEN"
+      && proof.outcome === "DISMANTLE_RESOLVED" && matchesRoot(proof) && proof.destinationZone === "discard"
+      && proof.destinationOwnerId === null && proof.rootInteractionId === choice.root.interactionId
+      && proof.rootFrameId === choice.root.rootFrameId && proof.resultingCardKind === "Dismantle"
+      && sameCard(proof.rootPhysicalCard, choice.rootCard));
+    if (proofs.length !== 1 || candidate.myHand.some((card) => card.id === selected.id)) return false;
+    const proof = proofs[0], events = candidate.timeline.filter((event) => event.id === proof.eventId), event = events[0];
+    if (events.length !== 1 || event.type !== "card" || event.action !== "discard" || event.presentation === false
+      || event.privateToPlayerId || event.actorId !== choice.targetId || event.resolutionId !== choice.resolutionId || !sameCard(event.card)) return false;
+    const moves = event.publicZoneTransitions?.filter((move) => move.physicalCardId === selected.id) ?? [];
+    const move = moves[0];
+    return moves.length === 1 && move.semantics === "PROVEN" && move.visibility === "PUBLIC" && move.eventId === proof.eventId
+      && move.sourceEventId === proof.eventId && move.rootEventId === choice.root.rootEventId
+      && move.from.zone === (intent.zone === "equipment" ? "EQUIPMENT" : "JUDGEMENT") && move.from.ownerId === choice.targetId
+      && move.to.zone === "DISCARD" && move.to.ownerId === null;
+  }
+  const proofs = snapshot.stealSettlements.filter((proof) => proof.semantics === "PROVEN" && proof.outcome === "STEAL_RESOLVED"
+    && matchesRoot(proof) && proof.destinationZone === "hand" && proof.destinationOwnerId === current.meId);
+  if (proofs.length !== 1 || candidate.myHand.filter((card) => sameCard(card)).length !== 1) return false;
+  const settlements = candidate.timeline.filter((event) => event.id === proofs[0].eventId), settlement = settlements[0];
+  if (settlements.length !== 1 || settlement.type !== "message" || settlement.presentation === false
+    || settlement.privateToPlayerId || settlement.actorId !== current.meId || settlement.resolutionId !== choice.resolutionId) return false;
+  const transfers = (candidate.timelineHistory ?? candidate.timeline).filter((event) => event.type === "card"
+    && event.privateHandTransfer?.rootEventId === choice.root.rootEventId && event.privateHandTransfer.rootResolutionId === choice.resolutionId
+    && event.privateHandTransfer.cardId === selected.id);
+  const transfer = transfers[0];
+  if (transfers.length !== 1 || transfer.type !== "card" || transfer.action !== "gain" || transfer.presentation !== false
+    || transfer.privateToPlayerId !== current.meId || !sameCard(transfer.card)) return false;
+  const receipt = transfer.privateHandTransfer;
+  return receipt?.semantics === "PRIVATE_PROVEN" && receipt.transferId === transfer.id && receipt.recipientId === current.meId
+    && receipt.cardId === selected.id && receipt.sourceZone === intent.zone && receipt.sourcePlayerId === choice.targetId
+    && receipt.destinationZone === "hand" && Number.isSafeInteger(receipt.committedAt)
+    && receipt.revealUntil === receipt.committedAt + PRIVATE_HAND_REVEAL_DURATION_MS;
 }
 
 export function isLocalTargetHandPostHint(current: Room | null, candidate: Room, index: number): boolean {

@@ -7,6 +7,7 @@ import { isLocalGuoJiaLegacyPostHint, isLocalGuoJiaLegacySuccessor } from "./loc
 import { isLocalStargazingPostHint, isLocalStargazingSuccessor } from "./local-room-read-capability";
 import { isLocalGreenDragonPostHint, isLocalGreenDragonSuccessor } from "./local-room-read-capability";
 import { isLocalTargetHandPostHint, isLocalTargetHandSuccessor, isLocalYinYangPostHint, isLocalYinYangSuccessor } from "./local-room-read-capability";
+import { isLocalTargetPublicRead, isLocalTargetPublicPostHint, isLocalTargetPublicSuccessor } from "./local-room-read-capability";
 import { isLocalDrawTwoNegation, isLocalDrawTwoPostHint, isLocalDrawTwoSuccessor, isLocalEightTrigramsPostHint, isLocalEightTrigramsResponsePostHint, isLocalEightTrigramsResponseSuccessor, isLocalEightTrigramsSuccessor, isLocalEightTrigramsWindow, isLocalGuoJiaPostHint, isLocalGuoJiaSuccessor, isLocalJijiangDamagePostHint, isLocalJijiangDamageSuccessor, isLocalJijiangDodge, isLocalJijiangDodgeSuccessor, isLocalLightningPostHint, isLocalLightningSuccessor, localRoomReadCapability, isLocalKirinPending, isLocalKirinPostHint, isLocalKirinSuccessor, isLocalBumperHarvestFinalHold, isLocalBumperHarvestSuccessor, localBumperHarvestFinalHoldIdentity, isLocalFrostPending, isLocalFrostPostHint, isLocalFrostSuccessor } from "./local-room-read-capability";
 import { isLocalAxePending, isLocalAxePostHint, isLocalAxeSuccessor } from "./local-room-read-capability";
 import { isLocalDyingPostHint, isLocalDyingWindowRead, ownsCanonicalDyingExpiry } from "./local-room-read-capability";
@@ -44,6 +45,7 @@ type RoomEntrySession = {
   roomSessionStore: RoomSessionStore<Room>;
   room: Room | null;
   sessionView: RoomSessionView;
+  publicTargetTransportReady: boolean;
   busy: boolean;
   busyAction: string | null;
   error: string;
@@ -143,7 +145,10 @@ export function useRoomEntrySession(): RoomEntrySession {
 
   const [gateway] = useState(() => {
     return new RoomCommandGateway<Room>({
-      readCapability: (candidate) => localRoomReadCapability(candidate ?? roomSessionStore.getSnapshot()),
+      readCapability: (candidate) => {
+        const current = candidate ?? roomSessionStore.getSnapshot();
+        return localRoomReadCapability(current) ?? (isLocalTargetPublicRead(current) ? "local-coherent" : undefined);
+      },
       allowLegacyDrawTwoRead: (candidate) => isLocalDrawTwoNegation(candidate ?? null),
       allowLegacyEightTrigramsRead: (candidate) => isLocalEightTrigramsWindow(candidate ?? null),
       allowLegacyHarvestRead: (candidate) => isLocalBumperHarvestFinalHold(candidate ?? null),
@@ -172,6 +177,21 @@ export function useRoomEntrySession(): RoomEntrySession {
         ordinaryDiscardRead.set({ roomCode: view.roomCode, viewerId: view.viewerId,
           epoch: view.epoch, instance: view.instance, turnEpoch });
         return true;
+      },
+      allowLegacyTargetPublicRead: (candidate) => isLocalTargetPublicRead(candidate ?? null),
+      canRefreshLocalTargetPublicFromPost: (current, candidate, view, intent) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        return pair.room === current && view.active && Boolean(view.instance) && view.roomCode === current.code
+          && view.viewerId === current.meId && pair.sessionView.epoch === view.epoch
+          && pair.sessionView.instance === view.instance && pair.sessionView.viewerId === view.viewerId
+          && isLocalTargetPublicPostHint(current, candidate, intent);
+      },
+      retainLocalTargetPublicResult: (candidate, view, intent, revision) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        return Boolean(pair.room?.actionRevision === revision && view.instance && view.active
+          && view.viewerId === pair.room?.meId && view.roomCode === pair.room?.code
+          && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
+          && pair.sessionView.viewerId === view.viewerId && isLocalTargetPublicSuccessor(pair.room, candidate, intent));
       },
       canRefreshLocalJijiangDodgeFromPost: (current, candidate, view) => {
         const pair = roomSessionStore.getPairedSnapshot();
@@ -380,7 +400,8 @@ export function useRoomEntrySession(): RoomEntrySession {
       onSavedName: (savedName) => { if (savedName) setName(savedName); },
       trace: (event, data) => recordAttackDodgeUxTrace(event, data),
       traceId: () => getAttackDodgeUxTraceId(),
-      readTraceId: () => localRoomReadCapability(roomSessionStore.getSnapshot()) || gateway.view.instance || gateway.hasLocalCoherentResult
+      readTraceId: () => localRoomReadCapability(roomSessionStore.getSnapshot())
+        || isLocalTargetPublicRead(roomSessionStore.getSnapshot()) || gateway.view.instance || gateway.hasLocalCoherentResult
         ? null : getAttackDodgeUxTraceId(),
       onServerDiagnostic: (diagnostic, diagnosticRoom, sessionToken, source) => {
         if (!diagnosticRoom) return;
@@ -582,6 +603,7 @@ export function useRoomEntrySession(): RoomEntrySession {
     roomSessionStore,
     room,
     sessionView,
+    publicTargetTransportReady: gateway.isLocalTargetPublicTransportReady(room, sessionView),
     busy,
     busyAction,
     error,

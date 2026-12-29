@@ -194,7 +194,7 @@ test("mandatory empty selection stays disabled while optional empty selection re
   const pickerStart = gameRoomSource.indexOf("<TargetCardChoiceView", pendingPickerStart);
   const pickerEnd = gameRoomSource.indexOf("      />}", pickerStart);
   const pendingPicker = gameRoomSource.slice(pickerStart, pickerEnd);
-  assert.match(pendingPicker, /confirmDisabled: busy \|\| !pendingTargetCardSelectionComplete/);
+  assert.match(pendingPicker, /confirmDisabled: busy \|\| !publicTargetTransportReady \|\| !pendingTargetCardSelectionComplete/);
   assert.doesNotMatch(pendingPicker, /skipAction:/, "mandatory pending target-card choice does not acquire an optional skip control");
   assert.match(gameRoomChoiceViewsSource, /export function TargetCardChoiceView[\s\S]*?<CardPoolPanel \{\.\.\.panelProps\} \/>/);
   assert.doesNotMatch(gameRoomChoiceViewsSource, /skipAction:/);
