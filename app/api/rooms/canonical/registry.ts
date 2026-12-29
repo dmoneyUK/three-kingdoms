@@ -55,7 +55,8 @@ import {
 import { paidCheckpointHeldCardIds, readPaidCheckpoint, readPaidHandLossResume, type PaidCheckpoint } from "./paid-checkpoint";
 import { canonicalJudgementRecordAllowed, canonicalJudgementDestinationAllowed, canonicalJudgementResumeAllowed, readCanonicalDelayedJudgementWindow, readCanonicalDelayedPlacementWindow, readCanonicalEightTrigramsResolution } from "./operations/judgement-checkpoint";
 import { readCanonicalHarvestWindow } from "./operations/choices";
-import { readCanonicalTargetWindow } from "./operations/target-choice";
+import { readCanonicalTargetWindow, readCanonicalBorrowedSwordWindow } from "./operations/target-choice";
+import { readCanonicalBorrowedSword } from "./operations/borrowed-sword";
 import { isCanonicalPaidReactionWait } from "./operations/paid-reactions";
 import { readCanonicalDyingWindow } from "./operations/dying";
 export { readPaidCheckpoint, suspendPaidCheckpoint } from "./paid-checkpoint";
@@ -76,6 +77,7 @@ const OPERATION_KIND: Record<CanonicalOperationInput["kind"], CanonicalOperation
   w03_choose_hero: "f1.w03.choose_hero",
   w03_initial_deal: "f1.w03.initial_deal",
   w04_transition: "f1.w04.transition",
+  w05_borrowed_sword: "f1.w05.play",
   w05_play: "f1.w05.play",
   w11_ordinary_damage: "f1.w11.ordinary_damage",
   w12_dying: "f1.w12.dying",
@@ -814,7 +816,53 @@ function jijiangDamageAllowed(snapshot: CanonicalSnapshot, input: CanonicalJijia
     && canonicalJson(changes ?? null) === canonicalJson([{ kind: "DAMAGE_APPLIED", playerId: actor.id, amount }]);
 }
 
+function w05BorrowedDodgeAllowed(snapshot: CanonicalSnapshot, input: CanonicalW05PlayInput): boolean {
+  const read = readCanonicalBorrowedSword(snapshot, "attack");
+  const { room } = snapshot;
+  if (!read || !read.attack || read.target?.id !== input.actorId || read.target.token_hash !== input.tokenHash
+    || !/^[0-9a-f]{64}$/.test(input.tokenHash) || input.expectedPhase !== "response"
+    || input.expectedPendingJson !== room.pending_json || input.expectedTurnSeat !== room.turn_seat
+    || input.expectedTurnEpoch !== room.turn_epoch || !Number.isSafeInteger(input.observedAtMs) || input.observedAtMs < 0
+    || typeof input.actionRevision !== "string" || !input.actionRevision.length || input.actionRevision.length > 512
+    || input.runtimeFence !== null || input.targetId !== null || input.attackProviderId !== null
+    || input.hp !== read.target.hp || input.phase !== read.attack.resumePhase || !["play", "play-struck"].includes(input.phase)
+    || input.pendingJson !== null || input.causalEnvelopeJson !== null || input.skillStateJson !== room.skill_state_json) return false;
+  const hand = cardsFromJson(read.target.hand_json), discard = cardsFromJson(room.discard_json);
+  const nextHand = cardsFromJson(input.handJson), nextDiscard = cardsFromJson(input.discardJson);
+  const equipment = equipmentZoneFor(read.target), nextEquipment = equipmentZoneFor({ ...read.target, equipment_json: input.equipmentJson });
+  if (!hand || !discard || !nextHand || !nextDiscard || !equipment || !nextEquipment) return false;
+  const matches = hand.filter(c => c.id === input.cardId), rootCard = read.attack.damageCards?.[0];
+  if (matches.length !== 1 || matches[0].kind !== "Dodge" || !rootCard
+    || canonicalJson(equipment) !== canonicalJson(nextEquipment)
+    || !sameOrderedCards(nextHand, hand.filter(c => c.id !== input.cardId))
+    || !sameOrderedCards(nextDiscard, [...discard, matches[0]])) return false;
+  let oldLog: unknown, nextLog: unknown;
+  try { oldLog = JSON.parse(room.log_json ?? "[]"); nextLog = JSON.parse(input.logJson); } catch { return false; }
+  if (!Array.isArray(oldLog) || !Array.isArray(nextLog) || nextLog.length !== Math.min(oldLog.length + 2, 200)
+    || canonicalJson(nextLog.slice(0, -2)) !== canonicalJson(oldLog.slice(-198))) return false;
+  const records = (entries: unknown[]) => entries.flatMap(entry => {
+    if (typeof entry !== "string" || !entry.startsWith("@card:")) return [];
+    try { return [JSON.parse(entry.slice(6)) as Record<string, unknown>]; } catch { return []; }
+  });
+  const roots = oldLog.flatMap(entry => {
+    if (typeof entry !== "string" || !/^@(card|cards):/.test(entry)) return [];
+    try { const e = JSON.parse(entry.slice(entry.indexOf(":") + 1)) as Record<string, unknown>;
+      return e.id === read.attack!.rootEventId ? [e] : []; } catch { return []; }
+  });
+  const dodge = records(nextLog.slice(-2)), proof = dodge[0]?.attackDodgeResponse as Record<string, unknown> | undefined;
+  return roots.length === 1 && roots[0].action === "play" && roots[0].player === read.holder.name
+    && roots[0].target === read.target.name && roots[0].resolutionId === read.attack.resolutionId
+    && dodge.length === 1 && dodge[0].action === "play" && dodge[0].player === read.target.name
+    && canonicalJson(dodge[0].card ?? null) === canonicalJson(matches[0])
+    && proof?.semantics === "PROVEN" && proof.rootEventId === read.attack.rootEventId
+    && proof.rootResolutionId === roots[0].resolutionId && proof.responseActorId === read.target.id
+    && proof.rootSourceId === read.holder.id && proof.targetId === read.target.id
+    && proof.rootCardKind === "Attack" && proof.responseCardKind === "Dodge"
+    && proof.interactionId === read.env.interactionId && proof.rootFrameId === read.frame.frameId;
+}
+
 function w05OrdinaryDodgeAllowed(snapshot: CanonicalSnapshot, input: CanonicalW05PlayInput): boolean {
+  if (readCanonicalBorrowedSword(snapshot, "attack")) return w05BorrowedDodgeAllowed(snapshot, input);
   const { room, players, work, scheduler } = snapshot;
   const actor = players.find(player => player.id === input.actorId);
   if (!actor || room.status !== "playing" || room.write_protocol !== 1 || room.phase !== "response"
@@ -1410,7 +1458,7 @@ function w05StratagemRootAllowed(snapshot: CanonicalSnapshot, input: CanonicalW0
     : input.effectKind === "harvest"
       ? (input.destination === "held" && (harvestHeldByTrigger || harvestHeldByChoice))
         || (input.destination === "discard" && harvestHasNoChoice)
-      : ["dismantle", "steal", "group"].includes(input.effectKind)
+      : ["dismantle", "steal", "group", "borrowed_sword"].includes(input.effectKind)
         ? input.destination === "held"
         : input.destination === "discard";
   if (!destinationMatchesEffect) return false;
@@ -1474,7 +1522,7 @@ export function canonicalCultivationResume(kind: unknown): "direct" | "negation"
 }
 
 export function canonicalCultivationHoldsRoot(kind: unknown): boolean {
-  return kind === "dismantle" || kind === "steal" || canonicalCultivationResume(kind) === "direct";
+  return kind === "dismantle" || kind === "steal" || kind === "borrowed_sword" || canonicalCultivationResume(kind) === "direct";
 }
 
 function stratagemRecord(value: unknown): Record<string, unknown> | null {
@@ -1883,6 +1931,7 @@ function submissionAllowed(snapshot: CanonicalSnapshot, input: Extract<Canonical
     || input.kind === "w07_negation_submission" && effect?.kind !== "draw_two"
       && !readCanonicalHarvestWindow(snapshot, continuation as unknown as NegationContinuation)
       && !readCanonicalTargetWindow(snapshot, continuation as unknown as NegationContinuation)
+      && !readCanonicalBorrowedSwordWindow(snapshot, continuation as unknown as NegationContinuation)
       && !(effect?.kind === "judgement" && readCanonicalDelayedJudgementWindow(snapshot, continuation as unknown as NegationContinuation))
       && !readCanonicalDelayedPlacementWindow(snapshot, continuation as unknown as NegationContinuation)
     || snapshot.work.length !== 0 || snapshot.scheduler !== null) return false;
@@ -1935,6 +1984,7 @@ function canonicalWindowForClaim(snapshot: CanonicalSnapshot, input: CanonicalW0
     && !(continuation?.mode === "DYING_PEACH" && readCanonicalDyingWindow(snapshot)) || negation && effect?.kind !== "draw_two"
     && !readCanonicalHarvestWindow(snapshot, continuation as unknown as NegationContinuation)
     && !readCanonicalTargetWindow(snapshot, continuation as unknown as NegationContinuation)
+    && !readCanonicalBorrowedSwordWindow(snapshot, continuation as unknown as NegationContinuation)
     && !(effect?.kind === "judgement" && readCanonicalDelayedJudgementWindow(snapshot, continuation as unknown as NegationContinuation))
       && !readCanonicalDelayedPlacementWindow(snapshot, continuation as unknown as NegationContinuation)
     || snapshot.work.length !== 0 || snapshot.scheduler !== null) return null;
@@ -2268,7 +2318,7 @@ function buildCanonicalW09NegationWinnerSettleInput(snapshot: CanonicalSnapshot,
   if (context.pending.kind !== "negation_window") return null;
   const continuation = context.pending.continuation as NegationContinuation | undefined;
   const harvest = continuation ? readCanonicalHarvestWindow(snapshot, continuation) : null;
-  const targetChoice = continuation ? readCanonicalTargetWindow(snapshot, continuation) : null;
+  const targetChoice = continuation ? readCanonicalTargetWindow(snapshot, continuation) ?? readCanonicalBorrowedSwordWindow(snapshot, continuation) : null;
   if (!continuation || continuation.kind !== "negation"
     || continuation.effect.kind !== "draw_two" && continuation.effect.kind !== "judgement"
       && !readCanonicalDelayedPlacementWindow(snapshot, continuation) && !harvest && !targetChoice) return null;
@@ -2518,6 +2568,10 @@ export async function buildCanonicalW09NegationSettleInput(snapshot: CanonicalSn
   if (readCanonicalHarvestWindow(snapshot, continuation)) {
     const { buildCanonicalHarvestNegationSettlement } = await import("../route");
     return buildCanonicalHarvestNegationSettlement(snapshot, continuation, windowId, claimId, now);
+  }
+  if (readCanonicalBorrowedSwordWindow(snapshot, continuation)) {
+    const { buildCanonicalBorrowedSwordNegation } = await import("../route");
+    return buildCanonicalBorrowedSwordNegation(snapshot, continuation, windowId, claimId, now);
   }
   if (readCanonicalTargetWindow(snapshot, continuation)) {
     const { buildCanonicalTargetNegationSettlement } = await import("../route");
@@ -2979,6 +3033,11 @@ async function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPe
     }
     return w04TransitionAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
   }
+  if (input.kind === "w05_borrowed_sword") {
+    const { buildCanonicalBorrowedSword } = await import("../route");
+    const expected = buildCanonicalBorrowedSword(snapshot, input);
+    return expected && canonicalJson(expected) === canonicalJson(input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
+  }
   if (input.kind === "w05_yin_yang_choice") {
     const { buildCanonicalYinYang } = await import("../route");
     const expected = buildCanonicalYinYang(snapshot, input);
@@ -3282,6 +3341,7 @@ function normalizedInput(input: CanonicalOperationInput): unknown {
     retiredNegationRows: input.retiredNegationRows.map((row) => ({ ...row })),
     runtimeFence: input.runtimeFence ? { ...input.runtimeFence } : null,
   };
+  if (input.kind === "w05_borrowed_sword") return { ...input };
   if (input.kind === "w05_stratagem_continue") return {
     actorId: input.actorId, tokenHash: input.tokenHash, actionRevision: input.actionRevision,
     expectedTurnSeat: input.expectedTurnSeat, expectedTurnEpoch: input.expectedTurnEpoch,

@@ -265,6 +265,19 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
         AND a.step_id = ${10 + actorIndex} AND a.ok = 1)
       AND EXISTS(SELECT 1 FROM canonical_tx_step t WHERE t.room_uuid = ?1 AND t.sequence = ?2
         AND t.step_id = ${10 + targetIndex} AND t.ok = 1)`;
+  } else if (input.kind === "w05_borrowed_sword") {
+    extra.push(input.actorId, input.tokenHash, input.expectedTurnSeat, input.expectedTurnEpoch, input.expectedPendingJson);
+    operation = `r.status = 'playing' AND r.write_protocol = 1 AND r.phase = 'response'
+      AND r.turn_seat IS ?${next + 2} AND r.turn_epoch = ?${next + 3} AND r.pending_json IS ?${next + 4}
+      AND r.shared_response_commit_id IS NULL
+      AND EXISTS(SELECT 1 FROM players actor WHERE actor.room_id = r.id AND actor.id = ?${next}
+        AND actor.token_hash = ?${next + 1} AND actor.alive = 1 AND actor.seat >= 0
+        AND ((actor.controller_type = 'human' AND actor.is_test_player = 0)
+          OR (r.test_room = 1 AND actor.controller_type = 'test' AND actor.is_test_player = 1)))
+      AND NOT EXISTS(SELECT 1 FROM bot_work w WHERE w.room_id = r.id)
+      AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = r.id)
+      AND NOT EXISTS(SELECT 1 FROM negation_window_submissions n WHERE n.room_id = r.id)
+      AND NOT EXISTS(SELECT 1 FROM shared_response_window_submissions s WHERE s.room_id = r.id)`;
   } else if (input.kind === "w05_yin_yang_choice") {
     const actorIndex = snapshot.players.findIndex(p => p.id === input.actorId);
     const sourceIndex = snapshot.players.findIndex(p => p.id === input.sourceId);
@@ -370,7 +383,7 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
     operation = `r.status = 'playing' AND r.write_protocol = 1 AND r.turn_seat IS ?${turnSeat}
       AND r.turn_epoch = ?${turnEpoch} AND r.phase IS ?${phase} AND ${responseMode ? `r.pending_json IS ?${responsePending}` : "r.pending_json IS NULL"}
       AND EXISTS(SELECT 1 FROM players actor WHERE actor.room_id = r.id AND actor.id = ?${actorId}
-        AND actor.token_hash = ?${tokenHash} AND actor.alive = 1 AND ${responseMode ? "actor.seat >= 0 AND actor.seat <> r.turn_seat" : `actor.seat = ?${turnSeat}`} AND ${actorFence})
+        AND actor.token_hash = ?${tokenHash} AND actor.alive = 1 AND ${responseMode ? (input.mode === "ordinary_dodge" ? "actor.seat >= 0" : "actor.seat >= 0 AND actor.seat <> r.turn_seat") : `actor.seat = ?${turnSeat}`} AND ${actorFence})
       AND EXISTS(SELECT 1 FROM canonical_tx_step actor_snapshot WHERE actor_snapshot.room_uuid = ?1
         AND actor_snapshot.sequence = ?2 AND actor_snapshot.step_id = ${actorSnapshotStep}
         AND actor_snapshot.ok = 1)`;
@@ -840,7 +853,7 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
   const scopedRoom = handoffStep || input.kind === "w03_choose_hero" || input.kind === "w03_initial_deal"
     ? `EXISTS(SELECT 1 FROM canonical_tx_step room_scope WHERE room_scope.room_uuid = ?1
         AND room_scope.sequence = ?2 AND room_scope.step_id = 2 AND room_scope.ok = 1)`
-    : (input.kind === "w11_ordinary_damage" || input.kind === "w12_dying" || input.kind === "w12_continue") || (input.kind === "w11_jijiang_damage" || input.kind === "w11_yin_yang_damage") || input.kind === "w11_kirin" || input.kind === "w11_frost" || input.kind === "w11_axe" || input.kind === "w11_green_dragon" || input.kind === "w05_yin_yang_choice" || input.kind === "w05_play" || input.kind === "w05_influencing_attack" || input.kind === "w05_stratagem_root" || input.kind === "w05_stratagem_continue"
+    : (input.kind === "w11_ordinary_damage" || input.kind === "w12_dying" || input.kind === "w12_continue") || (input.kind === "w11_jijiang_damage" || input.kind === "w11_yin_yang_damage") || input.kind === "w11_kirin" || input.kind === "w11_frost" || input.kind === "w11_axe" || input.kind === "w11_green_dragon" || input.kind === "w05_borrowed_sword" || input.kind === "w05_yin_yang_choice" || input.kind === "w05_play" || input.kind === "w05_influencing_attack" || input.kind === "w05_stratagem_root" || input.kind === "w05_stratagem_continue"
       ? `EXISTS(SELECT 1 FROM canonical_tx_step room_scope WHERE room_scope.room_uuid = ?1
           AND room_scope.sequence = ?2 AND room_scope.step_id = 2 AND room_scope.ok = 1)`
     : roomEquality;
@@ -1440,9 +1453,9 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
     for (const [index, change] of input.playerChanges.entries()) {
       const player = snapshot.players.find(candidate => candidate.id === change.playerId);
       if (!player) throw new TypeError("The canonical Judgement player is unavailable.");
-      const column = change.hp !== undefined ? "hp" : change.handJson !== undefined ? "hand_json" : "judgement_json";
-      const value = change.hp ?? change.handJson ?? change.judgementJson;
-      if (value === undefined || [change.hp, change.handJson, change.judgementJson].filter(item => item !== undefined).length !== 1) throw new TypeError("Invalid Judgement player change.");
+      const column = change.hp !== undefined ? "hp" : change.handJson !== undefined ? "hand_json" : change.equipmentJson !== undefined ? "equipment_json" : "judgement_json";
+      const value = change.hp ?? change.handJson ?? change.equipmentJson ?? change.judgementJson;
+      if (value === undefined || [change.hp, change.handJson, change.judgementJson, change.equipmentJson].filter(item => item !== undefined).length !== 1) throw new TypeError("Invalid Judgement player change.");
       statements.push(spec(`UPDATE players SET ${column} = ?3 WHERE room_id = ?1 AND id = ?4 AND ${column} IS ?5
         AND EXISTS(SELECT 1 FROM canonical_tx_step scope WHERE scope.room_uuid = ?1
           AND scope.sequence = ?2 AND scope.step_id = 0 AND scope.value = 1 AND scope.ok = 1)`,
@@ -1611,6 +1624,38 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
         [input.handJson ?? target.hand_json, input.hp ?? target.hp, room.id, target.id, target.hand_json, target.hp, permit.sequence]));
       statements.push(guardChanges(room.id, permit.sequence, 40, 1));
     }
+  } else if (input.kind === "w05_borrowed_sword") {
+    const room = snapshot.room;
+    statements.push(spec(`UPDATE rooms SET phase = ?1, pending_json = ?2, discard_json = ?3, log_json = ?4,
+      causal_envelope_json = ?5 WHERE id = ?6 AND code = ?7 AND write_protocol = 1 AND status = 'playing'
+      AND turn_seat IS ?8 AND turn_epoch = ?9 AND phase = 'response' AND pending_json IS ?10
+      AND discard_json IS ?11 AND log_json IS ?12 AND causal_envelope_json IS ?13
+      AND EXISTS(SELECT 1 FROM canonical_tx_step s WHERE s.room_uuid = ?6 AND s.sequence = ?14 AND s.step_id = 0 AND s.ok = 1)
+      AND EXISTS(SELECT 1 FROM canonical_tx_step s WHERE s.room_uuid = ?6 AND s.sequence = ?14 AND s.step_id = 2 AND s.ok = 1)`,
+      [input.phase, input.pendingJson, input.discardJson, input.logJson, input.causalEnvelopeJson, room.id, room.code,
+        input.expectedTurnSeat, input.expectedTurnEpoch, input.expectedPendingJson, room.discard_json,
+        room.log_json, room.causal_envelope_json, permit.sequence]));
+    statements.push(guardChanges(room.id, permit.sequence, 30, 1));
+    const source = snapshot.players.find(p => p.seat === room.turn_seat);
+    const pending = JSON.parse(input.expectedPendingJson) as { holderId?: string; continuation?: { holderId?: string } };
+    const holder = snapshot.players.find(p => p.id === (pending.holderId ?? pending.continuation?.holderId));
+    if (!source || !holder || source.id === holder.id) throw new TypeError("Invalid Borrowed Sword participants.");
+    const sourceHandChanged = input.sourceHandJson !== JSON.stringify(JSON.parse(source.hand_json ?? "[]"));
+    const equipmentChanged = input.holderEquipmentJson !== JSON.stringify(JSON.parse(holder.equipment_json ?? "{}"));
+    if (sourceHandChanged !== equipmentChanged) throw new TypeError("Invalid Borrowed Sword transfer.");
+    const changes = sourceHandChanged && equipmentChanged
+      ? [{ player: source, column: "hand_json", value: input.sourceHandJson },
+        { player: holder, column: "equipment_json", value: input.holderEquipmentJson }]
+      : input.step === "attack" ? [{ player: holder, column: "hand_json", value: input.holderHandJson }] : [];
+    changes.forEach(({ player, column, value }, index) => {
+      const pi = snapshot.players.indexOf(player);
+      const old = column === "hand_json" ? player.hand_json : player.equipment_json;
+      statements.push(spec(`UPDATE players SET ${column} = ?1 WHERE room_id = ?2 AND id = ?3 AND ${column} IS ?4
+        AND EXISTS(SELECT 1 FROM canonical_tx_step s WHERE s.room_uuid = ?2 AND s.sequence = ?5 AND s.step_id = ${10 + pi} AND s.ok = 1)
+        AND EXISTS(SELECT 1 FROM canonical_tx_step s WHERE s.room_uuid = ?2 AND s.sequence = ?5 AND s.step_id = 30 AND s.value = 1 AND s.ok = 1)`,
+      [value, room.id, player.id, old, permit.sequence]));
+      statements.push(guardChanges(room.id, permit.sequence, 40 + index, 1));
+    });
   } else if (input.kind === "w05_yin_yang_choice") {
     const room = snapshot.room;
     const actor = snapshot.players.find(p => p.id === input.actorId);
@@ -1938,7 +1983,7 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
       const playerStep = 31 + index;
       return `AND EXISTS(SELECT 1 FROM players changed_player_${index}
           WHERE changed_player_${index}.room_id = ?4 AND changed_player_${index}.id = ?${18 + index * 2}
-            AND changed_player_${index}.${change.hp !== undefined ? "hp" : change.handJson !== undefined ? "hand_json" : "judgement_json"} IS ?${19 + index * 2})
+            AND changed_player_${index}.${change.hp !== undefined ? "hp" : change.handJson !== undefined ? "hand_json" : change.equipmentJson !== undefined ? "equipment_json" : "judgement_json"} IS ?${19 + index * 2})
         AND EXISTS(SELECT 1 FROM canonical_tx_step player_changed_${index}
           WHERE player_changed_${index}.room_uuid = ?4 AND player_changed_${index}.sequence = ?16
             AND player_changed_${index}.step_id = ${playerStep} AND player_changed_${index}.value = 1 AND player_changed_${index}.ok = 1)`;
@@ -1946,7 +1991,7 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
     const postValues: (string | number | null)[] = [snapshot.room.id, snapshot.room.code, snapshot.room.turn_seat,
       snapshot.room.turn_epoch, input.phase, input.pendingJson, input.deckJson, input.discardJson, input.logJson,
       input.skillStateJson, input.causalEnvelopeJson, input.windowId, permit.sequence, exactRows.length];
-    input.playerChanges.forEach((change) => postValues.push(change.playerId, change.hp ?? change.handJson ?? change.judgementJson ?? null));
+    input.playerChanges.forEach((change) => postValues.push(change.playerId, change.hp ?? change.handJson ?? change.equipmentJson ?? change.judgementJson ?? null));
     statements.push(guardStep(snapshot.room.id, permit.sequence, postStep,
       `EXISTS(SELECT 1 FROM rooms r WHERE r.id = ?4 AND r.code = ?5 AND r.write_protocol = 1
         AND r.status = 'playing' AND r.turn_seat IS ?6 AND r.turn_epoch IS ?7

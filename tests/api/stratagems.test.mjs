@@ -821,6 +821,135 @@ registerProtectedStratagemTest("FND-PORT-02D1 PROTECTED: reveals Bumper Harvest 
     "the accepted canonical permit is covered after the Worker/D1 receipt");
 });
 
+registerProtectedStratagemTest("FND-PORT-03C2A protected Borrowed Sword settles a real Attack or transfers the Weapon", { timeout: 120_000 }, async () => {
+  let game;
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const candidate = await createProtectedStratagemFixture(`Borrowed ${attempt + 1}`, {
+      handsBySeat: { 0: ["ZhugeCrossbow", "Attack", "Dodge", "Peach"],
+        1: ["BorrowedSword", "BorrowedSword", "Dodge", "Peach"], 2: ["Attack", "Dodge"], 3: ["Attack", "Dodge"] },
+    });
+    if (Number(query(`SELECT turn_seat FROM rooms WHERE id=${quote(candidate.roomId)}`)) === 0) { game = candidate; break; }
+  }
+  assert.ok(game, "a lawful protected Lord starts in seat zero");
+  const holder = game.view.players.find(player => player.seat === 0);
+  const source = game.view.players.find(player => player.seat === 1);
+  assert.ok(holder && source, "the real source and Weapon holder are seated");
+  const send = (action, actor, fields = {}) => requestForViewer(action, { code: game.code, token: game.token, ...fields }, actor.id);
+  const hand = id => JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(id)}`));
+  const pending = () => JSON.parse(query(`SELECT COALESCE(pending_json,'null') FROM rooms WHERE id=${quote(game.roomId)}`));
+  const control = () => JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+    'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through) FROM canonical_room_control WHERE room_uuid=${quote(game.roomId)}`));
+  const wait = async predicate => {
+    for (let n = 0; n < 240; n++) { if (predicate()) return true; await new Promise(resolve => setTimeout(resolve, 75)); }
+    return false;
+  };
+  const drawn = await drawProtectedCurrentActor(game);
+  const weapon = drawn.myHand.find(card => card.kind === "ZhugeCrossbow");
+  const attack = drawn.myHand.find(card => card.kind === "Attack");
+  assert.ok(weapon && attack, "the holder owns the physical Weapon and Attack");
+  assert.equal((await send("play_card", holder, { cardId: weapon.id })).status, 200, "the holder equips the Weapon");
+  assert.equal((await send("end_turn", holder)).status, 200, "the holder ends its turn");
+  assert.equal(await wait(() => query(`SELECT phase='draw' AND turn_seat=1 FROM rooms WHERE id=${quote(game.roomId)}`) === "1"), true,
+    "the source begins its real turn");
+  assert.equal((await send("draw", source)).status, 200, "the source draws");
+  const roots = hand(source.id).filter(card => card.kind === "BorrowedSword");
+  const dodge = hand(source.id).find(card => card.kind === "Dodge");
+  assert.ok(roots.length === 2 && dodge, "the source holds both physical roots and a Dodge");
+  const inventory = protectedRoomCardIds(game.roomId);
+  const initial = control();
+  for (const [index, root] of roots.entries()) {
+    const opened = await send("play_card", source, { cardId: root.id, targetId: holder.id });
+    assert.equal(opened.status, 200, "the physical Borrowed Sword opens Negation");
+    const window = pending();
+    assert.equal(window?.kind, "negation_window");
+    for (const id of window.seatOrderPlayerIds) {
+      assert.equal((await requestForViewer("decline_response", { code: game.code, token: game.token, windowId: window.windowId }, id)).status, 200,
+        "each seat passes the real Negation window");
+    }
+    assert.equal(await wait(() => pending()?.kind === "borrowed_sword"), true, "the real target selection opens");
+    const selected = await send("choose_borrowed_sword_target", source, { targetId: source.id });
+    assert.equal(selected.status, 200, "the source selects the legal target for the holder");
+    assert.equal(pending()?.continuation?.kind, "borrowed_sword_attack");
+    if (index === 0) {
+      const forced = await send("respond", holder, { providerId: "card", cardId: attack.id });
+      assert.equal(forced.status, 200, "the distinct holder pays the physical Attack");
+      const defended = await send("respond", source, { providerId: "card", cardId: dodge.id });
+      assert.equal(defended.status, 200, "the actual target pays the physical Dodge");
+      assert.equal(protectedCardIdCount(game.roomId, attack.id), "1");
+      assert.equal(protectedCardIdCount(game.roomId, dodge.id), "1");
+    } else {
+      const declined = await send("decline_response", holder);
+      assert.equal(declined.status, 200, "the holder refuses and transfers the Weapon");
+      assert.equal(hand(source.id).some(card => card.id === weapon.id), true, "the source receives that exact Weapon");
+      assert.equal(protectedCardIdCount(game.roomId, weapon.id), "1");
+    }
+    assert.equal(pending() === null, true, "the original source resumes without an extra choice");
+    assert.equal(protectedCardIdCount(game.roomId, root.id), "1", "the root remains in exactly one physical zone");
+    assert.equal(JSON.stringify(protectedRoomCardIds(game.roomId)) === JSON.stringify(inventory), true, "all physical cards are conserved");
+  }
+  const after = control();
+  assert.equal(after.reserved === after.sealed && after.sealed === after.acked && after.s === after.p
+    && after.s > initial.s, true, "all real commits are sealed and acknowledged");
+  const replay = await send("decline_response", holder);
+  assert.equal([400, 409].includes(replay.status), true, "the old response cannot transfer again");
+  assert.equal(JSON.stringify(control()) === JSON.stringify(after), true, "replay reserves nothing");
+
+  // Exercise the same protected root with a real two-card Attack conversion
+  // and an undefended hit. The original physical Attack/Dodge and transfer
+  // cases above remain intact.
+  let spearGame;
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const candidate = await createProtectedStratagemFixture(`Borrowed Spear ${attempt + 1}`, {
+      heroBySeat: { 0: "cao-cao", 1: "sun-quan", 2: "simayi", 3: "sun-shangxiang" },
+      handsBySeat: { 0: ["SerpentSpear", "Attack", "Dodge", "Peach"],
+        1: ["BorrowedSword", "Dodge", "Peach", "Attack"], 2: ["Attack", "Dodge"], 3: ["Attack", "Dodge"] },
+    });
+    if (Number(query(`SELECT turn_seat FROM rooms WHERE id=${quote(candidate.roomId)}`)) === 0) { spearGame = candidate; break; }
+  }
+  assert.ok(spearGame, "the spear holder begins its lawful first turn");
+  const spearHolder = spearGame.view.players.find(p => p.seat === 0);
+  const borrower = spearGame.view.players.find(p => p.seat === 1);
+  assert.ok(spearHolder && borrower);
+  const spearSend = (action, actor, fields = {}) => requestForViewer(action,
+    { code: spearGame.code, token: spearGame.token, ...fields }, actor.id);
+  const spearHand = id => JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(id)}`));
+  const spearPending = () => JSON.parse(query(`SELECT COALESCE(pending_json,'null') FROM rooms WHERE id=${quote(spearGame.roomId)}`));
+  const spearDraw = await drawProtectedCurrentActor(spearGame);
+  const spear = spearDraw.myHand.find(c => c.kind === "SerpentSpear");
+  assert.ok(spear);
+  assert.equal((await spearSend("play_card", spearHolder, { cardId: spear.id })).status, 200);
+  assert.equal((await spearSend("end_turn", spearHolder)).status, 200);
+  assert.equal(await wait(() => query(`SELECT phase='draw' AND turn_seat=1 FROM rooms WHERE id=${quote(spearGame.roomId)}`) === "1"), true);
+  assert.equal((await spearSend("draw", borrower)).status, 200);
+  const spearRoot = spearHand(borrower.id).find(c => c.kind === "BorrowedSword");
+  const materials = spearHand(spearHolder.id).slice(0, 2);
+  assert.ok(spearRoot && materials.length === 2);
+  const spearInventory = protectedRoomCardIds(spearGame.roomId);
+  const hpBefore = Number(query(`SELECT hp FROM players WHERE id=${quote(borrower.id)}`));
+  const controlBefore = JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+    'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through) FROM canonical_room_control WHERE room_uuid=${quote(spearGame.roomId)}`));
+  assert.equal((await spearSend("play_card", borrower, { cardId: spearRoot.id, targetId: spearHolder.id })).status, 200);
+  const spearWindow = spearPending();
+  assert.equal(spearWindow?.kind, "negation_window");
+  for (const id of spearWindow.seatOrderPlayerIds) {
+    assert.equal((await requestForViewer("decline_response", { code: spearGame.code, token: spearGame.token,
+      windowId: spearWindow.windowId }, id)).status, 200);
+  }
+  assert.equal(await wait(() => spearPending()?.kind === "borrowed_sword"), true);
+  assert.equal((await spearSend("choose_borrowed_sword_target", borrower, { targetId: borrower.id })).status, 200);
+  assert.equal((await spearSend("respond", spearHolder, { providerId: "serpent_spear_attack",
+    cardIds: materials.map(c => c.id) })).status, 200, "the holder pays two real cards for Attack");
+  assert.equal((await spearSend("decline_response", borrower)).status, 200, "the target takes the real Attack");
+  assert.equal(Number(query(`SELECT hp FROM players WHERE id=${quote(borrower.id)}`)), hpBefore - 1);
+  for (const material of materials) assert.equal(protectedCardIdCount(spearGame.roomId, material.id), "1");
+  assert.equal(spearPending(), null);
+  assert.equal(JSON.stringify(protectedRoomCardIds(spearGame.roomId)) === JSON.stringify(spearInventory), true);
+  const controlAfter = JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+    'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through) FROM canonical_room_control WHERE room_uuid=${quote(spearGame.roomId)}`));
+  assert.equal(controlAfter.s > controlBefore.s && controlAfter.s === controlAfter.p
+    && controlAfter.reserved === controlAfter.sealed && controlAfter.sealed === controlAfter.acked, true);
+});
+
 registerProtectedStratagemTest("FND-PORT-03D2 protected Dismantle and Steal resolve a private hand choice", { timeout: 120_000 }, async () => {
   for (const kind of ["Dismantle", "Steal"]) {
     let game = null;

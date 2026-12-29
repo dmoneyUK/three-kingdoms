@@ -44,6 +44,7 @@ import { classifyCanonicalJudgementCheckpoint, readCanonicalJudgementEffectiveWa
 import { classifyCanonicalHarvestCompletion, readCanonicalHarvestChoice, type HarvestCompletionObligation } from "../app/api/rooms/canonical/operations/choices";
 import { readCanonicalTargetChoice } from "../app/api/rooms/canonical/operations/target-choice";
 import { isCanonicalPaidReactionWait } from "../app/api/rooms/canonical/operations/paid-reactions";
+import { readCanonicalBorrowedSword } from "../app/api/rooms/canonical/operations/borrowed-sword";
 import { executeRegisteredCanonicalOperation } from "../app/api/rooms/canonical/writer";
 import type { CanonicalAckWitness, CanonicalOperationInput, CanonicalPermit, CanonicalPermitRow, CanonicalSnapshot } from "../app/api/rooms/canonical/contracts";
 import {
@@ -881,6 +882,8 @@ export function hasCanonicalW05Snapshot(snapshot: CanonicalSnapshot): boolean {
   if (room.phase?.startsWith("play")) return room.pending_json === null;
   if (room.phase !== "response" || room.pending_json === null) return false;
   if (readCanonicalYinYang(snapshot) || isCanonicalPaidReactionWait(snapshot)) return true;
+  if (readCanonicalBorrowedSword(snapshot, "choose") || readCanonicalBorrowedSword(snapshot, "force")
+    || readCanonicalBorrowedSword(snapshot, "attack")) return true;
   try {
     const pending: unknown = JSON.parse(room.pending_json);
     if (!pending || typeof pending !== "object" || Array.isArray(pending)) return false;
@@ -925,7 +928,7 @@ export function hasCanonicalW05Snapshot(snapshot: CanonicalSnapshot): boolean {
           && participants.some((participant) => participant.playerId === harvest.actorId && participant.status === "CURRENT");
       }
       const expectedRootKind = rootKinds[effect.kind];
-      const heldEffect = effect.kind === "dismantle" || effect.kind === "steal";
+      const heldEffect = effect.kind === "dismantle" || effect.kind === "steal" || effect.kind === "borrowed_sword";
       const held = continuation.heldCards as unknown[] | undefined;
       return Boolean(expectedRootKind && continuation.rootCardKind === expectedRootKind
         && typeof continuation.rootCardId === "string" && typeof continuation.rootEventId === "string"
