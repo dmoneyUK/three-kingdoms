@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   buildDuelNegationPublicAction,
   buildSingleTargetNegationPublicAction,
+  canProjectSingleTargetReactionStage,
   finalizePublicNegationNarration,
   projectDuelNegationProofCandidate,
   projectProvenDuelNegationSettlement,
@@ -95,6 +96,17 @@ function singleCandidate(fixture) {
     ambushmentRootProof: null, captivatingRootProof: null,
   });
 }
+
+test("Borrowed Sword retains its proven reaction stage through choice and forced action", () => {
+  const chain = (cardKind) => ({ rootCard: { cardKind } });
+  assert.equal(canProjectSingleTargetReactionStage({ stage: "NEGATION", reactionChain: null }), true);
+  for (const stage of ["SEQUENTIAL_CHOICE", "FORCED_ACTION"]) {
+    assert.equal(canProjectSingleTargetReactionStage({ stage, reactionChain: chain("BorrowedSword") }), true);
+    assert.equal(canProjectSingleTargetReactionStage({ stage, reactionChain: chain("Dismantle") }), false);
+    assert.equal(canProjectSingleTargetReactionStage({ stage, reactionChain: null }), false);
+  }
+  assert.equal(canProjectSingleTargetReactionStage({ stage: "DAMAGE", reactionChain: chain("BorrowedSword") }), false);
+});
 
 test("D2 single-target Negation preserves parity, ordered physical responses and rejects duplicate bindings", () => {
   const fixture = singleTargetFixture({ depth: 2 });

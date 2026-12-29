@@ -35,7 +35,7 @@ import { captureHandViewportSnapshot, useHandRailLayout, useHandRailMeasurementS
 import type { CardEvent, CardGroupEvent, GameEvent, Room } from "../../room-session/room-contracts";
 import { projectAttackDodgeResponseDisplay } from "../../presentation/projection/attack-dodge";
 import { projectDuelExchangeDisplayCandidate, projectLustDuelExchangeDisplayCandidate, type DuelSerpentFrameEvidence, type LustCostFrameProjection, type PublicPlayerIdentity } from "../../presentation/projection/duel";
-import { buildDuelNegationPublicAction, buildSingleTargetNegationPublicAction, deriveSingleTargetNegationNarration, finalizePublicNegationNarration, projectDuelNegationProofCandidate, projectProvenDuelNegationSettlement, projectSingleTargetNegationProofCandidates, projectSingleTargetNegationResponses, projectSingleTargetNegationSettlement, singleTargetNegationActionKey as projectSingleTargetNegationActionKey } from "../../presentation/projection/negation";
+import { buildDuelNegationPublicAction, buildSingleTargetNegationPublicAction, canProjectSingleTargetReactionStage, deriveSingleTargetNegationNarration, finalizePublicNegationNarration, projectDuelNegationProofCandidate, projectProvenDuelNegationSettlement, projectSingleTargetNegationProofCandidates, projectSingleTargetNegationResponses, projectSingleTargetNegationSettlement, singleTargetNegationActionKey as projectSingleTargetNegationActionKey } from "../../presentation/projection/negation";
 import { deriveGroupTargetNegationNarration, deriveHarvestPublicNarration, projectBumperHarvestRootCandidate, projectBumperHarvestSettlementCandidate, projectGroupSettlementCandidate, projectGroupTargetBranchCandidate, projectHalberdOrderedRootCandidate, projectHarvestEffectRecipient, projectOathSimultaneousRootCandidate } from "../../presentation/projection/group-harvest";
 import { cardAcquisitionDisplayAction, cardAcquisitionSettlementCandidate, freshCardAcquisitionSettlements } from "../../presentation/projection/acquisition";
 import { cardAcquisitionNarration, currentPrivateAcquisitionParticipantResult, privateAcquisitionParticipantBeforeExpiry } from "../../presentation/projection/private-acquisition";
@@ -3489,7 +3489,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
       && !("drawPlayerId" in event && event.drawPlayerId !== undefined));
   const publicProjectionPlayers = room.players.map(({ id, name }) => ({ id, name }));
   const publicActivityPlayers = room.players.map(({ id, name, seat, alive }) => ({ id, name, seat, alive }));
-  const negationStage = clientPresentation.stage === "NEGATION"
+  const negationStage = canProjectSingleTargetReactionStage(clientPresentation)
     ? buildInteractionStageView(clientPresentation, (playerId) => publicProjectionPlayers.find((player) => player.id === playerId)?.name ?? null)
     : null;
   const negationChain = negationStage ? buildReactionChainView(negationStage) : null;

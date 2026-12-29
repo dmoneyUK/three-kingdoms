@@ -1086,7 +1086,7 @@ function v1Response({ status = 200, value = room(), headers = {}, onJson } = {})
   return response;
 }
 
-function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherentResult, retainLocalAxeResult, retainLocalBorrowedSwordResult, canRefreshLocalAxeFromPost, canWaitForLocalAxeRead, allowLegacyDrawTwoRead, allowLegacyDyingRead, allowLegacyTargetPublicRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalDyingFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalEquipmentFromPost, canRefreshLocalTargetHandFromPost, canRefreshLocalTargetPublicFromPost, canRefreshLocalBorrowedSwordFromPost, retainLocalTargetPublicResult, canRefreshLocalYinYangFromPost, canRefreshLocalGreenDragonFromPost, canRefreshLocalGuoJiaLegacyFromPost, canRefreshLocalRetaliationFromPost, canRefreshLocalStargazingFromPost, canWaitForLocalEquipmentRead } = {}) {
+function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherentResult, retainLocalAxeResult, retainLocalBorrowedSwordResult, canRefreshLocalAxeFromPost, canWaitForLocalAxeRead, allowLegacyDrawTwoRead, allowLegacyDyingRead, allowLegacyTargetPublicRead, allowLegacyBorrowedSwordRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalDyingFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalEquipmentFromPost, canRefreshLocalTargetHandFromPost, canRefreshLocalTargetPublicFromPost, canRefreshLocalBorrowedSwordFromPost, retainLocalTargetPublicResult, canRefreshLocalYinYangFromPost, canRefreshLocalGreenDragonFromPost, canRefreshLocalGuoJiaLegacyFromPost, canRefreshLocalRetaliationFromPost, canRefreshLocalStargazingFromPost, canWaitForLocalEquipmentRead } = {}) {
   const steps = [];
   const requests = [];
   const roomCalls = [];
@@ -1112,6 +1112,7 @@ function v1Harness({ onSessionChange, readCapability = "v1", retainLocalCoherent
     allowLegacyDrawTwoRead,
     allowLegacyDyingRead,
     allowLegacyTargetPublicRead,
+    allowLegacyBorrowedSwordRead,
     canRefreshLocalJijiangDamageFromPost,
     canRefreshLocalDrawTwoFromPost,
     canRefreshLocalDyingFromPost,
@@ -2582,6 +2583,16 @@ test("Borrowed Sword uses the proven viewer's physical response and a clocked fr
       ...spearResult.presentationSnapshot, publicCardEffects: [{ ...spearResult.presentationSnapshot.publicCardEffects[0],
         attackContext: { ...spearResult.presentationSnapshot.publicCardEffects[0].attackContext, providerId: "other" } }] } },
     spearIntent, "forced"), false);
+    const legacy = v1Harness({ readCapability: (candidate) => localRoomReadCapability(candidate ?? legacy.store.getSnapshot()),
+      allowLegacyBorrowedSwordRead: isLocalBorrowedSwordRead });
+    legacy.queue(json(current));
+    assert.ok(await legacy.gateway.restoreSavedSession());
+    legacy.queue(json(current));
+    assert.ok(await legacy.gateway.refresh(), "an authorized legacy room remains readable");
+    assert.equal(legacy.store.getClockSnapshot(), null);
+    legacy.queue(json(current));
+    assert.ok(await legacy.gateway.refresh());
+    assert.deepEqual([legacy.requests.at(-1).mode, legacy.requests.at(-1).tag], [null, null]);
     const h = v1Harness({ readCapability: (candidate) => localRoomReadCapability(candidate ?? h.store.getSnapshot()),
       canRefreshLocalBorrowedSwordFromPost: (before, after, _view, action, extra) => isLocalBorrowedSwordPostHint(before, after, action, extra),
       retainLocalBorrowedSwordResult: (candidate, _view, intent, revision) => isLocalBorrowedSwordSuccessor(h.store.getSnapshot(), candidate, intent, revision) });

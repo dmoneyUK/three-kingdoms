@@ -131,6 +131,7 @@ export type RoomCommandGatewayOptions<TRoom extends RoomSessionRoom> = {
   allowLegacyOrdinaryDiscardRead?: (room: TRoom | null | undefined) => boolean;
   allowLegacyTargetPublicRead?: (room: TRoom | null | undefined) => boolean;
   allowLegacyRetaliationRead?: (room: TRoom | null | undefined) => boolean;
+  allowLegacyBorrowedSwordRead?: (room: TRoom | null | undefined) => boolean;
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
   timeoutMs?: number;
@@ -226,6 +227,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
   private readonly allowLegacyOrdinaryDiscardRead: RoomCommandGatewayOptions<TRoom>["allowLegacyOrdinaryDiscardRead"];
   private readonly allowLegacyTargetPublicRead: RoomCommandGatewayOptions<TRoom>["allowLegacyTargetPublicRead"];
   private readonly allowLegacyRetaliationRead: RoomCommandGatewayOptions<TRoom>["allowLegacyRetaliationRead"];
+  private readonly allowLegacyBorrowedSwordRead: RoomCommandGatewayOptions<TRoom>["allowLegacyBorrowedSwordRead"];
   private readonly setTimer: typeof setTimeout;
   private readonly clearTimer: typeof clearTimeout;
   private readonly timeoutMs: number;
@@ -291,6 +293,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.allowLegacyOrdinaryDiscardRead = options.allowLegacyOrdinaryDiscardRead;
     this.allowLegacyTargetPublicRead = options.allowLegacyTargetPublicRead;
     this.allowLegacyRetaliationRead = options.allowLegacyRetaliationRead;
+    this.allowLegacyBorrowedSwordRead = options.allowLegacyBorrowedSwordRead;
     this.setTimer = options.setTimer ?? ((handler, timeout, ...args) => globalThis.setTimeout(handler, timeout, ...args));
     this.clearTimer = options.clearTimer ?? ((timer) => globalThis.clearTimeout(timer));
     this.timeoutMs = options.timeoutMs ?? 15_000;
@@ -796,7 +799,8 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
               && room?.code === capture.code && room.meId === capture.viewerId
               && (this.allowLegacyDrawTwoRead?.(room) || this.allowLegacyEightTrigramsRead?.(room)
                 || this.allowLegacyHarvestRead?.(room) || this.allowLegacyDyingRead?.(room)
-                || this.allowLegacyOrdinaryDiscardRead?.(room) || this.allowLegacyTargetPublicRead?.(room) || this.allowLegacyRetaliationRead?.(room))) {
+                || this.allowLegacyOrdinaryDiscardRead?.(room) || this.allowLegacyTargetPublicRead?.(room) || this.allowLegacyRetaliationRead?.(room)
+                || this.allowLegacyBorrowedSwordRead?.(room))) {
               this.legacyLocalReadEpoch = capture.epoch;
               return await this.publishLegacyRead(capture, room, response.status, diagnostic);
             }
