@@ -3483,7 +3483,32 @@ registerProtectedStratagemTest("FND-PORT-03F1 protected paid reactions preserve 
       if (window?.kind !== "negation_window") return;
       for (const id of window.seatOrderPlayerIds) {
         const result = await requestForViewer("decline_response", { code: game.code, token: game.token, windowId: window.windowId }, id);
-        assert.equal(result.status, 200, "each seat passes the actual Negation window");
+        let message = "each seat passes the actual Negation window";
+        if (result.status !== 200) {
+          const categories = new Map([
+            ["That action is stale. The table has advanced to the next actor.", "action_stale"],
+            ["This seat is not authorized to submit a Negation response.", "seat_unauthorized"],
+            ["That Negation window has changed.", "window_changed"],
+            ["That Negation window identity is stale.", "window_identity"],
+            ["That Negation response window has closed.", "window_expired"],
+            ["The Negation response could not be safely recorded.", "submission_blocked"],
+            ["A different response was already submitted for this window.", "submission_conflict"],
+            ["That Negation window has closed.", "window_closed"],
+            ["That Negation intent or Pass was not accepted before the shared deadline.", "submission_closed"],
+          ]);
+          const phase = roomValue(game, "phase");
+          const current = roomValue(game, "pending_json");
+          message = JSON.stringify({
+            assertion: "each seat passes the actual Negation window",
+            category: categories.get(result.data?.error) ?? "other",
+            phase: ["play", "play-struck", "response", "resolving", "discard", "dying", "finished"].includes(phase) ? phase : "other",
+            pendingKind: current == null ? "none" : ["negation_window", "target_card", "response", "shared_response_window"].includes(current.kind) ? current.kind : "other",
+            sameWindow: current?.kind === "negation_window" && typeof current.windowId === "string" && current.windowId === window.windowId,
+            deadlineKnown: Number.isSafeInteger(window.deadline),
+            expired: Number.isSafeInteger(window.deadline) && Date.now() >= window.deadline,
+          });
+        }
+        assert.equal(result.status, 200, message);
       }
       for (let poll = 0; poll < 200 && roomValue(game, "pending_json")?.kind === "negation_window"; poll++)
         await new Promise(resolve => setTimeout(resolve, 75));
