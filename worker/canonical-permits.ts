@@ -1632,6 +1632,37 @@ function runtimeSummary(value: unknown): CanonicalPermitRuntimeSummary | null {
   return summary as CanonicalPermitRuntimeSummary;
 }
 
+/** Read-only fence for a committed physical loss whose private trigger is still current. */
+export type CanonicalTriggerOriginOwnerFence = {
+  schedulingRevision: number; projectionRevision: number; ackedThrough: number;
+};
+
+export async function hasCanonicalTriggerOriginOwner(namespace: BotProgressNamespace, identity: BotRoomIdentity,
+  fence: CanonicalTriggerOriginOwnerFence): Promise<boolean> {
+  if (!validIdentity(identity)) return false;
+  try {
+    const response = await namespace.get(namespace.idFromName(identity.roomId))
+      .fetch(internalRequest("/canonical/trigger-origin-owner", identity, { fence }));
+    if (!response.ok) return false;
+    const result: unknown = await response.json();
+    return Boolean(result && typeof result === "object" && !Array.isArray(result)
+      && exactRecord(result as Record<string, unknown>, ["owned"]) && (result as { owned: unknown }).owned === true);
+  } catch { return false; }
+}
+
+export function matchesCanonicalTriggerOriginOwner(record: StoredCanonicalPermitState, fence: unknown): boolean {
+  if (!fence || typeof fence !== "object" || Array.isArray(fence)) return false;
+  const f = fence as Record<string, unknown>;
+  return exactRecord(f, ["schedulingRevision", "projectionRevision", "ackedThrough"])
+    && safeCounter(f.schedulingRevision) && safeCounter(f.projectionRevision) && safeCounter(f.ackedThrough)
+    && f.ackedThrough > 0 && record.initState === "ready" && !record.blocked && record.ackPending === null
+    && record.allocatedHigh === record.coveredThrough && record.coveredThrough === record.confirmedAckThrough
+    && record.confirmedAckThrough === f.ackedThrough && record.coveredS === f.schedulingRevision
+    && ["w09_target_card", "w11_damage", "w04_turn_progress"].includes(record.descriptor.kind)
+    && record.descriptor.schedulingRevision === f.schedulingRevision
+    && record.descriptor.projectionRevision === f.projectionRevision && record.serverTransport.state === "idle";
+}
+
 /** Calls only the per-room DO binding's private protocol; no Worker HTTP route is added. */
 export type CanonicalDyingWindowOwnerFence = {
   turnEpoch: number; turnSeat: number; schedulingRevision: number; projectionRevision: number;

@@ -88,8 +88,10 @@ import { readCanonicalBorrowedSwordWindow, readCanonicalTargetWindow, selectCano
 import { readCanonicalBorrowedSword, canTransferBorrowedWeapon } from "./canonical/operations/borrowed-sword";
 import { CanonicalPermitStore } from "./canonical/permit-store";
 import { executeRegisteredCanonicalOperation } from "./canonical/writer";
-import { createCanonicalPermitTransport, hasCanonicalDyingWindowOwner } from "../../../worker/canonical-permits";
+import { createCanonicalPermitTransport, hasCanonicalDyingWindowOwner, hasCanonicalTriggerOriginOwner } from "../../../worker/canonical-permits";
+import type { TriggerOrigin } from "../../../game/pending";
 import { readCanonicalDyingWindowEvidence } from "./canonical/operations/dying";
+import { bindCanonicalLossOrigin, readCanonicalLossOriginEvidence } from "./canonical/operations/loss-origin";
 import { executeCanonicalWindowSubmission } from "./canonical/operations/window-submission";
 import { readCanonicalSnapshot } from "./canonical/room-snapshot";
 import { readCanonicalTurnHandoff } from "./canonical/operations/turn";
@@ -254,6 +256,7 @@ type RoomStateProjectionContext = Readonly<{
   latestBotWorkStatus: ReadonlyMap<string, string>;
   protectedAuthority?: ProtectedProjectionAuthority;
   canonicalExpiryOwner?: "canonical_server_v1";
+  canonicalTriggerOrigin?: TriggerOrigin;
 }>;
 type CausalCreation<T> = { value: T; createdEnvelope: CausalEnvelope | null };
 
@@ -5497,6 +5500,8 @@ export function buildCanonicalPrivateChoice(snapshot: CanonicalSnapshot, step: C
     let updated = players;
     let equipmentLoss: EquipmentLostRecord | null = null;
     let handLoss: { playerId: string; beforeHand: Card[] } | undefined;
+    let lossOrigin: { originEventId: string; rootEventId: string; rootResolutionId: string;
+      affectedPlayerId: string; lossZone: "equipment" | "hand"; card: Card } | null = null;
     if (step === "retaliation_apply") {
       const execution = resolveTriggeredEffect("sima_yi_fankui", context, { cardKeys: [targetCardKey!] });
       const selection = selectCanonicalRetaliationCard(snapshot, actor.id, targetCardKey!);
@@ -5530,6 +5535,8 @@ export function buildCanonicalPrivateChoice(snapshot: CanonicalSnapshot, step: C
         { resolutionId: rootResolutionId, importance: "essential", finalResult: true, actorId: actor.id,
           effectNotice: true, publicFact: publicEffect, publicCardAcquisitionSettlement: proof }, eventId());
       log = committed.log;
+      if (zone === "equipment" || zone === "hand") lossOrigin = { originEventId: committed.eventId,
+        rootEventId: root.id, rootResolutionId, affectedPlayerId: source.id, lossZone: zone, card: selected };
       if (zone === "hand") {
         log = addPrivateStealParticipantResultEvents(log, actor, sourceRow, room.code, committed.eventId, proof, selected,
           { transferId: eventId(), lossId: eventId(), committedAt: now });
@@ -5557,6 +5564,13 @@ export function buildCanonicalPrivateChoice(snapshot: CanonicalSnapshot, step: C
       : afterCanonicalPaidDamage({ ...room, last_activity_at: null }, nextContinuation, updated, nextDeck, nextDiscard, log, eventId);
     const resumed = next && (equipmentLoss ? next : afterCanonicalPaidHandLoss(next, updated, room.turn_seat, handLoss, eventId));
     if (!resumed) return null;
+    if (lossOrigin && resumed.pending?.kind === "trigger"
+      && resumed.pending.actorId === lossOrigin.affectedPlayerId
+      && resumed.pending.event === (lossOrigin.lossZone === "equipment" ? "equipment_lost" : "hand_lost")) {
+      const bound = bindCanonicalLossOrigin(resumed.pending, lossOrigin);
+      if (!bound) return null;
+      resumed.pending = bound;
+    }
     phase = resumed.phase; nextPending = resumed.pending; log = resumed.log; envelope = resumed.keepCausal ? room.causal_envelope_json : null;
   } else if (step === "retaliation_hand_loss_apply" || step === "retaliation_hand_loss_decline") {
     const trigger = asTriggerPending(pending);
@@ -12866,11 +12880,13 @@ export function buildCanonicalTargetCardChoice(snapshot: CanonicalSnapshot, acto
   if (!read) return null;
   const { source, target, chosen, pending } = read;
   let nextLog: string[];
+  let lossBinding: { rootEventId: string; rootResolutionId: string } | null = null;
   if (read.kind === "Dismantle") {
     const proof = dismantleSettlementProofFor(room, pending, zone, chosen, log);
     const eventId = harvestStepId(seed, 1);
     const transitions = proof && publicDiscardTransitions(eventId, target as PlayerRow, [chosen], proof.rootEventId);
     if (!proof || !transitions) return null;
+    lossBinding = { rootEventId: proof.rootEventId, rootResolutionId: proof.rootResolutionId };
     const label = cardDefinition(read.kind).name;
     const outcomeLabel = `${target.name} discarded one card`;
     const fact = withCommittedPublicOutcome(publicFactFor(pending.causal, "CARD_DISCARDED", {
@@ -12885,6 +12901,7 @@ export function buildCanonicalTargetCardChoice(snapshot: CanonicalSnapshot, acto
   } else {
     const proof = stealSettlementProofFor(room, pending, zone, chosen, log);
     if (!proof) return null;
+    lossBinding = { rootEventId: proof.rootEventId, rootResolutionId: proof.rootResolutionId };
     const label = cardDefinition(read.kind).name;
     const outcomeLabel = "transferred one card";
     const fact = withCommittedPublicOutcome(publicFactFor(pending.causal, "CARD_TRANSFERRED", {
@@ -12906,7 +12923,14 @@ export function buildCanonicalTargetCardChoice(snapshot: CanonicalSnapshot, acto
     equipment_json: JSON.stringify(read.targetEquipment), judgement_json: JSON.stringify(read.targetJudgement) } as PlayerRow;
   const transition = loss ? equipmentLossTriggerTransition(updatedTarget, loss, [],
     { kind: "phase", phase: pending.resumePhase, playerId: source.id }, nextLog, harvestStepId(seed, 3)) : null;
-  if (transition) nextLog = transition.log;
+  if (transition) {
+    if (!lossBinding) return null;
+    const bound = bindCanonicalLossOrigin(transition.pending, { ...lossBinding, originEventId: harvestStepId(seed, 1),
+      affectedPlayerId: target.id, lossZone: "equipment", card: chosen });
+    if (!bound) return null;
+    transition.pending = bound;
+    nextLog = transition.log;
+  }
   return { kind: "w09_target_card", actorId, tokenHash, targetId: target.id, zone, cardId, seed, observedAtMs: now,
     expectedTurnSeat: room.turn_seat, expectedTurnEpoch: room.turn_epoch, expectedPendingJson: room.pending_json,
     phase: transition ? "response" : pending.resumePhase, pendingJson: transition ? serializePending(transition.pending) : null,
@@ -13211,7 +13235,7 @@ async function buildRoomProjection(
   serverNow: number,
   includeAttackDodgeDiagnostics = false,
 ) {
-  const { credentialHash: tokenHash, requestedViewerId, latestBotWorkStatus, canonicalExpiryOwner } = viewerContext;
+  const { credentialHash: tokenHash, requestedViewerId, latestBotWorkStatus, canonicalExpiryOwner, canonicalTriggerOrigin } = viewerContext;
   const room = snapshot.room;
   const allPlayers = snapshot.players;
   // An all-Bot Test Mode room keeps its authenticated controller as a
@@ -13421,6 +13445,9 @@ async function buildRoomProjection(
     ...(playTargetEligibility?.length ? { playTargetEligibility } : {}),
     ...(borrowedSwordTargets.length ? { borrowedSwordTargets } : {}),
     ...(targetCardSelection ? { targetCardSelection } : {}),
+    ...(canonicalTriggerOrigin && !concealPrivateTriggerDecision && triggerPending && me?.id === triggerPending.actorId
+      && actualActionPlayerId === me.id && legalActions.includes("decline_trigger")
+      && triggerPending.readyAfterEventId === canonicalTriggerOrigin.triggerNoticeEventId ? { triggerOrigin: canonicalTriggerOrigin } : {}),
     ...(responseDecision ? { requirement: responseDecision.requirement, options: responseDecision.options, declineAction: responseDecision.declineAction } : {}),
     ...(!concealPrivateTriggerDecision && triggerPending ? { triggerEvent: triggerPending.event, triggerOptions, ...(legalActions.includes("decline_trigger") ? { declineAction: "decline_trigger" as GameplayAction } : {}) }
       : concealPrivateTriggerDecision ? { triggerOptions: [] }
@@ -20942,10 +20969,26 @@ async function buildProtectedRoomProjection(
       windowId: window.windowId, deadlineAt: window.deadline,
     })) canonicalExpiryOwner = "canonical_server_v1";
   }
+  let canonicalTriggerOrigin: TriggerOrigin | undefined;
+  if (read.selection === "resolved" && currentGrant.visibilityClass === "seated_private"
+    && currentGrant.controlledSeatIds.includes(effectiveViewerId) && evidence && namespace
+    && room.status === "playing" && room.phase === "response" && room.turn_seat !== null
+    && read.fence.roomUuid === room.id && read.fence.projectionRevision === evidence.control.projection_revision
+    && evidence.control.reserved_high === evidence.control.sealed_through
+    && evidence.control.sealed_through === evidence.control.acked_through) {
+    const origin = readCanonicalLossOriginEvidence({
+      room: room as RoomRow & { shared_response_commit_id: string | null }, players, ...evidence,
+    });
+    if (origin?.affectedPlayerId === effectiveViewerId && await hasCanonicalTriggerOriginOwner(namespace,
+      { roomId: room.id, roomCode: room.code }, { schedulingRevision: evidence.control.scheduling_revision,
+        projectionRevision: evidence.control.projection_revision, ackedThrough: evidence.control.acked_through })) {
+      canonicalTriggerOrigin = origin;
+    }
+  }
   return buildRoomProjection(snapshot, {
     credentialHash: context.credentialHash,
     latestBotWorkStatus: read.overlay.latestBotWorkStatus,
-    protectedAuthority: { ...currentGrant, actionOwner }, canonicalExpiryOwner,
+    protectedAuthority: { ...currentGrant, actionOwner }, canonicalExpiryOwner, canonicalTriggerOrigin,
   }, serverNow, includeAttackDodgeDiagnostics);
 }
 

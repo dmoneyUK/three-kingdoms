@@ -14,7 +14,7 @@ import {
 
 const registerProtectedStratagemTest = process.env.GAME_TEST_PROFILE === "bot-runtime" ? test : () => {};
 
-async function createProtectedStratagemFixture(name, { presetId = "custom", handsBySeat, heroBySeat = {}, heroByRole = { Lord: "cao-cao" }, exactHeroByRole = false } = {}) {
+async function createProtectedStratagemFixture(name, { presetId = "custom", handsBySeat, heroBySeat = {}, heroByRole = { Lord: "cao-cao" }, exactHeroByRole = false, exactHeroBySeat = false, requiredLordSeat } = {}) {
   const createdResponse = await fetch(`${baseUrl}/__test/canonical`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ action: "create-protected-lobby", hostName: name }),
@@ -35,25 +35,26 @@ async function createProtectedStratagemFixture(name, { presetId = "custom", hand
   let response = await request("start", { code, token });
   assert.equal(response.status, 200, "the protected API starts normal hero selection");
   let view = response.data.room;
+  if (requiredLordSeat !== undefined && view.players.find(player => player.seat === requiredLordSeat)?.role !== "Lord") return null;
   const chosenHeroes = new Set();
   const preferredBySeat = ["cao-cao", "xiahou-dun", "zhang-liao", "simayi"];
   for (let guard = 0; view.status === "heroes" && guard < 4; guard += 1) {
     const actor = view.players.find((player) => player.id === view.currentAction?.actorId);
     assert.ok(actor, "the room identifies the current legal hero selector");
-    const selectorView = exactHeroByRole ? await state(code, token, false, actor.id) : null;
+    const selectorView = exactHeroByRole || exactHeroBySeat ? await state(code, token, false, actor.id) : null;
     if (selectorView) assert.ok(selectorView.status === 200 && selectorView.data.meId === actor.id,
       "the test controller can view the actual current selector");
-    const preferred = exactHeroByRole ? heroByRole[selectorView.data.myRole]
+    const preferred = exactHeroBySeat ? heroBySeat[actor.seat] : exactHeroByRole ? heroByRole[selectorView.data.myRole]
       : heroBySeat[actor.seat] ?? heroByRole[actor.role] ?? preferredBySeat[actor.seat];
     const options = selectorView?.data.myHeroOptions ?? view.myHeroOptions;
     const hero = options.find((option) => option.id === preferred && !chosenHeroes.has(option.id))
-      ?? (exactHeroByRole ? null : options.find((option) => option.id !== "huang-yueying" && !chosenHeroes.has(option.id)));
+      ?? (exactHeroByRole || exactHeroBySeat ? null : options.find((option) => option.id !== "huang-yueying" && !chosenHeroes.has(option.id)));
     assert.ok(hero, "the controller receives an unselected legal hero option");
     chosenHeroes.add(hero.id);
     response = await request("choose_hero", { code, token, heroId: hero.id });
     assert.equal(response.status, 200, "the normal protected hero endpoint accepts the current selection");
     view = response.data.room;
-    if (exactHeroByRole) assert.ok(view.players.find(player => player.id === actor.id)?.hero === preferred,
+    if (exactHeroByRole || exactHeroBySeat) assert.ok(view.players.find(player => player.id === actor.id)?.hero === preferred,
       "the selected Hero matches the actual role assignment");
   }
   assert.equal(view.status, "playing", "the protected game reaches its real first turn");
@@ -3596,7 +3597,34 @@ registerProtectedStratagemTest("FND-PORT-03F1 protected paid reactions preserve 
     await settle(game);
     assert.equal(roomValue(game, "pending_json")?.kind, "target_card");
     assert.equal((await send(game, "choose_target_card", { targetCardZone: "equipment", targetCardId: equipment.id }, source)).status, 200);
-    assert.equal(roomValue(game, "pending_json")?.event, "equipment_lost", "the paid equipment loss opens Daredevil");
+    const trigger = roomValue(game, "pending_json");
+    assert.equal(trigger?.event, "equipment_lost", "the paid equipment loss opens Daredevil");
+    const origin = trigger.canonicalLossOrigin;
+    assert.ok(origin && origin.affectedPlayerId === sun.id && origin.lossZone === "equipment"
+      && origin.triggerNoticeEventId === trigger.readyAfterEventId, "the physical loss and notice were committed together");
+    const protectedView = async viewer => {
+      const query = new URLSearchParams({ code: game.code, token: game.token, testViewerId: viewer.id });
+      const response = await fetch(`${baseUrl}/api/rooms?${query}`, { headers: { "X-WTK-Read-Mode": "v1" } });
+      assert.equal(response.status, 200, "the authorized full read succeeds");
+      return response.json();
+    };
+    let own;
+    const until = Date.now() + 2_000;
+    do {
+      own = await protectedView(sun);
+      if (own.currentAction?.triggerOrigin) break;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    } while (Date.now() < until);
+    assert.deepEqual(own.currentAction?.triggerOrigin, {
+      semantics: "PROVEN", originEventId: origin.originEventId, triggerNoticeEventId: trigger.readyAfterEventId,
+      event: "equipment_lost", affectedPlayerId: sun.id, lossZone: "equipment", count: 1,
+    }, "only the committed physical loss identifies this viewer's current trigger");
+    assert.equal(own.currentAction.presentation?.readyAfterEventId, origin.triggerNoticeEventId,
+      "the proof binds the actual presentation barrier");
+    assert.equal((await protectedView(source)).currentAction?.triggerOrigin, undefined,
+      "another controlled seat cannot receive the trigger origin");
+    const ordinary = await state(game.code, game.token, false, sun.id);
+    assert.equal(ordinary.data.currentAction?.triggerOrigin, undefined, "legacy reads do not claim protected ownership");
     const before = control(game), hand = playerValue(sun, "hand_json"), deck = roomValue(game, "deck_json");
     const result = await send(game, use ? "trigger" : "decline_trigger",
       use ? { providerId: "sun_shangxiang_daredevil" } : {}, sun);
@@ -3660,4 +3688,121 @@ registerProtectedStratagemTest("FND-PORT-03F1 protected paid reactions preserve 
     assertReceipt(before, control(game), 1);
     assertClean(game, inventory);
   }
+});
+
+registerProtectedStratagemTest("FND-PORT-03F1 protected Retaliation proves Second Wind private hand loss", {
+  timeout: 120_000,
+  skip: process.env.GAME_TEST_BOT_DECK_SEED !== "aip-d76-c07-v1" && "requires the isolated lawful deck fixture",
+}, async () => {
+  const send = (game, action, values, actor) =>
+    requestForViewer(action, { code: game.code, token: game.token, ...values }, actor.id);
+  const roomValue = (game, column) => {
+    const value = query(`SELECT COALESCE(${column},'null') FROM rooms WHERE id=${quote(game.roomId)}`);
+    return column === "phase" ? value : JSON.parse(value);
+  };
+  const playerHand = player => JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(player.id)}`));
+  const control = game => JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+    'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through)
+    FROM canonical_room_control WHERE room_uuid=${quote(game.roomId)}`));
+  const assertReceipt = (before, after, delta = 1) => assert.ok(
+    after.s === before.s + delta && after.p === before.p + delta
+      && after.reserved === before.reserved + delta && after.sealed === after.reserved && after.acked === after.reserved,
+    "each committed stage advances S/P and is sealed and acknowledged once");
+  const protectedView = async (game, viewer) => {
+    const params = new URLSearchParams({ code: game.code, token: game.token, testViewerId: viewer.id });
+    const response = await fetch(`${baseUrl}/api/rooms?${params}`, { headers: { "X-WTK-Read-Mode": "v1" } });
+    assert.equal(response.status, 200, "the authorized protected read succeeds");
+    return response.json();
+  };
+  const play = async (game, actor, card, target) => {
+    assert.ok(card && playerHand(actor).some(c => c.id === card.id), "the played physical card belongs to the actor");
+    const result = await send(game, "play_card", { cardId: card.id, ...(target ? { targetId: target.id } : {}) }, actor);
+    assert.equal(result.status, 200, "the real card play is accepted");
+  };
+
+  let game;
+  // The real start assigns roles. Accept only a lawful deal where the preset
+  // seat starts, rather than changing roles or manipulating the game state.
+  for (let attempt = 0; attempt < 24 && !game; attempt++) {
+    game = await createProtectedStratagemFixture("Second Wind Retaliation", {
+      requiredLordSeat: 0, exactHeroBySeat: true,
+      heroBySeat: { 0: "lu-xun", 1: "simayi", 2: "zhang-fei", 3: "sun-quan" },
+      handsBySeat: { 0: ["Attack", "ZhugeCrossbow", "BlueSteelSword", "YinYangSwords"] },
+    });
+  }
+  assert.ok(game, "a fresh lawful preset seat received the Lord role");
+  const [lu, sima, , sun] = [0, 1, 2, 3].map(seat => game.view.players.find(p => p.seat === seat));
+  assert.ok(lu?.hero === "lu-xun" && sima?.hero === "simayi" && sun?.hero === "sun-quan", "the intended real heroes are seated");
+  const drawn = await drawProtectedCurrentActor(game);
+  const inventory = protectedRoomCardIds(game.roomId);
+  assert.ok(drawn.myHand.length === 6 && drawn.myHand.filter(c => c.kind === "Attack").length === 3,
+    "the seeded legal deal gives the three physical Attacks");
+  for (const kind of ["YinYangSwords", "BlueSteelSword", "ZhugeCrossbow"])
+    await play(game, lu, playerHand(lu).find(c => c.kind === kind));
+  let attacks = playerHand(lu).filter(c => c.kind === "Attack");
+  assert.equal(attacks.length, 3, "the three Attacks remain after equipping");
+  await play(game, lu, attacks[0], sun);
+  assert.equal((await send(game, "decline_response", {}, sun)).status, 200, "the first real Attack resolves");
+  attacks = playerHand(lu).filter(c => c.kind === "Attack");
+  assert.equal(attacks.length, 2, "the final Attack leaves exactly one other card");
+  await play(game, lu, attacks[0], sima);
+  const simaHp = Number(query(`SELECT hp FROM players WHERE id=${quote(sima.id)}`));
+  assert.equal((await send(game, "decline_response", {}, sima)).status, 200, "Sima takes the actual Attack damage");
+  assert.equal(Number(query(`SELECT hp FROM players WHERE id=${quote(sima.id)}`)), simaHp - 1);
+  const damage = roomValue(game, "pending_json");
+  assert.ok(damage?.event === "damage_suffered" && damage.actorId === sima.id, "Retaliation is the real damage trigger");
+  const last = playerHand(lu), beforeSima = playerHand(sima), before = control(game);
+  assert.ok(last.length === 1 && last[0].id === attacks[1].id, "Lu has one actual remaining hand card");
+  const result = await send(game, "trigger", { providerId: "sima_yi_fankui", cardKeys: ["hand:0"] }, sima);
+  assert.equal(result.status, 200, "Retaliation takes the real final hand card");
+  const pending = roomValue(game, "pending_json"), origin = pending?.canonicalLossOrigin;
+  assert.ok(pending?.kind === "trigger" && pending.event === "hand_lost" && pending.actorId === lu.id
+    && origin?.rootEventId === damage.continuation.rootEventId
+    && origin.triggerNoticeEventId === pending.readyAfterEventId && origin.affectedPlayerId === lu.id
+    && origin.lossZone === "hand" && origin.count === 1, "the exact loss root and Second Wind notice are bound");
+  assert.ok(playerHand(lu).length === 0 && playerHand(sima).length === beforeSima.length + 1
+    && playerHand(sima).filter(c => c.id === last[0].id).length === 1, "the physical card transferred exactly once");
+  const log = roomValue(game, "log_json").filter(line => line.startsWith("@card:") || line.startsWith("@event:") || line.startsWith("@cards:"))
+    .map(line => JSON.parse(line.slice(line.indexOf(":") + 1)));
+  const settlement = log.filter(event => event.id === origin.originEventId);
+  const receipts = log.filter(event => event.action === "private_loss" && event.privateToPlayerId === lu.id
+    && event.privateStealParticipantResult?.settlementEventId === origin.originEventId);
+  const proof = receipts[0]?.privateStealParticipantResult;
+  assert.ok(settlement.length === 1 && settlement[0].publicCardAcquisitionSettlement?.acquisitionKind === "RETALIATION"
+    && settlement[0].resolutionId === origin.rootResolutionId && receipts.length === 1
+    && proof?.semantics === "PRIVATE_PROVEN" && proof.role === "FORMER_OWNER" && proof.viewerId === lu.id
+    && proof.rootEventId === origin.rootEventId && proof.rootResolutionId === origin.rootResolutionId
+    && proof.physicalCardId === last[0].id, "the private receipt binds the same committed root and physical loss");
+  let own;
+  const until = Date.now() + 2_000;
+  do {
+    own = await protectedView(game, lu);
+    if (own.currentAction?.triggerOrigin) break;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  } while (Date.now() < until);
+  const dto = own.currentAction?.triggerOrigin;
+  assert.ok(dto?.semantics === "PROVEN" && dto.originEventId === origin.originEventId
+    && dto.triggerNoticeEventId === pending.readyAfterEventId && dto.event === "hand_lost"
+    && dto.affectedPlayerId === lu.id && dto.lossZone === "hand" && dto.count === 1
+    && own.currentAction.presentation?.readyAfterEventId === dto.triggerNoticeEventId
+    && !("physicalCardId" in dto), "only the owner receives the minimal proven loss origin");
+  for (const other of [sima, game.view.players.find(p => p.seat === 2)]) {
+    const view = await protectedView(game, other);
+    assert.ok(view.currentAction?.triggerOrigin === undefined, "other seats receive no trigger origin");
+    if (other.seat === 2) assert.ok(!JSON.stringify(view).includes(last[0].id), "an unrelated seat cannot see the private card");
+  }
+  const legacy = await state(game.code, game.token, false, lu.id);
+  assert.ok(legacy.data.currentAction?.triggerOrigin === undefined, "legacy reads do not claim protected ownership");
+  assertReceipt(before, control(game));
+  const windBefore = control(game), top = roomValue(game, "deck_json")[0];
+  assert.ok(top, "a real top card is available for Second Wind");
+  assert.equal((await send(game, "trigger", { providerId: "lu_xun_second_wind" }, lu)).status, 200, "Second Wind resolves");
+  const finalHand = playerHand(lu);
+  assert.ok(finalHand.length === 1 && finalHand[0].id === top.id && roomValue(game, "phase") === "play"
+    && roomValue(game, "pending_json") === null, "the real draw resumes the original Attack turn");
+  assertReceipt(windBefore, control(game));
+  assert.equal((await send(game, "trigger", { providerId: "lu_xun_second_wind" }, lu)).status, 409, "a stale trigger cannot replay");
+  assert.deepEqual(protectedRoomCardIds(game.roomId), inventory, "all physical cards remain conserved");
+  assert.equal(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(game.roomId)}`), "0");
+  assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(game.roomId)}`), "0");
 });

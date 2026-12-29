@@ -59,6 +59,7 @@ import {
   canonicalPermitRowIsTerminal,
   canonicalPermitRecord,
   matchesCanonicalDyingWindowOwner,
+  matchesCanonicalTriggerOriginOwner,
   canonicalPermitRuntimeSummary,
   CANONICAL_PERMIT_RECOVERY_MS,
   CANONICAL_PERMIT_STORAGE_KEY,
@@ -3755,6 +3756,14 @@ export class BotProgressAlarm {
     const body = parsed as Record<string, unknown>;
     if (!validIdentity(body)) return Response.json({ error: "Invalid room identity." }, { status: 400 });
     const identity = { roomId: body.roomId, roomCode: body.roomCode };
+
+    if (path === "/canonical/trigger-origin-owner" && request.method === "POST") {
+      const owned = await this.serialized(async () => {
+        const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+        return Boolean(current && matchesCanonicalTriggerOriginOwner(current, body.fence));
+      });
+      return Response.json({ owned });
+    }
 
     if (path === "/canonical/window-owner" && request.method === "POST") {
       // Binding-only read. Do not initialize, reconcile, schedule or ACK from a GET.
