@@ -83,7 +83,7 @@ import { executeCanonicalInfluencingAttackTransition } from "./canonical/operati
 import { judgementRosterIsHumanOrControlledTest, readCanonicalDelayedJudgementWindow, readCanonicalDelayedPlacementWindow, parseJudgementEffectiveCheckpoint, readCanonicalJudgementCheckpoint, supportsCanonicalJudgementCheckpoint, type JudgementEffectiveCheckpoint } from "./canonical/operations/judgement-checkpoint";
 import type { CanonicalPrivateChoiceInput, CanonicalJudgementRecordInput, CanonicalJudgementStepInput, CanonicalJudgementDestinationInput, CanonicalJudgementResumeInput, CanonicalW09WindowSettleInput, CanonicalHarvestStepInput, CanonicalTargetHandInput, CanonicalTargetCardInput } from "./canonical/contracts";
 import { readCanonicalHarvestChoice, readCanonicalHarvestWindow } from "./canonical/operations/choices";
-import { readCanonicalBorrowedSwordWindow, selectCanonicalTargetHand, selectCanonicalTargetCard } from "./canonical/operations/target-choice";
+import { readCanonicalBorrowedSwordWindow, readCanonicalTargetWindow, selectCanonicalTargetHand, selectCanonicalTargetCard } from "./canonical/operations/target-choice";
 import { readCanonicalBorrowedSword, canTransferBorrowedWeapon } from "./canonical/operations/borrowed-sword";
 import { CanonicalPermitStore } from "./canonical/permit-store";
 import { executeRegisteredCanonicalOperation } from "./canonical/writer";
@@ -12458,6 +12458,49 @@ async function commitCanonicalBorrowedSword(room: RoomRow, actor: PlayerRow, ste
   if (!input) return { kind: "blocked" as const, status: 409 as const };
   return executeCanonicalPlayTransition(env.DB, (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO,
     room.id, room.code, input);
+}
+
+/** Settles only the paid Dismantle/Steal root proven in this Negation window. */
+export function buildCanonicalTargetNegationSettlement(snapshot: CanonicalSnapshot, continuation: NegationContinuation,
+  windowId: string, claimId: string, now: number): CanonicalW09WindowSettleInput | null {
+  const read = readCanonicalTargetWindow(snapshot, continuation);
+  const log = parse<string[]>(snapshot.room.log_json, []);
+  if (!read || (read.kind !== "Dismantle" && read.kind !== "Steal")
+    || !Number.isSafeInteger(now) || now < 0 || !harvestStepIdsAvailable(log, claimId)) return null;
+  const room = snapshot.room;
+  const base = { kind: "w09_window_settle" as const, windowId, claimId, now, transitionKind: "negation_no_winner" as const,
+    deckJson: room.deck_json, skillStateJson: room.skill_state_json, playerChanges: [] };
+  if (continuation.negated || targetableCardCount(read.target as PlayerRow) === 0) {
+    const proof = continuation.negated ? negationSettlementProof(continuation, read.envelope, "ROOT_CANCELLED") : undefined;
+    const message = continuation.negated
+      ? `${continuation.cardName}'s effect on ${read.target.name} is cancelled by Negation.`
+      : `${continuation.cardName} has no valid card left to affect.`;
+    const nextLog = addLogWithId(log, message, undefined, proof ? {
+      resolutionId: proof.resolutionId, importance: "essential", finalResult: true, negationSettlement: proof,
+    } : { resolutionId: continuation.rootResolutionId }, harvestStepId(claimId, 1)).log;
+    return { ...base, phase: continuation.resumePhase, pendingJson: null,
+      discardJson: JSON.stringify([...parse<Card[]>(room.discard_json, []), read.root]),
+      logJson: JSON.stringify(nextLog), causalEnvelopeJson: null };
+  }
+  const causal = continuation.causal;
+  if (!causal) return null;
+  const envelope = harvestStepEnvelope(advanceCausalSemanticCheckpoint(read.envelope, causal.frameId, {
+    stage: "SETTLEMENT", current: { currentSourceId: read.source.id, currentEffect: cardDefinition(read.kind).name,
+      currentTargetIds: [read.target.id], resolvingPlayerId: read.source.id },
+  }), claimId, 2);
+  if (!envelope) return null;
+  const pending: TargetCardPending = { kind: "target_card", sourceId: read.source.id, actorId: read.source.id,
+    targetId: read.target.id, cardKind: read.kind, resumePhase: continuation.resumePhase,
+    reason: `Choose 1 current card from ${read.target.name} for ${continuation.cardName}`,
+    heldCards: [read.root], causal, rootEventId: continuation.rootEventId,
+    rootResolutionId: continuation.rootResolutionId, rootCardId: read.root.id, rootCardKind: read.root.kind };
+  const nextLog = addLogWithId(log, `No Negation responses remain for ${continuation.responseTarget ?? continuation.cardName}; resolving the effect.`,
+    undefined, { importance: "essential", finalResult: true, resolutionId: continuation.rootResolutionId,
+      ...(negationSettlementProof(continuation, read.envelope, "ROOT_RESTORED")
+        ? { negationSettlement: negationSettlementProof(continuation, read.envelope, "ROOT_RESTORED") } : {}) },
+    harvestStepId(claimId, 1)).log;
+  return { ...base, phase: "response", pendingJson: JSON.stringify(pending), discardJson: room.discard_json,
+    logJson: JSON.stringify(nextLog), causalEnvelopeJson: JSON.stringify(envelope) };
 }
 
 /** Resolves one current hidden hand position, using the existing public and private proofs. */
