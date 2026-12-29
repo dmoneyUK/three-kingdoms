@@ -4671,7 +4671,7 @@ async function resumeTurnStartEvent(room: RoomRow, continuation: TurnStartTrigge
     return;
   }
   const labels = options.map((option) => option.label).join(" or ");
-  const presentation = addLogWithId(log, `${player.name} may use ${labels}.`, undefined, undefined, eventId);
+  const presentation = addLogWithId(log, `${player.name} may use ${labels}.`);
   const pending: TriggerPending = withPresentationBarrier({
     kind: "trigger",
     event: "turn_start",
@@ -4824,7 +4824,7 @@ async function advanceHpRecoveredEvents(roomId: string, records: RecoveryRecord[
     }
     const labels = options.map((option) => option.label).join(" or ");
     const log = committedOutcomeLog ?? parse<string[]>(room.log_json, []);
-    const presentation = addLogWithId(log, `${player.name} may use ${labels}.`, undefined, undefined, eventId);
+    const presentation = addLogWithId(log, `${player.name} may use ${labels}.`);
     const continuation: HpRecoveredTriggerContinuation = { kind: "hp_recovered_event", recovery, remaining: rest, resume, ...(recovery.causal ? { causal: recovery.causal } : {}), ...(resolvedEffectIds.length ? { resolvedEffectIds } : {}) };
     const pending: TriggerPending = withPresentationBarrier({
       kind: "trigger",

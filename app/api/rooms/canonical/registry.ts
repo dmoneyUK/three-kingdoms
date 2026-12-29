@@ -967,7 +967,8 @@ function w05PlayAllowed(snapshot: CanonicalSnapshot,
       const projected = { ...snapshot, room: suspendedRoom, players: players.map(player => player.id === actor.id
         ? { ...player, hand_json: input.handJson, equipment_json: input.equipmentJson } : player) };
       const paid = parsePending(input.pendingJson);
-      const paidContinuation = isRecord(paid?.continuation) ? paid.continuation : null;
+      const paidContinuation = paid?.continuation && typeof paid.continuation === "object"
+        && !Array.isArray(paid.continuation) ? paid.continuation as Record<string, unknown> : null;
       const equipmentWait = Boolean(replaced && actor.hero === "sun-shangxiang" && input.runtimeFence === null
         && input.phase === "response" && isCanonicalPaidReactionWait(projected)
         && paid?.actorId === actor.id && paidContinuation
