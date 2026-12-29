@@ -478,7 +478,7 @@ async function port02d1CanonicalRootPlan({ effectKind, physicalKind, physicalSui
       reason: "Choose a revealed card", heldCards: [effectiveCard] } }
     : { kind: effectKind, targetId, cardId: effectiveCard.id };
   const expectedDestination = destination ?? (effectKind === "lightning" ? "judgement"
-    : effectKind === "harvest" && !zeroHarvest ? "held" : effectKind === "dismantle" || effectKind === "steal" ? "held" : "discard");
+    : effectKind === "harvest" && !zeroHarvest ? "held" : ["dismantle", "steal", "borrowed_sword"].includes(effectKind) ? "held" : "discard");
   const pendingJson = zeroHarvest || effectKind === "lightning" ? null : JSON.stringify({
     kind: "negation_window", windowId: "30000000-0000-4000-8000-000000000020", openedAt: 100,
     deadline: 30_100, startSeat: targetSeat,
@@ -486,7 +486,7 @@ async function port02d1CanonicalRootPlan({ effectKind, physicalKind, physicalSui
     continuation: { kind: "negation", sourceId: actorId, remainingIds: [], negated: false,
       cardName: effectiveKind, effectTargetId: targetId, resumePhase: "play", effect: baseEffect,
       rootCardId: rootId, rootCardKind: effectiveKind,
-      ...(["harvest", "dismantle", "steal"].includes(effectKind) && !zeroHarvest ? { heldCards: [effectiveCard] } : {}) },
+      ...(["harvest", "dismantle", "steal", "borrowed_sword"].includes(effectKind) && !zeroHarvest ? { heldCards: [effectiveCard] } : {}) },
   });
   const actorEquipment = JSON.stringify({});
   const weapon = targetHasWeapon ? { weapon: fixedCard("BlueSteelSword", "85", "♠", "6") } : {};
@@ -559,7 +559,8 @@ test("FND-PORT-02D1 compiler accepts fixed Oath, Duel, Borrowed Sword, Rations, 
     assert.equal(statements.filter((statement) => statement.sql.startsWith("UPDATE players SET hand_json")).length, 1,
       `${scenario.effectKind}: the physical payment is paired with one exact player-zone CAS`);
     const expectedDestination = scenario.destination ?? (scenario.effectKind === "lightning" ? "judgement"
-      : scenario.effectKind === "harvest" && !scenario.zeroHarvest ? "held" : "discard");
+      : scenario.effectKind === "harvest" && !scenario.zeroHarvest
+        || ["dismantle", "steal", "borrowed_sword"].includes(scenario.effectKind) ? "held" : "discard");
     assert.equal(compiled.plan.input.destination, expectedDestination,
       `${scenario.effectKind}: the exact physical root destination is frozen in the compiled plan`);
   }
