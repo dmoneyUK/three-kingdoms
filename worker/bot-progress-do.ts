@@ -1922,7 +1922,10 @@ export class BotProgressAlarm {
     // Recovery is a distinct paid continuation. Its receipt must cover exactly
     // this successor; a visible optional choice remains a human wait.
     const recoveryOwner = owner?.kind === "server_immediate" && owner.operation === "recovery_continue" ? owner : null;
-    const recoveryCommit = exactCommit && (lastPermit?.operationKind === "f1.w05.play"
+    const recoveryCommit = exactCommit && (lastPermit?.operationKind === "f1.w09.private_choice" && recoveryObligation
+        && previous.kind === "w04_turn_progress" && previous.schedulingRevision + 1 === control.scheduling_revision
+        && previous.projectionRevision + 1 === control.projection_revision
+      || lastPermit?.operationKind === "f1.w05.play"
       || lastPermit?.operationKind === "f1.w12.dying" || lastPermit?.operationKind === "f1.w12.continue"
       || lastPermit?.operationKind === "f1.w09.window_settle" && windowOwner?.operation === "settle"
         && control.scheduling_revision === windowOwner.observedS + 1 && control.projection_revision === windowOwner.observedP + 1
@@ -1987,7 +1990,7 @@ export class BotProgressAlarm {
       const matchingCommit = terminalRows.some(row => row.state === "committed" && row.committedS === control.scheduling_revision
         && row.committedP === control.projection_revision && (row.operationKind === expected
           || row.operationKind === "f1.w05.play" || row.operationKind === "f1.w09.harvest_step"
-          || Boolean(readCanonicalDyingWindow(snapshot)) && (row.operationKind === "f1.w11.ordinary_damage"
+          || Boolean(readCanonicalDyingWindow(snapshot)) && (row.operationKind === "f1.w09.private_choice" || row.operationKind === "f1.w11.ordinary_damage"
             || row.operationKind === "f1.w12.continue" || row.operationKind === "f1.w09.window_settle")))
         || windowRead.kind === "negation" && lastPermit?.operationKind === "f1.w10.judgement_step"
           && lastTerminalRow?.state === "committed" && exactCommit;
@@ -2089,7 +2092,7 @@ export class BotProgressAlarm {
             try {
               const pending = JSON.parse(snapshot.room.pending_json ?? "null");
               const next = snapshot.players.find(p => p.seat === snapshot.room.turn_seat && p.alive === 1);
-              return next?.hero === "zhuge-liang" && pending?.kind === "trigger" && pending.event === "turn_start"
+              return ["zhuge-liang", "zhen-ji", "lady-gan"].includes(next?.hero ?? "") && pending?.kind === "trigger" && pending.event === "turn_start"
                 && pending.actorId === next.id && pending.continuation?.kind === "turn_start_event"
                 && pending.continuation.playerId === next.id;
             } catch { return false; }
@@ -2120,7 +2123,8 @@ export class BotProgressAlarm {
     const dyingWindowSettle = windowOwner?.operation === "settle" && windowOwner.windowKind === "shared"
       && lastPermit?.operationKind === "f1.w09.window_settle" && exactCommit
       && control.scheduling_revision === windowOwner.observedS + 1 && control.projection_revision === windowOwner.observedP + 1;
-    const dyingCommit = exactCommit && (dyingWindowSettle || dyingRecoveryCommit || lastPermit?.operationKind === "f1.w06.recovery" && Boolean(recoveryOwner || previous.kind === "w06_recovery_choice") || lastPermit?.operationKind === "f1.w11.ordinary_damage"
+    const dyingCommit = exactCommit && (dyingWindowSettle || dyingRecoveryCommit
+      || lastPermit?.operationKind === "f1.w09.private_choice" && Boolean(readCanonicalDyingWindow(snapshot)) || lastPermit?.operationKind === "f1.w06.recovery" && Boolean(recoveryOwner || previous.kind === "w06_recovery_choice") || lastPermit?.operationKind === "f1.w11.ordinary_damage"
       || lastPermit?.operationKind === "f1.w12.dying"
       || lastPermit?.operationKind === "f1.w12.continue" && dyingOwner
         && control.scheduling_revision === dyingOwner.observedS + 1 && control.projection_revision === dyingOwner.observedP + 1
