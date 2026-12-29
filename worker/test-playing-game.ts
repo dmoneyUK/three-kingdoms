@@ -138,6 +138,11 @@ function isRoomCodeConflict(error: unknown) {
   return (error instanceof Error ? error.message : String(error)).includes("UNIQUE constraint failed: rooms.code");
 }
 
+function isCanonicalRoomInsertBlocked(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  return /(?:^|:\s*)canonical_rooms_insert_blocked(?=:|$)/.test(message);
+}
+
 export async function seedPlayingGame(db: D1Database, input: SeedPlayingGameInput = {}) {
   const playerInputs = input.players ?? DEFAULT_HEROES.map((hero, index) => ({ hero, role: DEFAULT_ROLES[index] }));
   const expectedRoles = STANDARD_ROLE_SETS[playerInputs.length];
@@ -260,7 +265,13 @@ export async function seedPlayingGame(db: D1Database, input: SeedPlayingGameInpu
           ...(!botRuntime ? { token: input.testController ? host.token : playerToken } : {}) })),
       };
     } catch (error) {
-      if (!isRoomCodeConflict(error) || attempt === MAX_ROOM_CODE_ATTEMPTS - 1) throw error;
+      if (attempt === MAX_ROOM_CODE_ATTEMPTS - 1) throw error;
+      if (isRoomCodeConflict(error)) continue;
+      if (!isCanonicalRoomInsertBlocked(error)) throw error;
+      // The protected-room insert guard runs before the unique code constraint.
+      const collision = await db.prepare("SELECT 1 AS present FROM rooms WHERE code = ? AND id <> ? LIMIT 1")
+        .bind(code, roomId).first<{ present: number }>();
+      if (!collision) throw error;
     }
   }
   throw new Error("Could not allocate a unique test fixture room code.");

@@ -5726,7 +5726,8 @@ function simpleTurnTransition(snapshot: CanonicalSnapshot, step: "turn_end" | "t
   let turnStartPublicSequence = room.turn_start_public_sequence;
   let resultPhase: string | null = null;
   if (step === "turn_end") {
-    if (room.phase !== "play" || room.pending_json !== null || parse<Card[]>(ending.hand_json, []).length > (ending.hp ?? 0)) return null;
+    if ((room.phase !== "play" && room.phase !== "play-struck") || room.pending_json !== null
+      || parse<Card[]>(ending.hand_json, []).length > (ending.hp ?? 0)) return null;
     actor = ending;
     const checkpoint: TurnEndCheckpoint = { kind: "turn_end_checkpoint", version: 1, id: checkpointId,
       continuation: turnEndContinuation(ending) };
@@ -5784,7 +5785,7 @@ export function buildCanonicalTurnHandoff(snapshot: CanonicalSnapshot, step: Can
   if (step === "discard_open" || step === "discard_commit") {
     const required = hand.length - Math.max(0, ending.hp ?? 0);
     if (required < 1 || (ending.hp ?? 0) < 1 || room.pending_json !== null
-      || room.phase !== (step === "discard_open" ? "play" : "discard")) return null;
+      || (step === "discard_open" ? room.phase !== "play" && room.phase !== "play-struck" : room.phase !== "discard")) return null;
     const options = getTriggeredEffects({ event: "discard_phase", sourceEquipment: equipmentCards(ending),
       sourceHand: hand, playerId: ending.id, hero: ending.hero,
       attackUsed: attackWasUsed(parse(room.skill_state_json, turnHistoryFor(ending.id)), ending.id) });
@@ -20352,6 +20353,7 @@ const roomReadPrimitives = {
   parseDiscardTurnHandoff,
   parseTurnEndCheckpoint,
   parseRecoveryCheckpoint,
+  readPaidCheckpoint,
   parseDefeatHandoffCheckpoint,
   parseJudgementEffectiveCheckpoint,
   parseBotActionCheckpoint,

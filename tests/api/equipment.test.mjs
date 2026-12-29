@@ -2858,12 +2858,10 @@ registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Green Dragon Blade follow
 });
 
 registerProtectedRuntimeTest("FND-PORT-04B1 PROTECTED: excess hand discard resumes the next living turn after same-store restart", async () => {
-  const game = await createProtectedPlayGame("Protected discard handoff", undefined, (actor, selected) => {
-    const options = JSON.parse(actor.options).map((hero) => hero.id);
-    const safe = ["cao-cao", "zhang-fei", "guan-yu", "zhao-yun", "huang-yueying", "liu-bei", "hua-tuo"];
-    return safe.find((hero) => options.includes(hero) && !selected.has(hero))
-      ?? options.find((hero) => !selected.has(hero));
-  });
+  const weapons = ["BlueSteelSword", "GreenDragonBlade", "RockCleavingAxe", "SkyPiercingHalberd"];
+  const hands = Object.fromEntries(weapons.map((weapon, seat) => [seat, ["Attack", "Dodge", "Peach", weapon]]));
+  const game = await createProtectedPlayGame("Protected discard handoff", hands, (actor, selected) =>
+    actor.role === "Lord" ? "huang-yueying" : ["liu-bei", "guan-yu", "zhao-yun"].find(hero => !selected.has(hero)));
   const actor = protectedRows(game.roomId).find((player) => player.role === "Lord");
   await enterProtectedPlayPhase(game, actor.id);
   const roomRow = () => JSON.parse(query(`SELECT json_object('phase',phase,'pending',pending_json,'seat',turn_seat,
@@ -2877,6 +2875,20 @@ registerProtectedRuntimeTest("FND-PORT-04B1 PROTECTED: excess hand discard resum
     ])].map((card) => card.id).sort();
   };
   const originalCards = allCards();
+  const act = async (action, player, values = {}) => {
+    const result = await requestForViewer(action, { code: game.code, token: game.tokensByPlayer.get(player.id), ...values }, player.id);
+    assert.equal(result.status, 200, protectedDiagnostic(`protected ${action}`, result));
+  };
+  const seatPlayer = seat => protectedRows(game.roomId).find(player => player.seat === seat);
+  const firstTarget = seatPlayer((actor.seat + 3) % 4);
+  const firstHand = JSON.parse(protectedRows(game.roomId).find(player => player.id === actor.id).hand);
+  const firstAttack = firstHand.find(card => card.kind === "Attack");
+  assert.ok(firstAttack, "the Lord owns a real Attack");
+  await act("play_card", actor, { cardId: firstAttack.id, targetId: firstTarget.id });
+  await act("decline_response", firstTarget);
+  assert.equal(roomRow().phase, "play-struck", "the ordinary Attack was used");
+  assert.equal(roomRow().pending, null, "the Attack response has settled");
+  assert.equal(seatPlayer(firstTarget.seat).hp, firstTarget.hp - 1, "the real Attack dealt one damage");
   const hand = JSON.parse(protectedRows(game.roomId).find((p) => p.id === actor.id).hand);
   const required = hand.length - actor.hp;
   assert.ok(required > 0, "the real Play hand exceeds the Discard limit");
@@ -2925,4 +2937,34 @@ registerProtectedRuntimeTest("FND-PORT-04B1 PROTECTED: excess hand discard resum
   const final = protectedCounters(game.roomId).split(":").map(Number);
   assert.deepEqual(final.map((value, index) => value - before[index]), [5, 5, 5, 5, 5],
     "open, discard, wait, due and advance each commit and acknowledge once");
+
+  const next = seatPlayer(after.seat);
+  assert.equal(after.phase, "draw", "the next ordinary turn starts in Draw");
+  await act("draw", next);
+  const nextHand = JSON.parse(protectedRows(game.roomId).find(player => player.id === next.id).hand);
+  const weapon = nextHand.find(card => card.kind === weapons[next.seat]);
+  const attack = nextHand.find(card => card.kind === "Attack");
+  assert.ok(weapon && attack, "the next player owns the physical equipment and Attack");
+  await act("play_card", next, { cardId: weapon.id });
+  const nextTarget = seatPlayer((next.seat + 1) % 4);
+  await act("play_card", next, { cardId: attack.id, targetId: nextTarget.id });
+  await act("decline_response", nextTarget);
+  assert.equal(roomRow().phase, "play-struck", "the next player's ordinary Attack was used");
+  assert.equal(roomRow().pending, null, "the second Attack has settled");
+  const remaining = JSON.parse(protectedRows(game.roomId).find(player => player.id === next.id).hand);
+  assert.ok(remaining.length <= next.hp, "the next player has no excess after real plays");
+  const noDiscard = roomRow(), beforeNoDiscard = protectedCounters(game.roomId).split(":").map(Number);
+  await act("end_turn", next);
+  await waitFor(() => {
+    const room = roomRow(), [, , reserved, sealed, acked] = protectedCounters(game.roomId).split(":").map(Number);
+    return room.epoch === noDiscard.epoch + 1 && reserved === sealed && sealed === acked;
+  }, "the no-discard turn handoff is acknowledged");
+  const nextTurn = roomRow();
+  assert.equal(nextTurn.seat, (next.seat + 1) % 4);
+  assert.equal(nextTurn.epoch, noDiscard.epoch + 1);
+  assert.ok(["draw", "response"].includes(nextTurn.phase), "the next living turn starts without discard");
+  const noDiscardFinal = protectedCounters(game.roomId).split(":").map(Number);
+  assert.deepEqual(noDiscardFinal.map((value, index) => value - beforeNoDiscard[index]), [2, 2, 2, 2, 2],
+    "turn end and turn start each commit and acknowledge once");
+  assert.equal(JSON.stringify(allCards()) === JSON.stringify(originalCards), true, "all physical cards remain conserved");
 });
