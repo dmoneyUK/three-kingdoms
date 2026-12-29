@@ -810,10 +810,24 @@ test("C07/D64 local headless smoke reaches four epochs and fifteen revisions on 
   const startedAt = Date.now();
   let result;
   let createdRoom = null;
+  let deadlineEvidence = null;
   try {
     result = await runFourBotHeadless({
       profile: "local-sustained",
       deadlineMs: 10_000,
+      onLocalDeadline: ({ roomId, deadlineAt }) => {
+        // Read only the local turn snapshot before lifecycle cleanup, never cards or audit details.
+        try {
+          const readStartedAt = Date.now();
+          const persisted = JSON.parse(query(`SELECT json_object(
+            'turnEpoch', r.turn_epoch,
+            'phase', CASE WHEN r.phase IN ('heroes','draw','play','play-struck','response','discard','dying','resolving','finished')
+              THEN r.phase ELSE 'other' END)
+            FROM rooms AS r WHERE r.id = ${quote(roomId)}`));
+          deadlineEvidence = { availability: "local_snapshot", ...persisted,
+            readStartedAfterDeadlineMs: readStartedAt - deadlineAt, readFinishedAfterDeadlineMs: Date.now() - deadlineAt };
+        } catch { deadlineEvidence = { availability: "unavailable" }; }
+      },
       onRoomCreated: ({ roomId }) => {
         const code = query(`SELECT code FROM rooms WHERE id=${quote(roomId)}`);
         createdRoom = { code, roomId };
@@ -824,7 +838,7 @@ test("C07/D64 local headless smoke reaches four epochs and fifteen revisions on 
     const room = roomsCreatedInTest.at(-1);
     const workRows = room ? query(`SELECT group_concat(status || ':' || coalesce(error_code,'') || ':' || attempts, ',') FROM bot_work WHERE room_id=${quote(room.roomId)}`) : "unavailable";
     const runtime = room ? (await localRuntimeStatus(room.roomId, room.code)).data : null;
-    throw new Error(`${error instanceof Error ? error.message : "smoke failed"}\nlocalWork=${workRows}; localRuntime=${JSON.stringify(runtime)}`);
+    throw new Error(`${error instanceof Error ? error.message : "smoke failed"}\nlocalWork=${workRows}; localRuntime=${JSON.stringify(runtime)}${deadlineEvidence === null ? "" : `; localDeadlinePersisted=${JSON.stringify(deadlineEvidence)}`}`);
   }
   assert.equal(result.heroComplete, true);
   assert.equal(result.status, "playing");
