@@ -6370,3 +6370,23 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03F1 ordinary paid reactions
 - source_sha: 298b3280d8751d93ec13fac857ecc421b88906ee
 - payload: Continue FND-PORT-03F1 in a new isolated clone of 298b3280d8751d93ec13fac857ecc421b88906ee, copying only the uncommitted tests/api/stratagems.test.mjs WIP. Implement the APC-000516 concrete fixture fix for all three cases and failure-only fixed category/booleans. One original focused validation after the fix, STOP on failure, preserve five historical failures. No product/CI changes, new matrix, push, hosted operations or other tree writes. ACK exact clone/base/WIP before edits; Manager handles durable records.
+
+### APC-000523
+
+- from: AI_CODING_AGENT_REACTIONS_TAKEOVER
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000522
+- task_id: FND-PORT-03F1 ordinary paid reactions
+- source_sha: 298b3280d8751d93ec13fac857ecc421b88906ee
+- payload: Direct ACK: clean detached /private/tmp/wtk-03f1-takeover.GZTPaN/WTK at 298b3280d8751d93ec13fac857ecc421b88906ee. Original WIP file SHA256 098717c06046eb706cc311f90570e4054fbfe1b2fbb4d41527686bdf77b2b99a, diff d3cc9e116518ee31b75d125ac6de2f53eeaec3497c660e51d62d3e5a268dd8da. No edits/tests in new clone.
+
+### APC-000524
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_REACTIONS_TAKEOVER
+- kind: ACK_VERIFIED
+- in_reply_to: APC-000522, APC-000523
+- task_id: FND-PORT-03F1 ordinary paid reactions
+- source_sha: 298b3280d8751d93ec13fac857ecc421b88906ee
+- payload: Matching direct ACK, clean clone and original WIP verified. Begin APC-000516 scoped fixture correction now, one original focused verification after the concrete fix. Preserve all historical failures and STOP on failure. Report actual ACTIVE or blocker locally.
