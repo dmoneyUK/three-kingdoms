@@ -2574,10 +2574,11 @@ registerProtectedRuntimeTest("FND-PORT-04A2A PROTECTED: ordinary lethal damage s
     assert.equal(settled, true, "the protected rescue or defeat resumes autonomously");
     assert.equal(after.length === 5 && after[2] === after[3] && after[3] === after[4]
       && after[0] - before[0] === after[1] - before[1], true, "the exact protected revisions are sealed and acknowledged");
-    // W11, each W07, W08, W09 and the W12 continuation each commit once.
-    const expected = 4 + responses;
-    assert.equal(after[0] - before[0] === expected && after[2] - before[2] === expected, true,
-      "lethal damage and its settlement each commit once");
+    // W11, each W07, W08, W09 and W12 commit once. A paid Peach
+    // additionally traverses the W06 recovery checkpoint before W12.
+    const expected = 4 + responses + (choice === "rescue" ? 1 : 0);
+    assert.deepEqual([after[0] - before[0], after[2] - before[2]], [expected, expected],
+      "lethal damage and its settlement each commit once: " + JSON.stringify({ choice, responses, before, after }));
     const result = protectedRows(game.roomId).find(row => row.id === target.id);
     assert.equal(result.hp === (choice === "rescue" ? 1 : 0) && result.alive === (choice === "rescue" ? 1 : 0), true,
       "the target has the exact rescued or defeated state");
