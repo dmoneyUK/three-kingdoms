@@ -6310,3 +6310,23 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03F1 ordinary paid reactions
 - source_sha: 298b3280d8751d93ec13fac857ecc421b88906ee
 - payload: Architect identified reachable fixture draw-phase responses. Preserve all five failures and the P+1 WIP. Fix the three fixture role mappings together using the actual public Spy projection, validate selected heroes and turn/play state, and report only allowlisted failure categories and safe booleans. One original focused verification after this concrete correction, no production or CI changes, stop on failure. Direct instruction sent.
+
+### APC-000517
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_3_LOCAL
+- kind: RELEASED
+- in_reply_to: APC-000512, APC-000513, APC-000514
+- task_id: FND-PORT-03F2C ordinary recovery traversal
+- source_sha: e9f1fd0069757d24a664ecea18fb60ee617831b0
+- payload: Local session hit usage limit. Preserve its isolated WIP at /private/tmp/wtk-03f2c-local.XLxgGF/WTK; no further writes. Manager transfers work to a fresh independent clone. No test or source change by this release.
+
+### APC-000518
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_RECOVERY_TAKEOVER
+- kind: ASSIGNMENT
+- in_reply_to: APC-000517
+- task_id: FND-PORT-03F2C ordinary recovery traversal
+- source_sha: e9f1fd0069757d24a664ecea18fb60ee617831b0
+- payload: Continue FND-PORT-03F2C ordinary Human/Test recovery traversal in a new --no-hardlinks clone of e9f1fd0069757d24a664ecea18fb60ee617831b0. Copy only the existing untracked operations/recovery.ts from /private/tmp/wtk-03f2c-local.XLxgGF/WTK. Follow X section 9, applicable Main predecessors, real Second Wind/Prudence continuation, private choices, CAS/receipt/ACK/restart/replay. Own only the new clone; preserve all other trees and failure counts. No Bot/Work, migration, activation, hosted tests, push or new matrix. Report direct ACK and exact clone before edits. Manager handles durable records.
