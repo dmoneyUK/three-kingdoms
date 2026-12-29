@@ -1,5 +1,7 @@
 # WTK AI Player — Roadmap
 
+Current assignments and recovery ownership are in the [Manager Handover](AI_PLAYER_MANAGER_HANDOVER.md). This roadmap retains durable delivery history.
+
 ## R84 · 2026-12-28 · Ordinary discard handoff and release boundary
 
 - **FND-PORT-04B1 / AI-18:** Master §2.5 released ordinary Human/Test over-limit discard and the next living turn. Manager accepted the scoped candidate in [#172](https://github.com/dmoneyUK/three-kingdoms/pull/172) at PR head `6ce9b11853389a1ac7e51d73ad77977ca6e24706`. The original Worker/D1/DO/Queue case passed 1/1 for exact physical discard, same-store restart, next living seat, receipt/ACK and card conservation. The required PR Lint, API and Browser checks passed in [run 52336581269](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52336581269). This is scoped acceptance for Main, with no Main merge or deployment claimed.
