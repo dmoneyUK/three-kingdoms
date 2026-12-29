@@ -52,9 +52,9 @@ function readTargetRoot(snapshot: CanonicalSnapshot, pending: TargetCardPending 
     || snapshot.scheduler !== null || snapshot.scratchCount || !judgementRosterIsHumanOrControlledTest(snapshot)
     || room.turn_seat === null || !Number.isSafeInteger(room.turn_epoch)) return null;
   const kind = pending.kind === "target_card" ? pending.cardKind
-    : pending.effect.kind === "dismantle" ? "Dismantle" : pending.effect.kind === "steal" ? "Steal" : null;
+    : pending.effect.kind === "dismantle" ? "Dismantle" : pending.effect.kind === "steal" ? "Steal" : pending.effect.kind === "borrowed_sword" ? "BorrowedSword" : null;
   const targetId = pending.kind === "target_card" ? pending.targetId
-    : pending.effect.kind === "dismantle" || pending.effect.kind === "steal" ? pending.effect.targetId : null;
+    : pending.effect.kind === "dismantle" || pending.effect.kind === "steal" || pending.effect.kind === "borrowed_sword" ? pending.effect.targetId : null;
   const causal = pending.causal;
   const held = cards(pending.heldCards);
   const root = held?.length === 1 ? held[0]! : null;
@@ -165,4 +165,10 @@ export function selectCanonicalTargetCard(snapshot: CanonicalSnapshot, actorId: 
     targetHand, targetEquipment: nextEquipment,
     targetJudgement: zone === "judgement" ? judgement.filter(card => card.id !== cardId) : judgement,
     discard: [...discard, read.root, ...(read.kind === "Dismantle" ? [chosen] : [])] };
+}
+
+/** The same paid physical-root proof, restricted to the Borrowed Sword window. */
+export function readCanonicalBorrowedSwordWindow(snapshot: CanonicalSnapshot, continuation: NegationContinuation) {
+  if (continuation?.kind !== "negation" || continuation.effect?.kind !== "borrowed_sword") return null;
+  return readTargetRoot(snapshot, continuation, "NEGATION");
 }

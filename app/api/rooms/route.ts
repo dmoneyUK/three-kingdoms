@@ -83,7 +83,8 @@ import { executeCanonicalInfluencingAttackTransition } from "./canonical/operati
 import { judgementRosterIsHumanOrControlledTest, readCanonicalDelayedJudgementWindow, readCanonicalDelayedPlacementWindow, parseJudgementEffectiveCheckpoint, readCanonicalJudgementCheckpoint, supportsCanonicalJudgementCheckpoint, type JudgementEffectiveCheckpoint } from "./canonical/operations/judgement-checkpoint";
 import type { CanonicalPrivateChoiceInput, CanonicalJudgementRecordInput, CanonicalJudgementStepInput, CanonicalJudgementDestinationInput, CanonicalJudgementResumeInput, CanonicalW09WindowSettleInput, CanonicalHarvestStepInput, CanonicalTargetHandInput, CanonicalTargetCardInput } from "./canonical/contracts";
 import { readCanonicalHarvestChoice, readCanonicalHarvestWindow } from "./canonical/operations/choices";
-import { readCanonicalTargetWindow, selectCanonicalTargetHand, selectCanonicalTargetCard } from "./canonical/operations/target-choice";
+import { readCanonicalBorrowedSwordWindow, readCanonicalTargetWindow, selectCanonicalTargetHand, selectCanonicalTargetCard } from "./canonical/operations/target-choice";
+import { readCanonicalBorrowedSword, canTransferBorrowedWeapon } from "./canonical/operations/borrowed-sword";
 import { CanonicalPermitStore } from "./canonical/permit-store";
 import { executeRegisteredCanonicalOperation } from "./canonical/writer";
 import { createCanonicalPermitTransport, hasCanonicalDyingWindowOwner } from "../../../worker/canonical-permits";
@@ -1409,11 +1410,11 @@ function hasBlueSteelSword(player?: PlayerRow | null) { return equipmentZone(pla
 function passiveAttackPrevention(target?: PlayerRow | null, attack?: Card | null, source?: PlayerRow | null) {
   return target ? resolvePassiveAttackModifiers({ targetEquipment: equipmentCards(target), sourceEquipment: equipmentCards(source), attack }) : null;
 }
-function addPassiveAttackPreventionNotice(log: string[], source: PlayerRow, target: PlayerRow, attack?: Card | null, causal?: CausalContext, rootEventId?: string, envelope?: CausalEnvelope | null) {
+function addPassiveAttackPreventionNotice(log: string[], source: PlayerRow, target: PlayerRow, attack?: Card | null, causal?: CausalContext, rootEventId?: string, envelope?: CausalEnvelope | null, noticeId = crypto.randomUUID()) {
   const prevention = passiveAttackPrevention(target, attack, source);
   if (!prevention?.prevented) return null;
   const attackLabel = attack && (attack.suit === "♠" || attack.suit === "♣") ? "black Attack" : "Attack";
-  const eventId = crypto.randomUUID();
+  const eventId = noticeId;
   const fact = publicFactFor(causal, "SKILL_USED", { rootEventId: rootEventId ?? eventId,
     actorId: target.id, affectedPlayerIds: [source.id], label: prevention.reason,
     outcomeLabel: "blocked the Attack", effect: { kind: "block_attack" } }, envelope);
@@ -1940,7 +1941,7 @@ function stealSettlementProofFor(room: RoomRow, pending: TargetCardPending, zone
     ...(zone === "hand" ? {} : { affectedCardFace: chosen }),
   };
 }
-function attackHitSettlementProofFor(room: RoomRow, source: PlayerRow, target: PlayerRow, sequenceStartCardId: string, expectedResolutionId: string | undefined, causal: CausalContext | undefined, log: string[]): PresentationAttackHitSettlementProof | undefined {
+function attackHitSettlementProofFor(room: RoomRow, source: PlayerRow, target: PlayerRow, sequenceStartCardId: string, expectedResolutionId: string | undefined, causal: CausalContext | undefined, log: string[], borrowed = false): PresentationAttackHitSettlementProof | undefined {
   const envelope = parseCausalEnvelope(room.causal_envelope_json);
   if (!causal || !envelope || envelope.interactionId !== causal.interactionId
     || envelope.activeFrameId !== causal.frameId || envelope.checkpoint.frameId !== causal.frameId
@@ -1949,7 +1950,7 @@ function attackHitSettlementProofFor(room: RoomRow, source: PlayerRow, target: P
   const serpentSpearOrigin = frame.origin.originEffect === "serpent_spear";
   if (frame.frameId !== causal.frameId || frame.stage !== "ATTACK_RESPONSE"
     || frame.parentFrameId != null || frame.origin.originSourceId !== source.id
-    || frame.origin.originEffect !== "card" && !serpentSpearOrigin || frame.origin.originalTargetIds.length !== 1
+    || frame.origin.originEffect !== "card" && !serpentSpearOrigin && !(borrowed && frame.origin.originEffect === "borrowed_sword") || frame.origin.originalTargetIds.length !== 1
     || frame.origin.originalTargetIds[0] !== target.id || frame.current.currentSourceId !== source.id
     || frame.current.currentEffect !== frame.origin.originEffect || frame.current.currentTargetIds.length !== 1
     || frame.current.currentTargetIds[0] !== target.id || frame.current.resolvingPlayerId !== target.id
@@ -1972,8 +1973,11 @@ function attackHitSettlementProofFor(room: RoomRow, source: PlayerRow, target: P
       && material.ownerId === source.id && material.fromZone === "HAND" && material.toZone === "DISCARD");
   const physicalAttackRoot = root.type === "card" && !serpentSpearOrigin && root.playedAs === undefined
     && record(root.card)?.kind === "Attack";
+  // Borrowed Sword callers first validate the full physical/conversion proof
+  // against the protected response and discard in readCanonicalBorrowedSword.
+  const borrowedRoot = borrowed && (root.type === "card" || root.type === "cards") && root.id;
   if (root.presentation === false || root.action !== "play"
-    || !(physicalAttackRoot || serpentRootIsProven)
+    || !(physicalAttackRoot || serpentRootIsProven || borrowedRoot)
     || root.player !== source.name || root.target !== target.name
     || typeof root.id !== "string" || !root.id) return undefined;
   const rootResolutionId = typeof root.resolutionId === "string" && root.resolutionId ? root.resolutionId : "";
@@ -2718,7 +2722,7 @@ function attackDodgeResponseProof(
   if (!attack) return reject("not-an-attack-response", { responseIsAttack: false });
   const { continuation } = attack;
   const baseChecks = {
-    originIsCard: continuation.origin === "card" || continuation.origin === "serpent_spear"
+    originIsCard: continuation.origin === "card" || continuation.origin === "serpent_spear" || continuation.origin === "borrowed_sword"
       || continuation.origin === "triggered" && Boolean(continuation.rootEventId),
     requiredDodgeCountIsOne: continuation.requiredDodgeCount === 1,
     sourcePresent: Boolean(continuation.sourceId),
@@ -2797,7 +2801,7 @@ function attackDodgeResponseProof(
     ? serpentProof.materials.map(record).filter((item): item is RecordLike => Boolean(item)) : [];
   const serpentCardIds = rootCards.map((item) => typeof item.id === "string" ? item.id : "");
   const serpentSpearAttackRoot = matchingRootEvents[0].entryKind === "cards"
-    && continuation.origin === "serpent_spear"
+    && (continuation.origin === "serpent_spear" || continuation.origin === "borrowed_sword")
     && root.playedAs === "attack" && rootCards.length === 2
     && serpentCardIds.every(Boolean) && new Set(serpentCardIds).size === 2
     && root.id && serpentProof?.semantics === "PROVEN" && serpentProof.eventId === root.id
@@ -2815,6 +2819,7 @@ function attackDodgeResponseProof(
     rootPresentationIsPublic: root.presentation !== false,
     rootCardIsAttackOrValidConversion: ordinaryAttackRoot || convertedAttackRoot || serpentSpearAttackRoot,
     rootEventKindMatchesAttackOrigin: continuation.origin === "serpent_spear"
+      || continuation.origin === "borrowed_sword" && matchingRootEvents[0].entryKind === "cards"
       ? serpentSpearAttackRoot
       : matchingRootEvents[0].entryKind === "card",
   };
@@ -7088,20 +7093,25 @@ export function buildCanonicalDying(snapshot: CanonicalSnapshot, command: DyingC
       || pending.continuation.kind !== "attack" || pending.actorId !== actor.id) return null;
     const attack = pending.continuation;
     const source = rows.find(p => p.id === attack.sourceId), target = rows.find(p => p.id === attack.targetId);
-    if (!source || !target || target.id !== actor.id || !source.alive || source.seat !== room.turn_seat
-      || attack.origin !== "card" || attack.requiredDodgeCount !== 1 || attack.damageCards?.length !== 1
-      || attack.damageCards[0].kind !== "Attack" || attack.resumePlayerId !== source.id
+    const borrowed = attack.origin === "borrowed_sword" ? readCanonicalBorrowedSword(snapshot, "attack") : null;
+    if (!source || !target || target.id !== actor.id || !source.alive
+      || (borrowed ? borrowed.source.seat !== room.turn_seat : source.seat !== room.turn_seat)
+      || (attack.origin !== "card" && !borrowed) || attack.requiredDodgeCount !== 1 || !attack.damageCards?.length
+      || (!borrowed && (attack.damageCards.length !== 1 || attack.damageCards[0].kind !== "Attack"))
+      || attack.resumePlayerId !== (borrowed ? borrowed.source.id : source.id)
       || !["play", "play-struck"].includes(attack.resumePhase ?? "")) return null;
     const root = attackHitSettlementProofFor(r, source, target, attack.sequenceStartCardId ?? "",
-      pending.resolutionId ?? attack.resolutionId, attack.causal, log);
+      pending.resolutionId ?? attack.resolutionId, attack.causal, log, !!borrowed);
     if (!root) return null;
     const skill = parse<KingSkillState>(room.skill_state_json, {});
     const amount = resolveDamageModifiers({ sourceId: source.id, sourceHero: source.hero, cause: "attack", baseAmount: 1, turnState: skill });
     const hp = applyDamage(target.hp ?? 1, amount);
-    const card = attack.damageCards[0];
-    const recoverable = parse<Card[]>(room.discard_json, []).filter(c => c.id === card.id).length === 1 ? [card.id] : [];
+    if (borrowed && isDying(hp)) return null;
+    const damageCards = attack.damageCards;
+    const discard = parse<Card[]>(room.discard_json, []);
+    const recoverable = damageCards.filter(card => discard.filter(c => c.id === card.id).length === 1).map(card => card.id);
     if (amount !== 1 || damageTriggerOptions(source, target).length
-      || damageSufferedTriggerOptions(source, { ...target, hp }, amount, undefined, [], [card], [], "attack",
+      || damageSufferedTriggerOptions(source, { ...target, hp }, amount, undefined, [], damageCards, [], "attack",
         attack.physicalSuit, skill, true, recoverable).length) return null;
     const fact = publicFactFor(attack.causal, "DAMAGE_APPLIED", { rootEventId: root.rootEventId, actorId: source.id,
       affectedPlayerIds: [target.id], label: "Attack", amount, outcomeLabel: "lost 1 HP to damage",
@@ -10198,7 +10208,7 @@ async function settleNegationWindow(room: RoomRow, window: NegationWindowPending
 }
 
 async function startNegation(room: RoomRow, source: PlayerRow, players: PlayerRow[], card: Card, targetName: string, effectTargetId: string, effect: DeferredStratagem, hand: Card[], deck: Card[], discard: Card[], log: string[], inheritedCausal?: CausalContext, createdEnvelope: CausalEnvelope | null = null, canonicalRoot?: CanonicalStratagemRootContext, botContext: BotExecutionContext | null = null, canonicalContinue?: CanonicalStratagemContinueContext): Promise<Card[]> {
-  const holdUntilTargetedEffectFinishes = effect.kind === "dismantle" || effect.kind === "steal";
+  const holdUntilTargetedEffectFinishes = effect.kind === "dismantle" || effect.kind === "steal" || room.write_protocol === 1 && effect.kind === "borrowed_sword";
   const sequenceDiscard = holdUntilTargetedEffectFinishes ? discard.filter((discarded) => discarded.id !== card.id) : discard;
   const effectCardName = effect.kind === "dismantle" ? "Burning Bridges" : cardDefinition(card.kind).name;
   const resolutionId = latestResolutionId(log);
@@ -12224,12 +12234,244 @@ export function buildCanonicalHarvestNegationSettlement(snapshot: CanonicalSnaps
     causalEnvelopeJson: JSON.stringify(finished.envelope) } : null;
 }
 
+/** Open or settle the exact paid Borrowed Sword root in the W09 batch. */
+export function buildCanonicalBorrowedSwordNegation(snapshot: CanonicalSnapshot, continuation: NegationContinuation,
+  windowId: string, claimId: string, now: number): CanonicalW09WindowSettleInput | null {
+  const read = readCanonicalBorrowedSwordWindow(snapshot, continuation);
+  const { room } = snapshot;
+  const log = parse<string[]>(room.log_json, []);
+  if (!read || !continuation.causal || !Number.isSafeInteger(now) || now < 0 || !harvestStepIdsAvailable(log, claimId)) return null;
+  const { source, target, root, envelope } = read;
+  const holder = target as PlayerRow, sourceRow = source as PlayerRow;
+  const weapon = weaponCard(holder);
+  const base = { kind: "w09_window_settle" as const, windowId, claimId, now, transitionKind: "negation_no_winner" as const,
+    deckJson: room.deck_json, discardJson: JSON.stringify([...parse<Card[]>(room.discard_json, []), root]),
+    skillStateJson: room.skill_state_json, playerChanges: [] };
+  if (continuation.negated) {
+    const proof = negationSettlementProof(continuation, envelope, "ROOT_CANCELLED");
+    if (!proof) return null;
+    const nextLog = addLogWithId(log, "Borrowed Sword is cancelled by Negation.", undefined, {
+      resolutionId: proof.resolutionId, importance: "essential", finalResult: true, negationSettlement: proof
+    }, harvestStepId(claimId, 1)).log;
+    return { ...base, phase: continuation.resumePhase, pendingJson: null, logJson: JSON.stringify(nextLog), causalEnvelopeJson: null };
+  }
+  const legal = borrowedSwordForcedTargetIds(snapshot.players as PlayerRow[], source.id, holder.id);
+  if (!weapon || !legal.length) {
+    // The ordinary no-target rule transfers the exact Weapon and opens its real loss reaction.
+    if (!weapon) {
+      const nextLog = addLogWithId(log, "Borrowed Sword ends because the targeted Weapon is no longer present.", undefined,
+        { actorId: source.id, resolutionId: continuation.rootResolutionId }, harvestStepId(claimId, 1)).log;
+      return { ...base, phase: continuation.resumePhase, pendingJson: null, logJson: JSON.stringify(nextLog), causalEnvelopeJson: null };
+    }
+    const equipment = equipmentZone(holder), sourceHand = parse<Card[]>(source.hand_json, []);
+    const remaining = { ...equipment }; delete remaining.weapon;
+    if (sourceHand.some(c => c.id === weapon.id)) return null;
+    const label = cardDefinition(weapon.kind).name;
+    const fact = withCommittedPublicOutcome(publicFactFor(continuation.causal, "CARD_TRANSFERRED", {
+      rootEventId: continuation.rootEventId, actorId: source.id, affectedPlayerIds: [holder.id], label,
+      outcomeLabel: `obtained ${label} from ${holder.name}`, effect: { kind: "equipment_to_hand", label },
+    }, envelope), { outcomeLabel: `transferred ${label}`, changes: [{ kind: "CARD_TRANSFERRED", fromPlayerId: holder.id,
+      toPlayerId: source.id, amount: 1, fromZone: "EQUIPMENT", toZone: "HAND" }], source: { kind: "equipment", label } });
+    if (!fact?.committedIdentity || !fact.committedOutcome) return null;
+    const event = addLogWithId(log, `${source.name} obtains ${label} from ${holder.name}.`, undefined,
+      { actorId: source.id, resolutionId: continuation.rootResolutionId, publicFact: fact }, harvestStepId(claimId, 1));
+    const nextLog = addPrivateHandArrivalEvent(event.log, sourceRow, weapon, { sourceZone: "equipment", sourcePlayerId: holder.id,
+      interactionId: continuation.causal.interactionId, frameId: continuation.causal.frameId },
+      { eventId: harvestStepId(claimId, 3), committedAt: now });
+    const updated = (snapshot.players as PlayerRow[]).map(p => p.id === holder.id ? { ...p, equipment_json: JSON.stringify(remaining) }
+      : p.id === source.id ? { ...p, hand_json: JSON.stringify([...sourceHand, weapon]) } : p);
+    const next = afterCanonicalPaidEquipment({ ...room, last_activity_at: null },
+      equipmentLostRecords(holder.id, [weapon], "borrowed_sword"),
+      { kind: "phase", phase: continuation.resumePhase, playerId: source.id }, updated,
+      parse<Card[]>(room.deck_json, []), parse<Card[]>(room.discard_json, []), nextLog,
+      () => harvestStepId(claimId, 4));
+    if (!next) return null;
+    return { ...base, phase: next.phase, pendingJson: next.pending ? serializePending(next.pending) : null,
+      logJson: JSON.stringify(next.log), causalEnvelopeJson: next.keepCausal ? JSON.stringify(envelope) : null,
+      playerChanges: [{ playerId: source.id, handJson: JSON.stringify([...sourceHand, weapon]) },
+        { playerId: holder.id, equipmentJson: JSON.stringify(remaining) }] };
+  }
+  const nextEnvelope = advanceCausalSemanticCheckpoint(envelope, continuation.causal.frameId, {
+    stage: "SEQUENTIAL_CHOICE", checkpointId: harvestStepId(claimId, 2),
+    current: { currentSourceId: source.id, currentEffect: "Borrowed Sword", currentTargetIds: [holder.id], resolvingPlayerId: source.id },
+  });
+  const pending: BorrowedSwordPending = { kind: "borrowed_sword", sourceId: source.id, actorId: source.id,
+    targetId: holder.id, holderId: holder.id, resumePhase: continuation.resumePhase, stage: "choose_target",
+    reason: `Choose a character within ${attackRangeFor(holder)} range for ${holder.name}'s forced Attack`,
+    weaponId: weapon.id, rootEventId: continuation.rootEventId, rootResolutionId: continuation.rootResolutionId,
+    rootCardId: root.id, causal: continuation.causal };
+  const proof = negationSettlementProof(continuation, envelope, "ROOT_RESTORED");
+  const nextLog = addLogWithId(log, `No Negation responses remain for ${continuation.responseTarget ?? continuation.cardName}; resolving the effect.`,
+    undefined, { importance: "essential", finalResult: true, resolutionId: continuation.rootResolutionId,
+      ...(proof ? { negationSettlement: proof } : {}) }, harvestStepId(claimId, 1)).log;
+  return { ...base, phase: "response", pendingJson: JSON.stringify(pending), logJson: JSON.stringify(nextLog),
+    causalEnvelopeJson: JSON.stringify(nextEnvelope) };
+}
+
+/** Rebuild the authenticated physical choice or payment from the exact current snapshot. */
+export function buildCanonicalBorrowedSword(snapshot: CanonicalSnapshot,
+  command: Pick<import("./canonical/contracts").CanonicalBorrowedSwordInput, "actorId" | "tokenHash" | "actionRevision" | "observedAtMs" | "seed" | "step" | "targetId" | "cardId" | "providerId" | "cardIds">):
+  import("./canonical/contracts").CanonicalBorrowedSwordInput | null {
+  const { room } = snapshot;
+  const players = snapshot.players as PlayerRow[];
+  const read = readCanonicalBorrowedSword(snapshot, command.step === "choose" ? "choose" : "force");
+  const log = parse<string[]>(room.log_json, []);
+  if (!read || room.turn_seat === null || !room.pending_json || !Number.isSafeInteger(command.observedAtMs)
+    || command.observedAtMs < 0 || !command.actionRevision || command.actionRevision.length > 1024
+    || !harvestStepIdsAvailable(log, command.seed)) return null;
+  const { source, holder, sourceHand, holderHand, holderEquipment, discard, env, choice, force } = read;
+  const actor = command.step === "choose" ? source : holder;
+  if (actor.id !== command.actorId || actor.token_hash !== command.tokenHash || !/^[0-9a-f]{64}$/.test(command.tokenHash)) return null;
+  if (command.step !== "attack" && (command.cardId !== null || command.providerId !== null || command.cardIds.length)) return null;
+  const weapon = holderEquipment.weapon;
+  let nextLog = log, phase = "response", pendingJson: string | null = null, causalJson: string | null = null;
+  const nextSource = [...sourceHand], nextEquipment = { ...holderEquipment }, nextDiscard = [...discard];
+  let nextHolder = [...holderHand];
+  const id = (n: number) => harvestStepId(command.seed, n);
+  const rootId = choice?.rootEventId ?? force?.rootEventId;
+  const rootResolution = choice?.rootResolutionId ?? force?.rootResolutionId;
+  const rootCardId = choice?.rootCardId ?? force?.rootCardId;
+  if (!rootId || !rootResolution || !rootCardId) return null;
+  if (command.step === "choose" && read.weaponUnchanged && read.legal.length) {
+    const target = players.find(p => p.id === command.targetId && p.alive === 1);
+    if (!choice || !weapon || !target || !read.legal.includes(target.id) || !choice.causal) return null;
+    const frame = createCausalFrame({ frameId: id(2), parentFrameId: env.activeFrameId, stage: "FORCED_ACTION",
+      origin: { originSourceId: holder.id, originEffect: "borrowed_sword_attack", originalTargetIds: [target.id],
+        originRef: { interactionId: choice.causal.interactionId, frameId: choice.causal.frameId } },
+      current: { currentSourceId: holder.id, currentEffect: "borrowed_sword_attack", currentTargetIds: [target.id], resolvingPlayerId: holder.id } });
+    const envelope = createCausalEnvelope({ interactionId: env.interactionId, frames: [...env.frames, frame],
+      activeFrameId: frame.frameId, checkpoint: { checkpointId: id(3), frameId: frame.frameId, stage: "FORCED_ACTION" },
+      presentationRevision: env.presentationRevision + 1 });
+    const causal = contextFor(envelope, frame.frameId);
+    const fact = publicFactFor(causal, "EFFECT_APPLIED", { rootEventId: rootId, actorId: source.id,
+      affectedPlayerIds: [target.id], label: "Borrowed Sword target choice",
+      outcomeLabel: `chose ${target.name} as ${holder.name}'s Attack target`,
+      effect: { kind: "target_choice", label: "Borrowed Sword" } }, envelope);
+    const event = addLogWithId(log, `${source.name} chooses ${target.name} as the target of ${holder.name}'s forced Attack.`,
+      undefined, { actorId: source.id, ...(fact ? { publicFact: fact } : {}) }, id(1));
+    nextLog = event.log;
+    const pending: ResponsePending = { kind: "response", actorId: holder.id,
+      requirement: { kind: "attack", sourceId: source.id, actorId: holder.id },
+      reason: `${holder.name} must play Attack against ${target.name}, or ${source.name} obtains their Weapon`,
+      deadline: nextResponseDeadline(holder as PlayerRow), causal, continuation: { kind: "borrowed_sword_attack", sourceId: source.id,
+        holderId: holder.id, targetId: target.id, resumePhase: choice.resumePhase, resumePlayerId: source.id,
+        weaponId: weapon.id, rootEventId: rootId, rootResolutionId: rootResolution, rootCardId, origin: "borrowed_sword", causal } };
+    pendingJson = serializePending(withPresentationBarrier(pending, nextLog, event.eventId));
+    causalJson = JSON.stringify(envelope);
+  } else {
+    const autoTransfer = command.step === "choose" && !read.legal.length;
+    if (command.step !== "choose" && (!force || !read.target || !force.causal || command.targetId !== null)) return null;
+    if (command.step === "choose" && !choice?.causal) return null;
+    if (!read.weaponUnchanged) {
+      if (command.step === "attack") return null;
+      nextLog = addLogWithId(log, "Borrowed Sword ends because the targeted Weapon changed or disappeared.",
+        undefined, { actorId: actor.id, resolutionId: rootResolution }, id(1)).log;
+      phase = command.step === "choose" ? choice!.resumePhase : force!.resumePhase;
+    } else if (command.step === "decline" || autoTransfer) {
+      const causal = command.step === "choose" ? choice?.causal : force?.causal;
+      if (!causal || !weapon || !canTransferBorrowedWeapon(read)) return null;
+      delete nextEquipment.weapon; nextSource.push(weapon);
+      const label = cardDefinition(weapon.kind).name;
+      const fact = withCommittedPublicOutcome(publicFactFor(causal, "CARD_TRANSFERRED", { rootEventId: rootId,
+        actorId: source.id, affectedPlayerIds: [holder.id], label, outcomeLabel: `obtained ${label} from ${holder.name}`,
+        effect: { kind: "equipment_to_hand", label } }, env), { outcomeLabel: `transferred ${label}`,
+        changes: [{ kind: "CARD_TRANSFERRED", fromPlayerId: holder.id, toPlayerId: source.id, amount: 1,
+          fromZone: "EQUIPMENT", toZone: "HAND" }], source: { kind: "equipment", label } });
+      if (!fact?.committedIdentity || !fact.committedOutcome) return null;
+      nextLog = addLogWithId(log, `${source.name} obtains ${label} from ${holder.name} after the forced Attack fails.`,
+        undefined, { actorId: source.id, resolutionId: rootResolution, publicFact: fact }, id(1)).log;
+      nextLog = addPrivateHandArrivalEvent(nextLog, source as PlayerRow, weapon, { sourceZone: "equipment", sourcePlayerId: holder.id,
+        interactionId: causal.interactionId, frameId: causal.frameId }, { eventId: id(2), committedAt: command.observedAtMs });
+      const updated = players.map(p => p.id === holder.id ? { ...p, equipment_json: JSON.stringify(nextEquipment) }
+        : p.id === source.id ? { ...p, hand_json: JSON.stringify(nextSource) } : p);
+      const resumePhase = command.step === "choose" ? choice!.resumePhase : force!.resumePhase;
+      const next = afterCanonicalPaidEquipment({ ...room, last_activity_at: null }, equipmentLostRecords(holder.id, [weapon], "borrowed_sword"),
+        { kind: "phase", phase: resumePhase, playerId: source.id }, updated,
+        parse<Card[]>(room.deck_json, []), nextDiscard, nextLog, () => id(4));
+      if (!next) return null;
+      phase = next.phase; nextLog = next.log;
+      pendingJson = next.pending ? serializePending(next.pending) : null;
+      causalJson = next.keepCausal ? JSON.stringify(env) : null;
+    } else {
+      if (!force?.causal || !read.target || !read.legal.includes(read.target.id) || !command.providerId
+        || !["card", "guan_yu_red_card_attack", "zhao_yun_dodge_as_attack", "serpent_spear_attack"].includes(command.providerId)
+        || command.cardId !== command.cardIds[0]) return null;
+      const target = read.target as PlayerRow, holderRow = holder as PlayerRow;
+      const resolved = resolveResponseDecision(read.pending, responseContext(holderRow, players, room.turn_seat),
+        command.providerId, { cardIds: command.cardIds });
+      if (resolved?.status !== "satisfied" || resolved.satisfies !== "attack"
+        || JSON.stringify(resolved.consumeCardIds) !== JSON.stringify(command.cardIds)) return null;
+      const attacks = command.cardIds.map(cardId => holderHand.find(c => c.id === cardId)).filter((c): c is Card => !!c);
+      if (attacks.length !== command.cardIds.length || !attacks.length || attackDodgeCount(holderRow) !== 1
+        || attackTargetedOptions(holderRow, target, [], players).length) return null;
+      nextHolder = holderHand.filter(c => !command.cardIds.includes(c.id)); nextDiscard.push(...attacks);
+      if (!nextHolder.length && getTriggeredEffects({ event: "hand_lost", sourceId: holder.id, playerId: holder.id, hero: holder.hero,
+        sourceEquipment: Object.values(holderEquipment).filter((c): c is Card => !!c), sourceHand: nextHolder, lostCards: holderHand }).length) return null;
+      const frame = createCausalFrame({ frameId: id(2), stage: "ATTACK_RESPONSE",
+        origin: { originSourceId: holder.id, originEffect: "borrowed_sword", originalTargetIds: [target.id],
+          originRef: { interactionId: force.causal.interactionId, frameId: force.causal.frameId } },
+        current: { currentSourceId: holder.id, currentEffect: "borrowed_sword", currentTargetIds: [target.id], resolvingPlayerId: target.id } });
+      const envelope = createCausalEnvelope({ interactionId: id(3), frames: [frame], activeFrameId: frame.frameId,
+        checkpoint: { checkpointId: id(4), frameId: frame.frameId, stage: "ATTACK_RESPONSE" } });
+      const causal = contextFor(envelope, frame.frameId);
+      const declaration: AttackDeclaration = { sourceId: holder.id, targetId: target.id, origin: "borrowed_sword",
+        physicalCards: attacks, ...(attacks.length === 1 ? { attackCard: attacks[0] } : {}),
+        ignoresArmor: hasBlueSteelSword(holderRow), requiredDodgeCount: 1,
+        sequenceStartCardId: attacks[0].id, rootEventId: id(1), resumePhase: force.resumePhase, resumePlayerId: source.id,
+        resolutionId: id(5), causal };
+      const fact = publicFactFor(causal, "CARD_PLAYED", { rootEventId: id(1), actorId: holder.id,
+        affectedPlayerIds: [target.id], label: "Attack", effect: { kind: "card_play", label: "Attack" } }, envelope);
+      const root = publicRootLink(log, rootId);
+      const spear: SerpentSpearAttackPresentationContext | undefined = command.providerId === "serpent_spear_attack" && root
+        ? { kind: "BORROWED_SWORD", providerId: holder.id, semanticActorId: holder.id, targetId: target.id,
+          borrowerId: source.id, holderId: holder.id, borrowedSwordEventId: root.rootEventId,
+          borrowedSwordResolutionId: root.rootResolutionId, borrowedSwordCardId: rootCardId } : undefined;
+      if (command.providerId === "serpent_spear_attack" && (!spear || root?.rootResolutionId !== rootResolution)) return null;
+      const conversion = publicConversionDraft(command.providerId, holder.id, attacks,
+        { playerId: holder.id, hand: holderHand, equipment: equipmentCards(holderRow) }, target.id, "Attack", "DISCARD", spear);
+      const proof = conversion && spear ? { ...conversion, ...root } : conversion;
+      if (command.providerId !== "card" && !proof) return null;
+      const meta: PresentationMeta = { resolutionId: id(5), actorId: holder.id,
+        ...(resolved.playedAs ? { playedAs: resolved.playedAs } : {}), ...(fact ? { publicFact: fact } : {}) };
+      nextLog = attacks.length === 1
+        ? proof ? addCardEventWithPublicEffect(log, holder.name, attacks[0], target.name, "play", proof, meta, id(1)).log
+          : addCardEvent(log, holder.name, attacks[0], target.name, "play", true, meta, id(1))
+        : proof ? addCardGroupEventWithPublicEffect(log, holder.name, attacks, "play", target.name, proof, undefined, meta, id(1)).log : log;
+      const prevention = addPassiveAttackPreventionNotice(nextLog, holderRow, target, attackPhysicalCard(declaration), causal, id(1), envelope, id(6));
+      if (prevention) { nextLog = prevention.log; phase = force.resumePhase; }
+      else {
+        pendingJson = serializePending(withPresentationBarrier(attackResponseDecision(declaration, target), nextLog, id(1)));
+        causalJson = JSON.stringify(envelope);
+      }
+    }
+  }
+  return { kind: "w05_borrowed_sword", actorId: actor.id, tokenHash: command.tokenHash, actionRevision: command.actionRevision,
+    expectedTurnSeat: room.turn_seat, expectedTurnEpoch: room.turn_epoch, expectedPendingJson: room.pending_json,
+    observedAtMs: command.observedAtMs, seed: command.seed, step: command.step, targetId: command.targetId, cardId: command.cardId,
+    providerId: command.providerId, cardIds: command.cardIds, phase, pendingJson, discardJson: JSON.stringify(nextDiscard),
+    logJson: JSON.stringify(nextLog), causalEnvelopeJson: causalJson, sourceHandJson: JSON.stringify(nextSource),
+    holderHandJson: JSON.stringify(nextHolder), holderEquipmentJson: JSON.stringify(nextEquipment) };
+}
+
+async function commitCanonicalBorrowedSword(room: RoomRow, actor: PlayerRow, step: "choose" | "attack" | "decline",
+  targetId: string | null, cardId: string | null, providerId: string | null = null, cardIds: string[] = []) {
+  const read = await readCanonicalSnapshot(env.DB, room.id, room.code);
+  if (read.kind !== "snapshot" || read.snapshot.protocol.kind !== "protected") return { kind: "blocked" as const, status: 503 as const };
+  const input = buildCanonicalBorrowedSword(read.snapshot, { actorId: actor.id, tokenHash: actor.token_hash,
+    actionRevision: await actionRevisionFor(room, read.snapshot.players as PlayerRow[], actor.id),
+    observedAtMs: Date.now(), seed: crypto.randomUUID(), step, targetId, cardId, providerId, cardIds });
+  if (!input) return { kind: "blocked" as const, status: 409 as const };
+  return executeCanonicalPlayTransition(env.DB, (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO,
+    room.id, room.code, input);
+}
+
 /** Settles only the paid Dismantle/Steal root proven in this Negation window. */
 export function buildCanonicalTargetNegationSettlement(snapshot: CanonicalSnapshot, continuation: NegationContinuation,
   windowId: string, claimId: string, now: number): CanonicalW09WindowSettleInput | null {
   const read = readCanonicalTargetWindow(snapshot, continuation);
   const log = parse<string[]>(snapshot.room.log_json, []);
-  if (!read || !Number.isSafeInteger(now) || now < 0 || !harvestStepIdsAvailable(log, claimId)) return null;
+  if (!read || (read.kind !== "Dismantle" && read.kind !== "Steal")
+    || !Number.isSafeInteger(now) || now < 0 || !harvestStepIdsAvailable(log, claimId)) return null;
   const room = snapshot.room;
   const base = { kind: "w09_window_settle" as const, windowId, claimId, now, transitionKind: "negation_no_winner" as const,
     deckJson: room.deck_json, skillStateJson: room.skill_state_json, playerChanges: [] };
@@ -13350,6 +13592,18 @@ async function commitCanonicalResponse(input: {
     const holder = players.find((player) => player.id === semanticHolderId && player.id === continuation.holderId && player.alive);
     const costActorId = responseCostActor(response);
     const target = players.find((player) => player.id === continuation.targetId && player.alive);
+    if (liveRoom.write_protocol === 1) {
+      if (botContext || response.delegation || !source || !holder || me.id !== holder.id) return json({ error: "That protected Borrowed Sword response is unavailable." }, 409);
+      const declining = canonicalResponseDeclined;
+      const ids = responseExecution?.status === "satisfied" ? responseExecution.consumeCardIds ?? [] : [];
+      if (!declining && (responseExecution?.status !== "satisfied"
+        || !["card", "guan_yu_red_card_attack", "zhao_yun_dodge_as_attack", "serpent_spear_attack"].includes(responseExecution.providerId)
+        || !ids.length || ids.length > 2)) return json({ error: "That protected Attack provider is unavailable." }, 409);
+      const result = await commitCanonicalBorrowedSword(liveRoom, me, declining ? "decline" : "attack", null,
+        declining ? null : ids[0], declining ? null : responseExecution!.providerId, declining ? [] : ids);
+      if (result.kind !== "committed") return json({ error: "That Borrowed Sword response could not be committed.", stale: result.status === 409 }, result.status);
+      return json({ room: await roomState(code, token) });
+    }
     if (!source || !holder || !target || target.id === holder.id || attackDistance(players, holder.id, target.id) > attackRangeFor(holder) || !canTargetCharacter({ sourceId: holder.id, targetId: target.id, targetHero: target.hero, targetHandCount: parse<Card[]>(target.hand_json, []).length, cardKind: "Attack" })) return json({ error: "Borrowed Sword's Attack target is no longer legal.", stale: true, room: await roomState(code, token) }, 409);
     const transferOrEnd = async () => {
       const currentHolder = await db.prepare("SELECT * FROM players WHERE id = ?").bind(holder.id).first<PlayerRow>();
@@ -13769,6 +14023,13 @@ async function commitCanonicalResponse(input: {
       if (result.kind !== "committed") return json({ error: "That protected Kirin response could not be committed." }, result.status);
       return json({ room: await roomState(code, token) });
     }
+    if (liveRoom.write_protocol === 1 && canonicalResponseDeclined && continuation.origin === "borrowed_sword") {
+      if (botContext || response.delegation || !semanticTarget || me.id !== semanticTarget.id || !liveRoom.pending_json)
+        return json({ error: "That protected Borrowed Sword damage is unavailable.", stale: true }, 409);
+      const result = await commitCanonicalDying(liveRoom, me, "w11_ordinary_damage", "damage");
+      if (result.kind !== "committed") return json({ error: "That protected damage could not be committed.", stale: true }, result.status);
+      return json({ room: await roomState(code, token) });
+    }
     const protectedYinYangResponse = liveRoom.write_protocol === 1 && continuation.origin === "card"
       && source && equipmentCards(source).some(card => card.kind === "YinYangSwords");
     if (liveRoom.write_protocol === 1 && canonicalResponseDeclined && continuation.origin === "card"
@@ -13888,10 +14149,12 @@ async function commitCanonicalResponse(input: {
           const ordinaryDodge = continuation.origin === "card" && response?.delegation === undefined
             && response?.disabledProviderIds?.length === 1 && response.disabledProviderIds[0] === "eight_trigrams_dodge"
             && responseExecution?.providerId === "card" && responseExecution.playedAs === undefined;
+          const borrowedDodge = continuation.origin === "borrowed_sword" && response?.delegation === undefined
+            && !response?.disabledProviderIds?.length && responseExecution?.providerId === "card" && responseExecution.playedAs === undefined;
           const yinYangDodge = protectedYinYangResponse && response?.delegation === undefined
             && !response?.disabledProviderIds?.length && responseExecution?.providerId === "card"
             && responseExecution.playedAs === undefined;
-          if (botContext || continuation.origin !== "triggered" && !ordinaryDodge && !yinYangDodge || !attackDodgeEvaluation?.proof
+          if (botContext || continuation.origin !== "triggered" && !ordinaryDodge && !yinYangDodge && !borrowedDodge || !attackDodgeEvaluation?.proof
             || dodgeCards.length !== 1 || dodgeCards[0].kind !== "Dodge" || reopened || handLoss || next.pending
             || !next.clearEnvelope || liveRoom.turn_seat === null) {
             return json({ error: "That protected Dodge continuation is unavailable.", stale: true }, 409);
@@ -13900,7 +14163,7 @@ async function commitCanonicalResponse(input: {
           const actionRevision = await actionRevisionFor(liveRoom, roster.results ?? [], me.id);
           const result = await executeCanonicalPlayTransition(db as unknown as D1Database,
             (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO, liveRoom.id, liveRoom.code, {
-              kind: "w05_play", mode: yinYangDodge ? "yin_yang_dodge" : ordinaryDodge ? "ordinary_dodge" : "jijiang_dodge", actorId: me.id, tokenHash: me.token_hash, actionRevision,
+              kind: "w05_play", mode: yinYangDodge ? "yin_yang_dodge" : ordinaryDodge || borrowedDodge ? "ordinary_dodge" : "jijiang_dodge", actorId: me.id, tokenHash: me.token_hash, actionRevision,
               expectedTurnSeat: liveRoom.turn_seat, expectedTurnEpoch: liveRoom.turn_epoch,
               expectedPhase: "response", expectedPendingJson: liveRoom.pending_json, observedAtMs: Date.now(),
               cardId: dodgeCards[0].id, targetId: null, attackProviderId: null,
@@ -19361,9 +19624,12 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     const liveRoom = await db.prepare("SELECT * FROM rooms WHERE id = ?").bind(room.id).first<RoomRow>();
     const pending = parse<Pending | null>(liveRoom?.pending_json ?? null, null) as BorrowedSwordPending | null;
     if (!liveRoom || liveRoom.phase !== "response" || pending?.kind !== "borrowed_sword" || pending.stage !== "choose_target" || pending.actorId !== me.id) return json({ error: "Wait until Borrowed Sword asks you to choose its Attack target." }, 409);
-    // The protected Borrowed Sword target producer/consumer is not released here.
-    // Never let an existing protected pending enter the legacy room writes below.
-    if (liveRoom.write_protocol === 1) return json({ error: "This protected Borrowed Sword continuation is not supported." }, 503);
+    if (liveRoom.write_protocol === 1) {
+      if (botContext) return json({ error: "That protected Borrowed Sword choice is unavailable." }, 409);
+      const result = await commitCanonicalBorrowedSword(liveRoom, me, "choose", String(body.targetId ?? ""), null);
+      if (result.kind !== "committed") return json({ error: "That Borrowed Sword choice could not be committed.", stale: result.status === 409 }, result.status);
+      return json({ room: await roomState(code, token) });
+    }
     const rows = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
     const players = rows.results ?? [];
     const holder = players.find((player) => player.id === pending.holderId && player.alive);

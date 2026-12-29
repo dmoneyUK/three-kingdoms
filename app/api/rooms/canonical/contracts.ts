@@ -467,6 +467,15 @@ export type CanonicalAxeInput = {
   causalEnvelopeJson: string | null;
 };
 
+export type CanonicalBorrowedSwordInput = {
+  kind: "w05_borrowed_sword"; actorId: string; tokenHash: string; actionRevision: string;
+  expectedTurnSeat: number; expectedTurnEpoch: number; expectedPendingJson: string;
+  observedAtMs: number; seed: string; step: "choose" | "attack" | "decline"; targetId: string | null; cardId: string | null;
+  providerId: string | null; cardIds: string[];
+  phase: string; pendingJson: string | null; discardJson: string; logJson: string; causalEnvelopeJson: string | null;
+  sourceHandJson: string; holderHandJson: string; holderEquipmentJson: string;
+};
+
 export type CanonicalYinYangInput = {
   kind: "w05_yin_yang_choice";
   actorId: string; tokenHash: string; actionRevision: string;
@@ -525,7 +534,7 @@ export type CanonicalW09WindowSettleInput = {
   logJson: string;
   skillStateJson: string | null;
   causalEnvelopeJson: string | null;
-  playerChanges: readonly { playerId: string; handJson?: string; judgementJson?: string; hp?: number }[];
+  playerChanges: readonly { playerId: string; handJson?: string; judgementJson?: string; equipmentJson?: string; hp?: number }[];
 };
 
 /** A protected Legacy or Stargazing choice. */
@@ -712,6 +721,7 @@ export type CanonicalOperationInput =
   | CanonicalKirinInput
   | CanonicalFrostSwordInput
   | CanonicalAxeInput
+  | CanonicalBorrowedSwordInput
   | CanonicalYinYangInput
   | CanonicalGreenDragonInput
   | CanonicalW05InfluencingAttackInput

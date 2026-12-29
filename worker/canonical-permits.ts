@@ -373,6 +373,7 @@ export function canonicalPermitOperationKind(operation: CanonicalOperationInput)
     w03_choose_hero: "f1.w03.choose_hero",
     w03_initial_deal: "f1.w03.initial_deal",
     w04_transition: "f1.w04.transition",
+    w05_borrowed_sword: "f1.w05.play",
     w05_play: "f1.w05.play",
     w11_ordinary_damage: "f1.w11.ordinary_damage",
     w12_dying: "f1.w12.dying",
@@ -988,6 +989,34 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || new Set(Object.values(operation.ids as Record<string, unknown>)).size !== 4) return null;
     return operation as unknown as Extract<CanonicalOperationInput, { kind: "w11_frost" }>;
   }
+  if (operation.kind === "w05_borrowed_sword") {
+    if (!exactRecord(operation, ["kind","actorId","tokenHash","actionRevision","expectedTurnSeat","expectedTurnEpoch",
+      "expectedPendingJson","observedAtMs","seed","step","targetId","cardId","providerId","cardIds","phase","pendingJson","discardJson",
+      "logJson","causalEnvelopeJson","sourceHandJson","holderHandJson","holderEquipmentJson"])
+      || typeof operation.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.actorId)
+      || !validCredentialHash(operation.tokenHash) || typeof operation.actionRevision !== "string"
+      || !operation.actionRevision.length || operation.actionRevision.length > 1024
+      || !safeCounter(operation.expectedTurnSeat) || (operation.expectedTurnSeat as number) >= 6
+      || !safeCounter(operation.expectedTurnEpoch) || !safeCounter(operation.observedAtMs)
+      || typeof operation.seed !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(operation.seed)
+      || !["choose","attack","decline"].includes(String(operation.step))
+      || (operation.step === "choose" ? typeof operation.targetId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.targetId) : operation.targetId !== null)
+      || (operation.step === "attack" ? typeof operation.cardId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.cardId) : operation.cardId !== null)
+      || !Array.isArray(operation.cardIds) || operation.cardIds.length > 2
+      || operation.cardIds.some(id => typeof id !== "string" || !/^[0-9a-f-]{36}$/i.test(id))
+      || new Set(operation.cardIds).size !== operation.cardIds.length
+      || (operation.step === "attack" ? typeof operation.providerId !== "string"
+        || !["card","guan_yu_red_card_attack","zhao_yun_dodge_as_attack","serpent_spear_attack"].includes(operation.providerId)
+        || !operation.cardIds.length || operation.cardId !== operation.cardIds[0] : operation.providerId !== null || operation.cardIds.length !== 0)
+      || typeof operation.phase !== "string" || !["response","play","play-struck"].includes(operation.phase)
+      || operation.pendingJson !== null && typeof operation.pendingJson !== "string"
+      || operation.causalEnvelopeJson !== null && typeof operation.causalEnvelopeJson !== "string"
+      || ["expectedPendingJson","discardJson","logJson","sourceHandJson","holderHandJson","holderEquipmentJson"]
+        .some(key => typeof operation[key] !== "string" || !(operation[key] as string).length || (operation[key] as string).length > 100_000)
+      || typeof operation.pendingJson === "string" && operation.pendingJson.length > 100_000
+      || typeof operation.causalEnvelopeJson === "string" && operation.causalEnvelopeJson.length > 100_000) return null;
+    return operation as unknown as Extract<CanonicalOperationInput, { kind: "w05_borrowed_sword" }>;
+  }
   if (operation.kind === "w05_yin_yang_choice") {
     if (!exactRecord(operation, ["kind","actorId","tokenHash","actionRevision","expectedTurnSeat","expectedTurnEpoch",
       "expectedPendingJson","observedAtMs","sourceId","choice","cardId","phase","pendingJson","deckJson","discardJson",
@@ -1266,6 +1295,20 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
         columns.add("hp");
         changedColumns.set(change.playerId, columns);
         playerChanges.push({ playerId: change.playerId, hp: change.hp as number });
+        continue;
+      }
+      if ("equipmentJson" in change) {
+        if (operation.transitionKind !== "negation_no_winner" || !exactRecord(change, ["playerId", "equipmentJson"])
+          || typeof change.playerId !== "string" || !/^[0-9a-f-]{36}$/i.test(change.playerId)
+          || changedColumns.has(change.playerId) || typeof change.equipmentJson !== "string"
+          || change.equipmentJson.length > 100_000) return null;
+        try {
+          const zone: unknown = JSON.parse(change.equipmentJson);
+          if (!zone || typeof zone !== "object" || Array.isArray(zone) || Object.entries(zone).some(([slot, c]) =>
+            !["weapon","armor","offensiveHorse","defensiveHorse"].includes(slot) || c !== null && !parsePhysicalCard(c))) return null;
+        } catch { return null; }
+        changedColumns.set(change.playerId, new Set(["equipmentJson"]));
+        playerChanges.push({ playerId: change.playerId, equipmentJson: change.equipmentJson });
         continue;
       }
       const column = typeof change.handJson === "string" ? "handJson" : "judgementJson";
