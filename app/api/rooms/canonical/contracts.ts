@@ -260,6 +260,7 @@ export type CanonicalOperationKind =
   | "f1.w09.target_hand"
   | "f1.w09.target_card"
   | "f1.w09.private_choice"
+  | "f1.w06.recovery"
   | "f1.w06.paid_hand_loss_restore"
   | "f1.w10.judgement_record"
   | "f1.w10.judgement_step"
@@ -381,6 +382,14 @@ export type CanonicalDyingInput = {
     playerId: string; hp: number | null; alive: number; handJson: string | null;
     judgementJson: string | null; equipmentJson: string | null;
   }[];
+};
+
+/** Exact, server-recomputed recovery choice or traversal. */
+export type CanonicalRecoveryInput = Omit<CanonicalDyingInput, "kind" | "stage" | "providerId" | "cardId"> & {
+  kind: "w06_recovery";
+  stage: "advance" | "apply" | "decline";
+  effectId: string | null;
+  targetId: string | null;
 };
 
 export type CanonicalJijiangDamageInput = {
@@ -718,6 +727,7 @@ export type CanonicalOperationInput =
   | CanonicalW05PlayInput
   | CanonicalJijiangDamageInput
   | CanonicalDyingInput
+  | CanonicalRecoveryInput
   | CanonicalKirinInput
   | CanonicalFrostSwordInput
   | CanonicalAxeInput
