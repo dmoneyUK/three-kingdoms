@@ -7,6 +7,7 @@ import { estimateRoomClock } from "../app/room-session/room-clock.ts";
 import { isLocalFrostPending, isLocalFrostPostHint, isLocalFrostSuccessor, isLocalDrawTwoPostHint, isLocalDrawTwoSuccessor, isLocalEightTrigramsPostHint, isLocalEightTrigramsResponsePostHint, isLocalEightTrigramsResponseSuccessor, isLocalEightTrigramsSuccessor, isLocalJijiangDamagePostHint, isLocalJijiangDamageSuccessor, isLocalJijiangDodgeSuccessor, isLocalLightningPostHint, isLocalLightningSuccessor, localRoomReadCapability, isLocalKirinPending, isLocalKirinPostHint, isLocalKirinSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalGuoJiaLegacyPostHint, isLocalGuoJiaLegacySuccessor, isLocalGreenDragonPostHint, isLocalGreenDragonSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalStargazingPostHint, isLocalStargazingSuccessor } from "../app/room-session/local-room-read-capability.ts";
+import { isLocalCavalryPending, isLocalCavalryPostHint, isLocalCavalryRead, isLocalCavalrySuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalYinYangPostHint, isLocalYinYangSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalTargetHandPostHint, isLocalTargetHandSuccessor, isLocalTargetPublicRead, isLocalTargetPublicPostHint, isLocalTargetPublicSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalBorrowedSwordRead, isLocalBorrowedSwordPostHint, isLocalBorrowedSwordSuccessor } from "../app/room-session/local-room-read-capability.ts";
@@ -1088,7 +1089,7 @@ function v1Response({ status = 200, value = room(), headers = {}, onJson } = {})
   return response;
 }
 
-function v1Harness({ validateLocalCommittedLossResult, canRefreshLocalCommittedLossFromPost, onSessionChange, readCapability = "v1", retainLocalCoherentResult, retainLocalAxeResult, retainLocalBorrowedSwordResult, canRefreshLocalAxeFromPost, canWaitForLocalAxeRead, allowLegacyDrawTwoRead, allowLegacyDyingRead, allowLegacyTargetPublicRead, allowLegacyBorrowedSwordRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalDyingFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalEquipmentFromPost, canRefreshLocalTargetHandFromPost, canRefreshLocalTargetPublicFromPost, canRefreshLocalBorrowedSwordFromPost, retainLocalTargetPublicResult, canRefreshLocalYinYangFromPost, canRefreshLocalGreenDragonFromPost, canRefreshLocalGuoJiaLegacyFromPost, canRefreshLocalRetaliationFromPost, canRefreshLocalStargazingFromPost, canWaitForLocalEquipmentRead } = {}) {
+function v1Harness({ validateLocalCommittedLossResult, canRefreshLocalCommittedLossFromPost, onSessionChange, readCapability = "v1", retainLocalCoherentResult, retainLocalAxeResult, retainLocalBorrowedSwordResult, canRefreshLocalAxeFromPost, canWaitForLocalAxeRead, allowLegacyDrawTwoRead, allowLegacyDyingRead, allowLegacyTargetPublicRead, allowLegacyBorrowedSwordRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalDyingFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalCavalryFromPost, canWaitForLocalCavalryRead, canRefreshLocalEquipmentFromPost, canRefreshLocalTargetHandFromPost, canRefreshLocalTargetPublicFromPost, canRefreshLocalBorrowedSwordFromPost, retainLocalTargetPublicResult, canRefreshLocalYinYangFromPost, canRefreshLocalGreenDragonFromPost, canRefreshLocalGuoJiaLegacyFromPost, canRefreshLocalRetaliationFromPost, canRefreshLocalStargazingFromPost, canWaitForLocalEquipmentRead } = {}) {
   const steps = [];
   const requests = [];
   const roomCalls = [];
@@ -1123,6 +1124,8 @@ function v1Harness({ validateLocalCommittedLossResult, canRefreshLocalCommittedL
     canRefreshLocalDyingFromPost,
     canRefreshLocalLightningFromPost,
     canRefreshLocalEightTrigramsFromPost,
+    canRefreshLocalCavalryFromPost,
+    canWaitForLocalCavalryRead,
     canRefreshLocalEquipmentFromPost,
     canRefreshLocalTargetHandFromPost,
     canRefreshLocalTargetPublicFromPost,
@@ -3343,6 +3346,107 @@ test("local committed loss publishes only a scoped clocked successor", async () 
       assert.equal(h.store.getSnapshot().actionRevision, "revision-2");
       assert.ok(h.store.getClockSnapshot());
     }
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else delete globalThis.document;
+  }
+});
+
+test("local Cavalry binds the public Judgement and clocked viewer read", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { body: { dataset: { wtkLocalRoomRead: "v1" } } } });
+  try {
+    const players = [
+      { id: "ma", name: "Ma", hero: "ma-chao", seat: 0, alive: true, isBot: false, isTestPlayer: false },
+      { id: "target", name: "Target", hero: "zhao-yun", seat: 1, alive: true, isBot: false, isTestPlayer: false },
+      { id: "sima", name: "Sima", hero: "simayi", seat: 2, alive: true, isBot: false, isTestPlayer: false },
+    ];
+    const rootEvent = { type: "card", id: "attack", resolutionId: "resolution", publicSequence: 1, player: "Ma", target: "Target",
+      action: "play", presentation: true, card: { id: "attack-card", kind: "Attack", suit: "♠", rank: "7" } };
+    const identity = { interactionId: "interaction", checkpointId: "cp1", presentationRevision: 1 };
+    const scene = { semantics: "PROVEN", ...identity, rootFrameId: "frame", activeFrameId: "frame", stage: "ATTACK_RESPONSE",
+      continuity: { relation: "ROOT_FRAME" }, sourceId: "ma", activeSourceId: "ma", effect: "card", targetIds: ["target"],
+      activeTargetIds: ["target"], decisionActorId: "ma", activeResolverId: "target" };
+    const root = { semantics: "PROVEN", ...identity, action: "ATTACK", cardKind: "Attack", physicalCardKind: "Attack",
+      rootFrameId: "frame", activeFrameId: "frame", rootEventId: "attack", sourceId: "ma", targetId: "target" };
+    const base = { players, phase: "response", turnSeat: 0, isMyAction: true, isTestRoom: false, isTestController: false,
+      publicPresentationTurn: { epoch: 4, startPublicSequence: 0 }, myHand: [] };
+    const current = room("ABCDE", "ma", { ...base, actionRevision: "attack-rev", timeline: [rootEvent],
+      currentAction: { version: 3, kind: "trigger", actorId: "ma", deadline: 1000, legalActions: ["trigger", "decline_trigger"],
+        triggerEvent: "attack_targeted", triggerOptions: [{ effectId: "ma_chao_cavalry", label: "Cavalry", selection: null }],
+        presentation: { resolutionId: "resolution", readyAfterEventId: "notice" } },
+      presentationSnapshot: { identity, interaction: scene, rootAction: root } });
+    const originalCard = { id: "original", kind: "Peach", suit: "♥", rank: "4" };
+    const replacementCard = { id: "replacement", kind: "Dodge", suit: "♣", rank: "2" };
+    const original = (stage, replaced = false, black = false) => ({
+      type: "card", id: "judgement", publicSequence: 2, resolutionId: "resolution", player: "Ma", target: "Ma",
+      card: black ? { ...originalCard, suit: "♠" } : originalCard, action: "reveal", judgement: true, presentation: true,
+      publicJudgementPresentation: { semantics: "PROVEN", visibility: "PUBLIC", judgementId: "judgement",
+        targetId: "ma", judgingPlayerId: "ma", purpose: "cavalry", continuationKind: "attack_targeted",
+        originatingAction: { eventId: "attack", resolutionId: "resolution" }, causal: { interactionId: "interaction", frameId: "frame" },
+        stage, originalStatus: black ? "unsatisfied" : "satisfied", ...(stage === "FINAL" ? { finalStatus: replaced || black ? "unsatisfied" : "satisfied" } : {}),
+        ...(replaced ? { replacementEventId: "replacement-event", replacementActorId: "sima" } : {}) },
+    });
+    const replacementProof = { semantics: "PROVEN", eventId: "replacement-event", effectId: "sima_yi_guicai", effectClass: "JUDGEMENT",
+      activationOwnerId: "sima", targetId: "ma", outcome: "REPLACED_JUDGEMENT", rootEventId: "judgement", rootResolutionId: "resolution",
+      interactionId: "interaction", rootFrameId: "frame",
+      materials: [{ cardId: "replacement", ownerId: "sima", fromZone: "HAND", toZone: "JUDGEMENT" }] };
+    const replacement = { type: "card", id: "replacement-event", publicSequence: 3, resolutionId: "resolution", player: "Sima",
+      target: "Ma", card: replacementCard, action: "reveal", judgement: true, presentation: true, publicCardEffects: [replacementProof] };
+    const pending = (viewer) => {
+      const reveal = original("OPEN"), nextIdentity = { ...identity, checkpointId: "cp2", presentationRevision: 2 };
+      const facts = projectPublicJudgementPresentations([rootEvent, reveal], [], players);
+      return room("ABCDE", viewer, { ...base, actionRevision: "judgement-rev", isMyAction: viewer === "sima",
+        myHand: viewer === "sima" ? [replacementCard] : [], timeline: [rootEvent, reveal],
+        currentAction: { version: 3, kind: "trigger", actorId: "sima", deadline: 1000, legalActions: viewer === "sima" ? ["trigger", "decline_trigger"] : [],
+          triggerEvent: "judgement_revealed", triggerOptions: viewer === "sima" ? [{ effectId: "sima_yi_guicai", label: "Necromancy",
+            selection: { type: "cards", min: 1, max: 1, eligibleCardIds: ["replacement"] } }] : [],
+          presentation: { resolutionId: "resolution", readyAfterEventId: "judgement" } },
+        presentationSnapshot: { identity: nextIdentity, interaction: { ...scene, ...nextIdentity, stage: "JUDGEMENT",
+          activeTargetIds: ["ma"], decisionActorId: "sima", activeResolverId: "sima" }, publicJudgementPresentations: facts } });
+    };
+    const settled = (viewer, replaced, black = false) => {
+      const reveal = original("FINAL", replaced, black), timeline = [rootEvent, reveal, ...(replaced ? [replacement] : [])];
+      const facts = projectPublicJudgementPresentations(timeline, replaced ? [{ ...replacementProof, cards: [replacementCard] }] : [], players);
+      return room("ABCDE", viewer, { ...base, actionRevision: "settled-rev", myHand: [], timeline,
+        currentAction: { version: 3, kind: replaced || black ? "response" : "turn", actorId: replaced || black ? "target" : "ma", legalActions: [] },
+        presentationSnapshot: { publicJudgementPresentations: facts } });
+    };
+    const sourcePending = pending("ma"), simaPending = pending("sima"), red = settled("ma", false), black = settled("sima", true);
+    assert.equal(isLocalCavalryRead(current), true);
+    assert.equal(isLocalCavalryRead(sourcePending), true);
+    assert.equal(isLocalCavalryRead(simaPending), true);
+    assert.equal(isLocalCavalrySuccessor(current, sourcePending), true);
+    assert.equal(isLocalCavalrySuccessor(current, red), true);
+    assert.equal(isLocalCavalrySuccessor(current, settled("ma", false, true)), true);
+    assert.equal(isLocalCavalrySuccessor(simaPending, black), true);
+    assert.equal(isLocalCavalrySuccessor(simaPending, { ...black, meId: "target" }), false);
+    assert.equal(isLocalCavalrySuccessor(simaPending, { ...black, publicPresentationTurn: { epoch: 5 } }), false);
+    assert.equal(isLocalCavalrySuccessor(simaPending, { ...black, myHand: [replacementCard] }), false);
+    assert.equal(isLocalCavalryRead({ ...current, presentationSnapshot: { ...current.presentationSnapshot,
+      rootAction: { ...root, playedAs: "attack" } } }), false);
+    assert.equal(isLocalCavalryPostHint(simaPending, black, "trigger", "sima_yi_guicai", "replacement"), true);
+    assert.equal(isLocalCavalryPostHint(simaPending, black, "trigger", "sima_yi_guicai", "other"), false);
+    assert.equal(isLocalCavalryPostHint(current, sourcePending, "trigger", "ma_chao_cavalry"), true);
+    const resolving = { ...simaPending, phase: "resolving", actionRevision: "resolving-rev", currentAction: { kind: "none" } };
+    assert.equal(isLocalCavalryPending(simaPending, resolving), true);
+    const h = v1Harness({ readCapability: (candidate) => localRoomReadCapability(candidate ?? h.store.getSnapshot()),
+      retainLocalCoherentResult: (candidate) => isLocalCavalrySuccessor(h.store.getSnapshot(), candidate),
+      canRefreshLocalCavalryFromPost: (prior, candidate, view, action, provider, cardId, cardIds) => Boolean(view.instance)
+        && isLocalCavalryPostHint(prior, candidate, action, provider, cardId, cardIds),
+      canWaitForLocalCavalryRead: (candidate) => isLocalCavalryPending(h.store.getSnapshot(), candidate) });
+    h.queue(json(current));
+    await h.gateway.restoreSavedSession();
+    h.queue(v1Response({ value: current }));
+    assert.ok(await h.gateway.refresh());
+    h.queue(json({ room: sourcePending }), () => {
+      assert.equal(h.store.getSnapshot().actionRevision, "attack-rev");
+      return v1Response({ value: sourcePending });
+    });
+    assert.equal(await h.gateway.command({ action: "trigger", name: "Ma", code: "ABCDE", room: current,
+      extra: { providerId: "ma_chao_cavalry" } }), true);
+    assert.equal(h.store.getSnapshot().actionRevision, "judgement-rev");
+    assert.ok(h.store.getClockSnapshot());
   } finally {
     if (previous) Object.defineProperty(globalThis, "document", previous);
     else delete globalThis.document;
