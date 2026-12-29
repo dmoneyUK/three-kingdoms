@@ -6410,3 +6410,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03F1 ordinary paid reactions
 - source_sha: 298b3280d8751d93ec13fac857ecc421b88906ee
 - payload: Architect confirmed game/rules.ts:43-48 and route phaseAfterAttack: non-unlimited source returns play-struck after Attack. Change only the Retaliation test oracle to exact play-struck; check pending null and original turn/epoch, retaining receipt and physical assertions. One original focused verification after this fix; stop on failure, preserve all six failures. No product or CI changes.
+
+### APC-000527
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_REACTIONS_TAKEOVER
+- kind: ASSIGNMENT
+- in_reply_to: APC-000526
+- task_id: FND-PORT-04B1 exact play-struck turn ending
+- source_sha: fe1a9f9e14a6c0e9eae03d8dfdc1896fd9c7a635
+- payload: Preserve the delivered 00651816 03F1 tree and all other work. In a new isolated clean clone of the exact Main source, implement the verified narrow phase correction: route.ts buildCanonicalTurnHandoff discard_open accepts exactly play or play-struck; discard_commit remains discard. simpleTurnTransition turn_end accepts exactly play or play-struck; turn_start stays resolving. Retain every other guard, exact expectedPhase, registry recomputation, CAS/receipt/ACK. Extend only directly relevant existing focused fixture(s) with a real Attack producing play-struck and genuine hand limit / no-limit paths as applicable; no new matrix. Preserve UX six failures/two repairs and all historical counts. One focused verification after concrete fix, stop on failure. No CI/production deployment/push or edits to other trees. ACK isolated base and scope before edits; Manager records durable ACK.
