@@ -2233,6 +2233,7 @@ export class BotProgressAlarm {
       || captured.record.descriptor.kind !== coverageKind
       || captured.record.descriptor.schedulingRevision !== control.scheduling_revision
       || captured.record.descriptor.projectionRevision !== control.projection_revision;
+    // A verified open window retains its own coverage and deadline.
     const sameRecovery = previous.schedulingRevision === control.scheduling_revision
       && previous.projectionRevision === control.projection_revision;
     if (recoveryObligation || recoveryChoice) {
@@ -2240,12 +2241,12 @@ export class BotProgressAlarm {
       if (!recoveryCommit && !(previous.kind === kind && sameRecovery))
         return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
       coverageKind = kind;
-    } else if (recoveryCommit && !dyingObligation && !directDying && !dyingHandLoss
+    } else if (!windowRead && recoveryCommit && !dyingObligation && !directDying && !dyingHandLoss
       && hasCanonicalW05Snapshot(snapshot)) coverageKind = "w05_play";
-    else if (recoveryCommit && !dyingObligation && !directDying && !dyingHandLoss
+    else if (!windowRead && recoveryCommit && !dyingObligation && !directDying && !dyingHandLoss
       && hasCanonicalW04Snapshot(snapshot)) coverageKind = "w04_turn_progress";
-    else if (recoveryCommit && paidHandLoss) coverageKind = "w05_paid_hand_loss";
-    else if (recoveryCommit && !dyingObligation && !directDying)
+    else if (!windowRead && recoveryCommit && paidHandLoss) coverageKind = "w05_paid_hand_loss";
+    else if (!windowRead && recoveryCommit && !dyingObligation && !directDying)
       return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
     const provenCoverageKind = coverageKind;
     if (!provenCoverageKind) return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
