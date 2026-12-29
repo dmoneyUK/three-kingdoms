@@ -3019,7 +3019,7 @@ registerProtectedRuntimeTest("FND-PORT-03F2C protected Prudence resolves real Pe
     } while (Date.now() < until);
     if (view.currentAction?.triggerEvent !== "hp_recovered") {
       const state = JSON.parse(query(`SELECT json_object('phase',phase,'pending',pending_json) FROM rooms WHERE id=${quote(game.roomId)}`));
-      let pending; try { pending = JSON.parse(state.pending ?? "null"); } catch {}
+      let pending; try { pending = JSON.parse(state.pending ?? "null"); } catch { /* Unreadable diagnostic state remains unset. */ }
       const permits = JSON.parse(protectedPermitState(game.roomId)).map(({ operationKind, state }) => [operationKind, state]);
       assert.fail("real recovery did not open Prudence: " + JSON.stringify({
         phase: state.phase, kind: pending?.kind, stage: pending?.stage, event: pending?.event,
@@ -3046,7 +3046,7 @@ registerProtectedRuntimeTest("FND-PORT-03F2C protected Prudence resolves real Pe
     let resumeDiagnostic = "";
     if (!done || !after.every((n, i) => n - before[i] === 3)) {
       const room = JSON.parse(query(`SELECT json_object('phase',phase,'pending',pending_json) FROM rooms WHERE id=${quote(game.roomId)}`));
-      let pending; try { pending = JSON.parse(room.pending ?? "null"); } catch {}
+      let pending; try { pending = JSON.parse(room.pending ?? "null"); } catch { /* Unreadable diagnostic state remains unset. */ }
       const permit = JSON.parse(protectedPermitState(game.roomId)).at(-1);
       const fixed = (value, allowed) => value == null ? null : allowed.includes(value) ? value : "other";
       resumeDiagnostic = ": " + JSON.stringify({

@@ -6971,7 +6971,7 @@ export function buildCanonicalRecovery(snapshot: CanonicalSnapshot, command: Rec
   const id = (index: number) => deriveCanonicalDefeatId(command.seed, index)!;
   let log = [...originalLog], deck = parse<Card[]>(room.deck_json, []), discard = parse<Card[]>(room.discard_json, []);
   let phase = room.phase, pendingJson: string | null = room.pending_json;
-  let causalEnvelopeJson = room.causal_envelope_json;
+  const causalEnvelopeJson = room.causal_envelope_json;
   const changes: CanonicalRecoveryInput["playerChanges"][number][] = [];
   const note = (message: string, n: number) => { log = addLogWithId(log, message, undefined, undefined, id(n)).log; };
   const nextCheckpoint = (records: RecoveryRecord[], resolvedEffectIds: string[]): PaidCheckpoint => ({
