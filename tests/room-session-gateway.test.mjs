@@ -2567,28 +2567,44 @@ test("Borrowed Sword uses the proven viewer's physical response and a clocked fr
     const spearDecision = { ...forced, myHand: materials, currentAction: { ...forced.currentAction,
       options: [{ providerId: "serpent_spear_attack", satisfies: "attack", activation: "explicit", label: "Serpent Spear",
         selection: { type: "cards", min: 2, max: 2, eligibleCardIds: spearIntent.cardIds } }] } };
-    const spearResult = { ...forced, actionRevision: "attack-result", pendingBorrowedSword: null,
-      timeline: [...current.timeline, { type: "cards", id: "attack-event", actorId: "holder", action: "play", cards: materials }],
+    const spearProof = { semantics: "PROVEN", visibility: "PUBLIC",
+      borrowedSwordEventId: "root", borrowedSwordResolutionId: "resolution", borrowedSwordCardId: rootCard.id,
+      attackEventId: "attack-event", attackResolutionId: "attack-resolution",
+      borrowerId: "source", holderId: "holder", forcedTargetId: "victim",
+      providerId: "serpent_spear_attack", effectiveKind: "Attack",
+      materials: materials.map((card) => ({ cardId: card.id, ownerId: "holder", fromZone: "HAND", toZone: "DISCARD" })) };
+    const spearEffect = { semantics: "PROVEN", effectClass: "CONVERSION", effectId: "serpent_spear_attack",
+      eventId: "attack-event", activationOwnerId: "holder", targetId: "victim", resultingCardKind: "Attack",
+      outcome: "AS_ATTACK", rootEventId: "root", rootResolutionId: "resolution", materials: spearProof.materials,
+      attackContext: { kind: "BORROWED_SWORD", providerId: "holder", borrowerId: "source", holderId: "holder",
+        semanticActorId: "holder", targetId: "victim", borrowedSwordEventId: "root",
+        borrowedSwordResolutionId: "resolution", borrowedSwordCardId: rootCard.id } };
+    const spearAttack = { type: "cards", id: "attack-event", actorId: "holder", action: "play",
+      cards: materials, playedAs: "attack", resolutionId: "attack-resolution", publicSequence: 22,
+      publicCardEffects: [spearEffect], borrowedSwordFollowUp: spearProof };
+    const spearFact = { semantics: "PROVEN", visibility: "PUBLIC", category: "CARD_PLAYED",
+      eventId: "attack-event", resolutionId: "attack-resolution", rootEventId: "attack-event",
+      frameId: "attack-frame", order: 22, actorId: "holder", affectedPlayerIds: ["victim"],
+      identity: { interactionId: "attack-interaction", rootFrameId: "attack-frame",
+        checkpointId: "attack-checkpoint", presentationRevision: 0 }, borrowedSwordFollowUp: spearProof };
+    const spearResult = { ...forced, actionRevision: "attack-result", pendingBorrowedSword: null, myHand: [],
+      timeline: [...current.timeline, spearAttack],
       presentationSnapshot: { identity: { interactionId: "attack-interaction" },
         interaction: { semantics: "PROVEN", effect: "borrowed_sword", stage: "ATTACK_RESPONSE", rootFrameId: "attack-frame",
-          activeFrameId: "attack-frame", continuity: { relation: "ROOT_FRAME" },
-          interactionId: "attack-interaction" },
+          activeFrameId: "attack-frame", continuity: { relation: "ROOT_FRAME" }, interactionId: "attack-interaction" },
         rootAction: { action: "ATTACK", cardKind: "Attack", sourceId: "holder", targetId: "victim", conversionId: "serpent_spear_attack",
           materialCardIds: spearIntent.cardIds, rootEventId: "attack-event", rootFrameId: "attack-frame", interactionId: "attack-interaction" },
-        publicEventFacts: [], publicCardEffects: [{ semantics: "PROVEN", effectClass: "CONVERSION", effectId: "serpent_spear_attack", eventId: "attack-event",
-          activationOwnerId: "holder", targetId: "victim", resultingCardKind: "Attack", rootEventId: "root", rootResolutionId: "resolution",
-          attackContext: { kind: "BORROWED_SWORD", providerId: "holder", borrowerId: "source", holderId: "holder", semanticActorId: "holder", targetId: "victim",
-            borrowedSwordEventId: "root", borrowedSwordResolutionId: "resolution", borrowedSwordCardId: "root-card" },
-          materials: materials.map((card) => ({ cardId: card.id, ownerId: "holder", fromZone: "HAND", toZone: "DISCARD" })) }] } };
+        publicEventFacts: [spearFact], publicCardEffects: [] } };
     assert.equal(isLocalBorrowedSwordSuccessor(spearDecision, spearResult, spearIntent, "forced"), true);
-    assert.equal(isLocalBorrowedSwordSuccessor(spearDecision, { ...spearResult, presentationSnapshot: {
-      ...spearResult.presentationSnapshot, publicCardEffects: [{ ...spearResult.presentationSnapshot.publicCardEffects[0],
-        attackContext: { ...spearResult.presentationSnapshot.publicCardEffects[0].attackContext, borrowedSwordEventId: "other" } }] } },
-    spearIntent, "forced"), false);
-    assert.equal(isLocalBorrowedSwordSuccessor(spearDecision, { ...spearResult, presentationSnapshot: {
-      ...spearResult.presentationSnapshot, publicCardEffects: [{ ...spearResult.presentationSnapshot.publicCardEffects[0],
-        attackContext: { ...spearResult.presentationSnapshot.publicCardEffects[0].attackContext, providerId: "other" } }] } },
-    spearIntent, "forced"), false);
+    assert.equal(isLocalBorrowedSwordSuccessor(spearDecision, { ...spearResult,
+      timeline: [...current.timeline, { ...spearAttack, borrowedSwordFollowUp: undefined }],
+      presentationSnapshot: { ...spearResult.presentationSnapshot, publicEventFacts: [] } }, spearIntent, "forced"), false);
+    assert.equal(isLocalBorrowedSwordSuccessor(spearDecision, { ...spearResult,
+      timeline: [...current.timeline, { ...spearAttack, publicCardEffects: [{ ...spearEffect,
+        attackContext: { ...spearEffect.attackContext, borrowedSwordEventId: "other" } }] }] }, spearIntent, "forced"), false);
+    assert.equal(isLocalBorrowedSwordSuccessor(spearDecision, { ...spearResult,
+      timeline: [...current.timeline, { ...spearAttack, publicCardEffects: [{ ...spearEffect,
+        attackContext: { ...spearEffect.attackContext, providerId: "other" } }] }] }, spearIntent, "forced"), false);
     const legacy = v1Harness({ readCapability: (candidate) => localRoomReadCapability(candidate ?? legacy.store.getSnapshot()),
       allowLegacyBorrowedSwordRead: isLocalBorrowedSwordRead });
     legacy.queue(json(current));
