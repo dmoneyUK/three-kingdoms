@@ -375,7 +375,7 @@ function privateResponseGuidanceForRoom(room: Room, input: Parameters<typeof der
   return entouragePrivateConsoleInstruction(room) ?? derivePrivateResponseGuidance(input);
 }
 
-export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInstance = null, presentationView, busy, busyAction = null, error, onAction, onRefreshRoom, onLeave, onPublicCounterReadVisible, onSwitchTestViewer = async () => undefined, onDownloadServerDiagnostics }: { room: Room; roomSessionStore: RoomSessionStore<Room>; sessionEpoch?: number; sessionInstance?: string | null; presentationView?: PresentationClientView; busy: boolean; busyAction?: string | null; error: string; onAction: (action: GameplayAction, extra?: Record<string, unknown>) => Promise<boolean>; onRefreshRoom: () => Promise<Room | false>; onLeave: () => void; onPublicCounterReadVisible: (identity: string, durationMs?: number, renew?: boolean) => void; onSwitchTestViewer?: (playerId: string) => Promise<void>; onDownloadServerDiagnostics?: () => Promise<Blob> }) {
+export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInstance = null, publicTargetTransportReady = true, presentationView, busy, busyAction = null, error, onAction, onRefreshRoom, onLeave, onPublicCounterReadVisible, onSwitchTestViewer = async () => undefined, onDownloadServerDiagnostics }: { room: Room; roomSessionStore: RoomSessionStore<Room>; sessionEpoch?: number; sessionInstance?: string | null; publicTargetTransportReady?: boolean; presentationView?: PresentationClientView; busy: boolean; busyAction?: string | null; error: string; onAction: (action: GameplayAction, extra?: Record<string, unknown>) => Promise<boolean>; onRefreshRoom: () => Promise<Room | false>; onLeave: () => void; onPublicCounterReadVisible: (identity: string, durationMs?: number, renew?: boolean) => void; onSwitchTestViewer?: (playerId: string) => Promise<void>; onDownloadServerDiagnostics?: () => Promise<Blob> }) {
   const currentDecision = useRoomSessionSelector(roomSessionStore, selectRoomSessionDecision, sameRoomSessionDecision);
   const publishedHistory = useRoomSessionHistory(roomSessionStore);
   const gameHistory = useMemo(() => {
@@ -2046,7 +2046,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
       pendingActorId: room.pendingTargetCard?.actorId ?? null,
     },
     currentAction: room.currentAction,
-    canChooseTargetCard,
+    canChooseTargetCard: canChooseTargetCard && publicTargetTransportReady,
     busy,
     target: pendingTargetCardSelectableTarget ? {
       id: pendingTargetCardSelectableTarget.id,
@@ -6665,8 +6665,8 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
           scrollHint: pendingTargetCardSelectableSelection.eligibleKeys.length > 4 ? "Swipe to see all" : undefined,
           selectionCount: pendingTargetCardSelectedKeys.length + " / " + pendingTargetCardSelectableSelection.max + " selected",
           confirmAccessibleLabel: "Confirm " + pendingTargetCardActionName + " selection",
-          disabled: busy || !canUseAction(room.currentAction, "choose_target_card"),
-          confirmDisabled: busy || !pendingTargetCardSelectionComplete || !canUseAction(room.currentAction, "choose_target_card"),
+          disabled: busy || !publicTargetTransportReady || !canUseAction(room.currentAction, "choose_target_card"),
+          confirmDisabled: busy || !publicTargetTransportReady || !pendingTargetCardSelectionComplete || !canUseAction(room.currentAction, "choose_target_card"),
           error: error,
           onToggle: targetCardDraft.toggleKey,
           onConfirm: () => targetCardDraft.submitKeys(pendingTargetCardSelectedKeys),

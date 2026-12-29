@@ -2573,12 +2573,31 @@ test("local public target choices publish only the selected movement from a fres
       retainLocalTargetPublicResult: (after, _view, selected) => isLocalTargetPublicSuccessor(h.store.getSnapshot(), after, selected) });
       h.queue(json(current));
       assert.ok(await h.gateway.restoreSavedSession());
+      const unboundPair = h.store.getPairedSnapshot();
+      assert.equal(h.gateway.isLocalTargetPublicTransportReady(unboundPair.room, unboundPair.sessionView), false);
+      if (kind === "Dismantle") {
+        const legacy = v1Harness({ readCapability: (candidate) => {
+          const value = candidate ?? legacy.store.getSnapshot();
+          return localRoomReadCapability(value) ?? (isLocalTargetPublicRead(value) ? "local-coherent" : undefined);
+        }, allowLegacyTargetPublicRead: isLocalTargetPublicRead });
+        legacy.queue(json(current));
+        assert.ok(await legacy.gateway.restoreSavedSession());
+        legacy.queue(json(current));
+        assert.ok(await legacy.gateway.refresh({ forceFresh: true, reason: "legacy-target-probe" }));
+        const legacyPair = legacy.store.getPairedSnapshot();
+        assert.equal(legacyPair.sessionView.instance, null);
+        assert.equal(legacy.gateway.isLocalTargetPublicTransportReady(legacyPair.room, legacyPair.sessionView), true);
+      }
       h.queue(v1Response({ value: current }));
       const unbound = h.store.getSnapshot();
       assert.equal(await h.gateway.command({ action: "choose_target_card", name: "Player One", code: "ABCDE", room: unbound,
         extra: { targetCardZone: zone, targetCardId: card.id } }), false);
       assert.equal(h.requests.at(-1).method, "GET");
       assert.ok(h.store.getPairedSnapshot().sessionView.instance, "the probe must bind the current instance");
+      const boundPair = h.store.getPairedSnapshot();
+      assert.equal(h.gateway.isLocalTargetPublicTransportReady(boundPair.room, boundPair.sessionView), true);
+      assert.equal(h.gateway.isLocalTargetPublicTransportReady(boundPair.room, { ...boundPair.sessionView, epoch: boundPair.sessionView.epoch - 1 }), false);
+      assert.equal(h.gateway.isLocalTargetPublicTransportReady(boundPair.room, { ...boundPair.sessionView, instance: "other" }), false);
       const before = h.store.getSnapshot(), count = h.roomCalls.length, fresh = deferred(), recovery = deferred();
       h.queue(json({ room: successor }), () => fresh.promise, () => recovery.promise);
       const command = h.gateway.command({ action: "choose_target_card", name: "Player One", code: "ABCDE", room: before,

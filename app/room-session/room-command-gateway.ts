@@ -331,6 +331,14 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     return Boolean(session?.token) && (!this.stale || Boolean(this.writesByRoom.get(session!.code)?.size));
   }
 
+  isLocalTargetPublicTransportReady(room: TRoom | null, view: RoomSessionView): boolean {
+    if (!room || !this.allowLegacyTargetPublicRead?.(room) || this.readMode(room) !== "local-coherent") return true;
+    const session = this.session;
+    return Boolean(session?.token && session.instance && view.active && view.instance === session.instance
+      && view.epoch === session.epoch && view.roomCode === session.code && room.code === session.code
+      && view.viewerId === session.viewerId && room.meId === session.viewerId);
+  }
+
   private get storageApi() {
     try { return this.storage(); } catch { return null; }
   }

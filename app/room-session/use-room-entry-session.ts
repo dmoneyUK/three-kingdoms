@@ -44,6 +44,7 @@ type RoomEntrySession = {
   roomSessionStore: RoomSessionStore<Room>;
   room: Room | null;
   sessionView: RoomSessionView;
+  publicTargetTransportReady: boolean;
   busy: boolean;
   busyAction: string | null;
   error: string;
@@ -570,6 +571,7 @@ export function useRoomEntrySession(): RoomEntrySession {
     roomSessionStore,
     room,
     sessionView,
+    publicTargetTransportReady: gateway.isLocalTargetPublicTransportReady(room, sessionView),
     busy,
     busyAction,
     error,
