@@ -6350,3 +6350,23 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03F2C ordinary recovery traversal
 - source_sha: e9f1fd0069757d24a664ecea18fb60ee617831b0
 - payload: Matching direct ACK and isolated source verified. Begin copying only the preserved recovery.ts and implementing the authorized 03F2C scope immediately. Report actual ACTIVE or a concrete blocker through local collaboration. No external messaging required.
+
+### APC-000521
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_2
+- kind: RELEASED
+- in_reply_to: APC-000516
+- task_id: FND-PORT-03F1 ordinary paid reactions
+- source_sha: 298b3280d8751d93ec13fac857ecc421b88906ee
+- payload: The external session hit the usage limit. Preserve /private/tmp/wtk-03f1-agent2.0lNYJ5/WTK at 298b3280 and its uncommitted test WIP read-only. Five historical failures remain. No further writes by that session.
+
+### APC-000522
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_REACTIONS_TAKEOVER
+- kind: ASSIGNMENT
+- in_reply_to: APC-000521
+- task_id: FND-PORT-03F1 ordinary paid reactions
+- source_sha: 298b3280d8751d93ec13fac857ecc421b88906ee
+- payload: Continue FND-PORT-03F1 in a new isolated clone of 298b3280d8751d93ec13fac857ecc421b88906ee, copying only the uncommitted tests/api/stratagems.test.mjs WIP. Implement the APC-000516 concrete fixture fix for all three cases and failure-only fixed category/booleans. One original focused validation after the fix, STOP on failure, preserve five historical failures. No product/CI changes, new matrix, push, hosted operations or other tree writes. ACK exact clone/base/WIP before edits; Manager handles durable records.
