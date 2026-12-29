@@ -2233,7 +2233,10 @@ export class BotProgressAlarm {
       || captured.record.descriptor.kind !== coverageKind
       || captured.record.descriptor.schedulingRevision !== control.scheduling_revision
       || captured.record.descriptor.projectionRevision !== control.projection_revision;
-    // A verified open window retains its own coverage and deadline.
+    // Only an actual recovery exit may replace the ordinary coverage kind.
+    // W05 can open a window and W09 can settle one without being a recovery.
+    const recoveryExitCommit = recoveryCommit && (lastPermit?.operationKind === "f1.w06.recovery"
+      || lastPermit?.operationKind === "f1.w06.paid_hand_loss_restore");
     const sameRecovery = previous.schedulingRevision === control.scheduling_revision
       && previous.projectionRevision === control.projection_revision;
     if (recoveryObligation || recoveryChoice) {
@@ -2241,12 +2244,12 @@ export class BotProgressAlarm {
       if (!recoveryCommit && !(previous.kind === kind && sameRecovery))
         return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
       coverageKind = kind;
-    } else if (!windowRead && recoveryCommit && !dyingObligation && !directDying && !dyingHandLoss
+    } else if (!windowRead && recoveryExitCommit && !dyingObligation && !directDying && !dyingHandLoss
       && hasCanonicalW05Snapshot(snapshot)) coverageKind = "w05_play";
-    else if (!windowRead && recoveryCommit && !dyingObligation && !directDying && !dyingHandLoss
+    else if (!windowRead && recoveryExitCommit && !dyingObligation && !directDying && !dyingHandLoss
       && hasCanonicalW04Snapshot(snapshot)) coverageKind = "w04_turn_progress";
-    else if (!windowRead && recoveryCommit && paidHandLoss) coverageKind = "w05_paid_hand_loss";
-    else if (!windowRead && recoveryCommit && !dyingObligation && !directDying)
+    else if (!windowRead && recoveryExitCommit && paidHandLoss) coverageKind = "w05_paid_hand_loss";
+    else if (!windowRead && recoveryExitCommit && !dyingObligation && !directDying)
       return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
     const provenCoverageKind = coverageKind;
     if (!provenCoverageKind) return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
