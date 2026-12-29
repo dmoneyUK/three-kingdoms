@@ -57,6 +57,117 @@ export function parseBotRuntimeTimingLines(text) {
   return events;
 }
 
+/** Read only the named local C07 failure's existing TAP trace. */
+export function parseLocalC07Failure(testOutput) {
+  const lines = String(testOutput).split(/\r?\n/);
+  const start = lines.findIndex((line) => /^\s*not ok \d+ - C07\/D64 local headless smoke\b/.test(line));
+  if (start < 0) return null;
+  for (const line of lines.slice(start + 1)) {
+    if (/^\s*(?:# Subtest:|not ok \d+ -|ok \d+ -)/.test(line)) break;
+    const marker = line.indexOf('{"code":"smoke_deadline"');
+    if (marker < 0) continue;
+    try {
+      const failure = JSON.parse(line.slice(marker));
+      const trace = failure.trace;
+      if (failure.code === "smoke_deadline" && trace?.profile === "local-sustained") return { trace };
+    } catch { /* A truncated trace cannot establish room identity. */ }
+  }
+  return { trace: null };
+}
+
+/**
+ * Failure-only local C07 evidence. Identifiers are used in memory for exact
+ * joins and never returned. Missing/ambiguous pairs are counted, not estimated.
+ */
+export function summarizeLocalC07FailureTimings(events, trace) {
+  const roomId = trace?.roomId;
+  if (typeof roomId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(roomId)) {
+    return { availability: "unavailable", reason: "c07_trace_identity_unavailable" };
+  }
+  const end = Number.isSafeInteger(trace.lastProgressAt) && Number.isSafeInteger(trace.lastProgressAgeMs)
+    ? trace.lastProgressAt + trace.lastProgressAgeMs : null;
+  const start = Number.isSafeInteger(end) && Number.isSafeInteger(trace.elapsedMs) ? end - trace.elapsedMs : null;
+  if (!Number.isSafeInteger(start) || start < 0 || end < start) {
+    return { availability: "unavailable", reason: "c07_trace_window_unavailable" };
+  }
+  const scoped = events.filter((event) => event.roomId === roomId.toLowerCase()
+    && Number.isSafeInteger(event.atMs) && event.atMs >= start && event.atMs <= end);
+  const unique = [...new Map(scoped.map((event) => [JSON.stringify(event), event])).values()];
+  if (unique.length === 0) return { availability: "unavailable", reason: "no_exact_room_events_in_trace_window" };
+
+  const stage = (name) => unique.filter((event) => event.stage === name);
+  const timed = (name) => distribution(stage(name).map((event) => event.elapsedMs));
+  const sameTicket = (a, b) => typeof a.ticketId === "string" && a.ticketId === b.ticketId
+    && Number.isSafeInteger(a.generation) && a.generation === b.generation;
+  const sameDecision = (a, b) => sameTicket(a, b) && a.decisionId === b.decisionId;
+  const interval = (a, b) => Number.isSafeInteger(a.atMs) && Number.isSafeInteger(b.atMs) && b.atMs >= a.atMs
+    ? b.atMs - a.atMs : null;
+  // Require uniqueness in both directions; retries and duplicate claims remain unavailable.
+  const pair = (left, right, matches) => {
+    const candidates = left.map((a) => right.filter((b) => matches(a, b)));
+    const uses = new Map();
+    for (const list of candidates) for (const b of list) uses.set(b, (uses.get(b) ?? 0) + 1);
+    return left.flatMap((a, index) => candidates[index].length === 1 && uses.get(candidates[index][0]) === 1
+      ? [[a, candidates[index][0]]] : []);
+  };
+  const send = stage("queue_send_end"), receive = stage("queue_receive"), claims = stage("claim");
+  const starts = stage("dispatch_start"), ends = stage("dispatch_end"), consumed = stage("work_consumed");
+  const next = stage("next_schedule"), successors = stage("successor_schedule");
+  const sendReceive = pair(send, receive, (a, b) => sameTicket(a, b) && interval(a, b) !== null);
+  const receiveClaim = pair(receive, claims, (a, b) => sameTicket(a, b) && b.decisionId === b.ticketId
+    && Number.isSafeInteger(b.elapsedMs) && b.elapsedMs >= 0 && b.atMs - b.elapsedMs >= a.atMs);
+  const claimDispatch = pair(receiveClaim.map(([, claim]) => claim), starts,
+    (a, b) => sameTicket(a, b) && interval(a, b) !== null);
+  const dispatch = pair(starts, ends, (a, b) => sameDecision(a, b) && interval(a, b) === b.elapsedMs);
+
+  const sameSchedule = (a, b) => ["createdAtMs", "availableAtMs", "dueAtMs", "actorSeat", "generation"]
+    .every((key) => Number.isSafeInteger(a[key]) && a[key] === b[key])
+    && a.decisionId !== b.decisionId && interval(b, a) !== null
+    // Both events are emitted by the same scheduling call, with the same start clock.
+    && Math.abs((a.atMs - a.elapsedMs) - (b.atMs - b.elapsedMs)) <= 2;
+  const schedules = pair(successors, next, sameSchedule);
+  const linkCandidates = schedules.flatMap(([previous, following]) => {
+    const before = consumed.filter((event) => sameDecision(event, previous) && interval(event, previous) !== null);
+    const after = starts.filter((event) => event.decisionId === following.decisionId && interval(following, event) !== null);
+    return before.length === 1 && after.length === 1 ? [[before[0], previous, after[0]]] : [];
+  });
+  const linkUses = new Map();
+  for (const [before, , after] of linkCandidates) {
+    linkUses.set(before, (linkUses.get(before) ?? 0) + 1);
+    linkUses.set(after, (linkUses.get(after) ?? 0) + 1);
+  }
+  const links = linkCandidates.filter(([before, , after]) => linkUses.get(before) === 1 && linkUses.get(after) === 1);
+  const d1Keys = ["d1RoundTrips", "d1ReadRoundTrips", "d1WriteRoundTrips", "d1BatchRoundTrips", "d1Statements"];
+  const d1 = dispatch.flatMap(([a, b]) => d1Keys.every((key) => Number.isSafeInteger(a[key])
+    && Number.isSafeInteger(b[key]) && a[key] >= 0 && b[key] >= a[key] && b[key] < (key === "d1Statements" ? 4096 : 2048))
+    ? [Object.fromEntries(d1Keys.map((key) => [key, b[key] - a[key]]))] : []);
+  const countStats = (values) => ({
+    samples: values.length, total: values.length ? values.reduce((sum, value) => sum + value, 0) : null,
+    p50: percentile(values, 0.50), p95: percentile(values, 0.95), max: values.length ? Math.max(...values) : null,
+  });
+  const observedStageCounts = Object.fromEntries([...ALLOWED_STAGES].map((name) => [name, stage(name).length]));
+  return {
+    availability: "partial_observation",
+    measurement: "local wall time; send-end to receive includes scheduling; D1 counters are not durations",
+    observedStageCounts,
+    wallMs: { queueSend: timed("queue_send_end"), dispatch: timed("dispatch_end"), workConsumed: timed("work_consumed"),
+      doCompletion: timed("do_completion"), queueClaim: distribution(receiveClaim.map(([, event]) => event.elapsedMs)),
+      sendEndToReceive: distribution(sendReceive.map(([a, b]) => interval(a, b))),
+      claimToDispatch: distribution(claimDispatch.map(([a, b]) => interval(a, b))),
+      consumedToNextDispatch: distribution(links.map(([a, , b]) => interval(a, b))),
+      successorScheduleToNextDispatch: distribution(links.map(([, a, b]) => interval(a, b))) },
+    coverage: { duplicateRecords: scoped.length - unique.length, sendReceivePairs: sendReceive.length,
+      unpairedSends: send.length - sendReceive.length, unpairedReceives: receive.length - sendReceive.length,
+      receiveClaimPairs: receiveClaim.length, unpairedClaimsOrOtherClaimEvents: claims.length - receiveClaim.length,
+      claimDispatchPairs: claimDispatch.length, dispatchPairs: dispatch.length, unpairedDispatchEnds: ends.length - dispatch.length,
+      schedulePairs: schedules.length, predecessorSuccessorLinks: links.length,
+      unpairedSuccessorSchedules: successors.length - schedules.length, missingOrAmbiguousLinks: schedules.length - links.length,
+      dispatchesWithD1Counters: d1.length, dispatchEndsWithoutUsableD1: ends.length - d1.length,
+      unwrappedD1Coverage: "unavailable", d1ElapsedMs: "unavailable" },
+    d1CounterDeltas: Object.fromEntries(d1Keys.map((key) => [key, countStats(d1.map((sample) => sample[key]))])),
+  };
+}
+
 /** Extract only allowlisted timing messages from one `wrangler tail --format=json` record. */
 export function parseCloudflareBotRuntimeTimingLine(line) {
   try {
