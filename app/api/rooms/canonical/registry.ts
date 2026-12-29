@@ -1,3 +1,4 @@
+import { readCanonicalRecovery } from "./operations/recovery";
 import { resolvePassiveAttackModifiers } from "../../../../game/capabilities/passive";
 import { appendSequencedLogRecord } from "../../../../game/public-log-sequence";
 import { applySuccessfulNegation } from "../../../../game/decisions/negation";
@@ -53,7 +54,7 @@ import {
 } from "./contracts";
 
 import { paidCheckpointHeldCardIds, readPaidCheckpoint, readPaidHandLossResume, type PaidCheckpoint } from "./paid-checkpoint";
-import { canonicalJudgementRecordAllowed, canonicalJudgementDestinationAllowed, canonicalJudgementResumeAllowed, readCanonicalDelayedJudgementWindow, readCanonicalDelayedPlacementWindow, readCanonicalEightTrigramsResolution } from "./operations/judgement-checkpoint";
+import { judgementRosterIsHumanOrControlledTest, canonicalJudgementRecordAllowed, canonicalJudgementDestinationAllowed, canonicalJudgementResumeAllowed, readCanonicalDelayedJudgementWindow, readCanonicalDelayedPlacementWindow, readCanonicalEightTrigramsResolution } from "./operations/judgement-checkpoint";
 import { readCanonicalHarvestWindow } from "./operations/choices";
 import { readCanonicalTargetWindow, readCanonicalBorrowedSwordWindow } from "./operations/target-choice";
 import { readCanonicalBorrowedSword } from "./operations/borrowed-sword";
@@ -98,6 +99,7 @@ const OPERATION_KIND: Record<CanonicalOperationInput["kind"], CanonicalOperation
   w09_private_choice: "f1.w09.private_choice",
   w05_stratagem_root: "f1.w05.play",
   w05_stratagem_continue: "f1.w05.play",
+  w06_recovery: "f1.w06.recovery",
   w06_paid_hand_loss_restore: "f1.w06.paid_hand_loss_restore",
   w10_judgement_record: "f1.w10.judgement_record",
   w10_judgement_step: "f1.w10.judgement_step",
@@ -172,11 +174,9 @@ function paidCheckpointOwnershipIsDisjoint(snapshot: CanonicalSnapshot, checkpoi
 export function bindCanonicalPhaseResume(snapshot: CanonicalSnapshot): CanonicalPhaseResumeInput | null {
   const { room, protocol, players } = snapshot;
   if (protocol.kind !== "protected" || protocol.control.lifecycle !== "active"
-    || protocol.control.scheduler_initialized !== 1 || room.status !== "playing" || room.test_room !== 1
+    || protocol.control.scheduler_initialized !== 1 || room.status !== "playing" || !judgementRosterIsHumanOrControlledTest(snapshot)
     || snapshot.scratchCount !== 0 || snapshot.submissions.length !== 0 || snapshot.work.length !== 0
     || snapshot.scheduler !== null || room.turn_seat === null) return null;
-  const host = players.find((player) => player.id === room.host_player_id);
-  if (!host || !hostControlledTestRoster(snapshot, host.id, host.token_hash)) return null;
   const parsed = readPaidCheckpoint(room);
   if (!parsed || parsed.checkpoint.stage !== "phase_resume") return null;
   const checkpoint = parsed.checkpoint;
@@ -199,10 +199,16 @@ export function bindCanonicalPhaseResume(snapshot: CanonicalSnapshot): Canonical
   } catch { return null; }
   const event = events[0];
   const equipment = equipmentZoneFor(actor);
-  if (events.length !== 1 || !event || event.action !== "equip" || event.player !== actor.name
-    || !equipment || !Object.values(equipment).filter(Boolean).some((card) =>
-      canonicalJson(card) === canonicalJson(event.card ?? null))
+  if (events.length !== 1 || !event || event.player !== actor.name || !equipment
     || !paidCheckpointOwnershipIsDisjoint(snapshot, checkpoint)) return null;
+  const equipped = event.action === "equip" && Object.values(equipment).filter(Boolean).some((card) =>
+    canonicalJson(card) === canonicalJson(event.card ?? null));
+  const fact = event.publicFact as { semantics?: unknown; visibility?: unknown; committedOutcome?: { changes?: { kind?: unknown; playerId?: unknown; amount?: unknown }[] } } | undefined;
+  const recovered = event.action === "play" && (event.card as Card | undefined)?.kind === "Peach"
+    && fact?.semantics === "PROVEN" && fact.visibility === "PUBLIC"
+    && fact.committedOutcome?.changes?.some(change => change.kind === "HP_RECOVERED" && change.playerId === actor.id && change.amount === 1)
+    && cardsFromJson(room.discard_json)?.some(card => canonicalJson(card) === canonicalJson(event.card));
+  if (!equipped && !recovered) return null;
   return { kind: "phase_resume", actorId: actor.id, checkpointId: checkpoint.id,
     paidEventId: checkpoint.paidEventId, expectedPendingJson: parsed.pendingJson,
     expectedSchedulingRevision: protocol.control.scheduling_revision,
@@ -221,9 +227,7 @@ export function bindPaidHandLossRestore(snapshot: CanonicalSnapshot, authority: 
     || protocol.control.scheduling_revision >= CANONICAL_MAX_COUNTER
     || protocol.control.projection_revision >= CANONICAL_MAX_COUNTER
     || room.pending_json !== authority.expectedPendingJson) return null;
-  const host = snapshot.players.find((player) => player.id === room.host_player_id);
-  if (room.test_room !== 1 || !host || !hostControlledTestRoster(snapshot, host.id, host.token_hash)
-    || authority.tokenHash !== host.token_hash) return null;
+  if (!judgementRosterIsHumanOrControlledTest(snapshot)) return null;
   const trigger = readPaidHandLossResume(room);
   if (!trigger || trigger.actorId !== authority.actorId || !/^[0-9a-f]{64}$/.test(authority.tokenHash)) return null;
   const actor = snapshot.players.find((player) => player.id === trigger.actorId);
@@ -1060,9 +1064,36 @@ function w05PlayAllowed(snapshot: CanonicalSnapshot,
   } else if (input.mode === "peach") {
     if (card.kind !== "Peach" || (actor.hp ?? 0) >= (actor.max_hp ?? 0)
       || input.targetId !== null || input.attackProviderId !== null
-      || input.phase !== room.phase || input.pendingJson !== null || input.skillStateJson !== room.skill_state_json
+      || input.skillStateJson !== room.skill_state_json
       || input.hp !== Math.min(actor.max_hp ?? actor.hp ?? 0, (actor.hp ?? 0) + 1)
       || canonicalJson(equipment) !== canonicalJson(equipmentZoneFor({ ...actor, equipment_json: input.equipmentJson }) ?? null)) return false;
+    if (input.phase !== room.phase || input.pendingJson !== null) {
+      if (input.runtimeFence || !input.pendingJson || !["resolving", "response"].includes(input.phase)) return false;
+      const projectedRoom = { ...room, phase: input.phase, pending_json: input.pendingJson,
+        log_json: input.logJson, discard_json: input.discardJson, causal_envelope_json: input.causalEnvelopeJson };
+      const loss = input.phase === "response" ? readPaidHandLossResume(projectedRoom) : null;
+      const checkpoint = loss?.continuation.canonicalResume
+        ?? (input.phase === "resolving" ? readPaidCheckpoint(projectedRoom)?.checkpoint : null);
+      if (!checkpoint || checkpoint.stage !== "recovery" || checkpoint.rootEventId !== checkpoint.paidEventId
+        || !checkpoint.paidEventId || checkpoint.task.records.length !== 1 || checkpoint.task.resolvedEffectIds.length
+        || checkpoint.task.resume.kind !== "phase" || checkpoint.task.resume.phase !== room.phase
+        || checkpoint.task.resume.playerId !== actor.id) return false;
+      const recovery = checkpoint.task.records[0]!;
+      if (recovery.playerId !== actor.id || recovery.sourceId !== actor.id || recovery.reason !== "peach"
+        || recovery.amountRecovered !== input.hp! - (actor.hp ?? 0) || recovery.publicOutcomeEventId !== checkpoint.paidEventId) return false;
+      if (loss && (loss.actorId !== actor.id || actor.hero !== "lu-xun" || !sameOrderedCards(loss.continuation.lostCards, hand))) return false;
+      const events = (nextLog as unknown[]).flatMap(entry => {
+        if (typeof entry !== "string" || !entry.startsWith("@card:")) return [];
+        try { const event = JSON.parse(entry.slice(6)) as Record<string, unknown>; return event.id === checkpoint.paidEventId ? [event] : []; }
+        catch { return []; }
+      });
+      if (events.length !== 1 || events[0]!.action !== "play" || events[0]!.player !== actor.name
+        || canonicalJson(events[0]!.card ?? null) !== canonicalJson(card)) return false;
+      const resumedRoom = { ...projectedRoom, phase: "resolving", pending_json: JSON.stringify(checkpoint) };
+      const projected = { ...snapshot, room: resumedRoom, players: players.map(p => p.id === actor.id
+        ? { ...p, hand_json: input.handJson, hp: input.hp } : p) };
+      if (!readCanonicalRecovery(projected)) return false;
+    }
     expectedDiscard = [...discard, card];
   } else {
     if (!input.targetId || input.targetId === actor.id) return false;
@@ -3053,6 +3084,11 @@ async function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPe
     const expected = buildCanonicalAxe(snapshot, input);
     return expected && canonicalJson(expected) === canonicalJson(input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
   }
+  if (input.kind === "w06_recovery") {
+    const { buildCanonicalRecovery } = await import("../route");
+    const expected = buildCanonicalRecovery(snapshot, input);
+    return expected && canonicalJson(expected) === canonicalJson(input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
+  }
   if (input.kind === "w11_ordinary_damage" || input.kind === "w12_dying" || input.kind === "w12_continue") {
     const { buildCanonicalDying } = await import("../route");
     const expected = buildCanonicalDying(snapshot, input);
@@ -3270,7 +3306,7 @@ function digestSnapshot(snapshot: CanonicalSnapshot, permit: CanonicalPermit): u
 
 function normalizedInput(input: CanonicalOperationInput): unknown {
   if (input.kind === "w14_idle_expiry") return { ...input };
-  if (input.kind === "w11_ordinary_damage" || input.kind === "w12_dying" || input.kind === "w12_continue" || input.kind === "w09_private_choice" || input.kind === "w11_green_dragon" || input.kind === "w05_yin_yang_choice" || input.kind === "w11_yin_yang_damage" || input.kind === "w05_influencing_attack" || input.kind === "w08_window_claim" || input.kind === "w11_jijiang_damage" || input.kind === "w11_kirin" || input.kind === "w09_harvest_step" || input.kind === "w11_frost" || input.kind === "w11_axe" || input.kind === "w09_target_hand" || input.kind === "w09_target_card") return { ...input };
+  if (input.kind === "w06_recovery" || input.kind === "w11_ordinary_damage" || input.kind === "w12_dying" || input.kind === "w12_continue" || input.kind === "w09_private_choice" || input.kind === "w11_green_dragon" || input.kind === "w05_yin_yang_choice" || input.kind === "w11_yin_yang_damage" || input.kind === "w05_influencing_attack" || input.kind === "w08_window_claim" || input.kind === "w11_jijiang_damage" || input.kind === "w11_kirin" || input.kind === "w09_harvest_step" || input.kind === "w11_frost" || input.kind === "w11_axe" || input.kind === "w09_target_hand" || input.kind === "w09_target_card") return { ...input };
   if (input.kind === "w09_window_settle") return { ...input, playerChanges: input.playerChanges.map(change => ({ ...change })) };
   if (input.kind === "w06_paid_hand_loss_restore" || input.kind === "w10_judgement_record") return omitFields(input, ["tokenHash"]);
   if (input.kind === "w10_judgement_step") return omitFields(input, ["tokenHash"]);

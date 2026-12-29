@@ -2968,3 +2968,105 @@ registerProtectedRuntimeTest("FND-PORT-04B1 PROTECTED: excess hand discard resum
     "turn end and turn start each commit and acknowledge once");
   assert.equal(JSON.stringify(allCards()) === JSON.stringify(originalCards), true, "all physical cards remain conserved");
 });
+
+registerProtectedRuntimeTest("FND-PORT-03F2C protected Prudence resolves real Peach recovery and resumes Play", { timeout: 120_000 }, async () => {
+  for (const choice of ["apply", "decline"]) {
+    const hands = Object.fromEntries([0, 1, 2, 3].map(seat => [seat, ["Attack", "Attack", "Attack", "Peach"]]));
+    const heroes = { 0: "zhang-fei", 1: "lady-gan", 2: "guan-yu", 3: "zhao-yun" };
+    let game, rows;
+    for (let attempt = 0; attempt < 24; attempt++) {
+      game = await createProtectedPlayGame("Protected Prudence " + choice, hands, heroes);
+      rows = protectedRows(game.roomId);
+      if (rows[0].role === "Lord") break;
+    }
+    assert.equal(rows[0].role, "Lord", "a legal fixture places the Lord next to Lady Gan");
+    const source = rows[0], target = rows[1];
+    assert.equal(target.hp, 3);
+    const hand = id => JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(id)}`));
+    const send = async (action, actor, values = {}) => {
+      const token = game.tokensByPlayer.get(actor.id);
+      const view = await state(game.code, token, false, actor.id);
+      assert.equal(view.status, 200);
+      return requestOnce(action, { code: game.code, token,
+        ...(view.data.currentAction?.sharedWindow?.windowId ? { windowId: view.data.currentAction.sharedWindow.windowId } : {}),
+        ...values, context: { actionRevision: view.data.actionRevision, meId: actor.id, phase: view.data.phase,
+          pendingKind: view.data.pending?.kind ?? null, actorId: view.data.actionPlayerId } });
+    };
+    const ok = (result, label) => assert.equal(result.status, 200, protectedDiagnostic(label, result));
+    await enterProtectedPlayPhase(game, source.id);
+    const attacks = hand(source.id).filter(card => card.kind === "Attack");
+    assert.ok(attacks.length >= 3);
+    for (const attack of attacks.slice(0, 3)) {
+      ok(await send("play_card", source, { cardId: attack.id, targetId: target.id }), "open real Attack");
+      ok(await send("decline_response", target), "decline Dodge");
+    }
+    const pending = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(game.roomId)}`));
+    assert.equal(pending?.continuation?.mode, "DYING_PEACH");
+    const peach = hand(target.id).find(card => card.kind === "Peach");
+    assert.ok(peach);
+    for (const id of pending.priorityPlayerIds) {
+      const responder = rows.find(row => row.id === id);
+      assert.ok(responder);
+      ok(await send(id === target.id ? "give_peach" : "skip_rescue", responder,
+        id === target.id ? { providerId: "card", cardId: peach.id } : {}), "submit real Peach or pass");
+    }
+    const until = Date.now() + 15_000;
+    let view;
+    do {
+      view = (await state(game.code, game.tokensByPlayer.get(target.id), false, target.id)).data;
+      if (view.currentAction?.triggerEvent === "hp_recovered") break;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    } while (Date.now() < until);
+    if (view.currentAction?.triggerEvent !== "hp_recovered") {
+      const state = JSON.parse(query(`SELECT json_object('phase',phase,'pending',pending_json) FROM rooms WHERE id=${quote(game.roomId)}`));
+      let pending; try { pending = JSON.parse(state.pending ?? "null"); } catch {}
+      const permits = JSON.parse(protectedPermitState(game.roomId)).map(({ operationKind, state }) => [operationKind, state]);
+      assert.fail("real recovery did not open Prudence: " + JSON.stringify({
+        phase: state.phase, kind: pending?.kind, stage: pending?.stage, event: pending?.event,
+        counters: protectedCounters(game.roomId), permits,
+      }));
+    }
+    assert.equal(Number(query(`SELECT hp FROM players WHERE id=${quote(target.id)}`)), 1);
+    const observer = (await state(game.code, game.tokensByPlayer.get(source.id), false, source.id)).data;
+    assert.equal(observer.currentAction?.triggerOptions?.some(option => option.effectId === "lady_gan_prudence"), false);
+    const before = protectedCounters(game.roomId).split(":").map(Number);
+    const oldHand = hand(source.id);
+    const top = JSON.parse(query(`SELECT deck_json FROM rooms WHERE id=${quote(game.roomId)}`))[0];
+    ok(await send(choice === "apply" ? "trigger" : "decline_trigger", target,
+      choice === "apply" ? { providerId: "lady_gan_prudence", targetId: source.id } : {}), "resolve real Prudence");
+    const resumeUntil = Date.now() + 15_000;
+    let done = false, after;
+    do {
+      done = query(`SELECT phase='play' AND pending_json IS NULL AND turn_seat=${source.seat}
+        FROM rooms WHERE id=${quote(game.roomId)}`) === "1";
+      after = protectedCounters(game.roomId).split(":").map(Number);
+      if (done && after.every((n, i) => n >= before[i] + 3)) break;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    } while (Date.now() < resumeUntil);
+    let resumeDiagnostic = "";
+    if (!done || !after.every((n, i) => n - before[i] === 3)) {
+      const room = JSON.parse(query(`SELECT json_object('phase',phase,'pending',pending_json) FROM rooms WHERE id=${quote(game.roomId)}`));
+      let pending; try { pending = JSON.parse(room.pending ?? "null"); } catch {}
+      const permit = JSON.parse(protectedPermitState(game.roomId)).at(-1);
+      const fixed = (value, allowed) => value == null ? null : allowed.includes(value) ? value : "other";
+      resumeDiagnostic = ": " + JSON.stringify({
+        phase: fixed(room.phase, ["play", "play-struck", "resolving", "response", "dying", "draw", "finished"]),
+        kind: fixed(pending?.kind, ["canonical_paid_checkpoint", "trigger", "response", "dying", "shared_response_window"]),
+        stage: fixed(pending?.stage, ["recovery", "dying_resume", "phase_resume"]),
+        counters: after,
+        permit: permit ? [fixed(permit.operationKind, ["f1.w06.recovery", "f1.w12.continue", "f1.w06.paid_hand_loss_restore"]),
+          fixed(permit.state, ["registered", "committed", "no_effect", "sealed_uncommitted"])] : null,
+      });
+    }
+    assert.equal(done, true, "the original Play resumes without a client nudge" + resumeDiagnostic);
+    assert.equal(Number(query(`SELECT hp FROM players WHERE id=${quote(target.id)}`)), 1, "HP is not recovered twice");
+    assert.equal(hand(source.id).length, oldHand.length + (choice === "apply" ? 1 : 0));
+    if (choice === "apply") assert.equal(hand(source.id).filter(card => card.id === top.id).length, 1);
+    assert.equal(JSON.parse(query(`SELECT discard_json FROM rooms WHERE id=${quote(game.roomId)}`)).filter(card => card.id === peach.id).length, 1);
+    assert.equal(after.length === 5 && after.every((n, i) => n - before[i] === 3), true, "choice, recovery and dying resume are each acknowledged" + resumeDiagnostic);
+    const replay = await send(choice === "apply" ? "trigger" : "decline_trigger", target,
+      choice === "apply" ? { providerId: "lady_gan_prudence", targetId: source.id } : {});
+    assert.equal([400, 409].includes(replay.status), true);
+    assert.equal(protectedCounters(game.roomId), after.join(":"));
+  }
+});
