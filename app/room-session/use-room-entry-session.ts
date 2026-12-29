@@ -11,6 +11,7 @@ import { isLocalDrawTwoNegation, isLocalDrawTwoPostHint, isLocalDrawTwoSuccessor
 import { isLocalAxePending, isLocalAxePostHint, isLocalAxeSuccessor } from "./local-room-read-capability";
 import { isLocalDyingPostHint, isLocalDyingWindowRead, ownsCanonicalDyingExpiry } from "./local-room-read-capability";
 import { isLocalOrdinaryDiscardRead } from "./local-room-read-capability";
+import { isLocalRetaliationRead, isLocalRetaliationSuccessor, localRetaliationPostIntent, type LocalRetaliationReadIntent } from "./local-room-read-capability";
 import { resolveTestControllerHeroViewer, RoomCommandGateway, type RoomSessionView, type TestControllerHeroViewerReturn } from "./room-command-gateway";
 import { RoomSessionStore, useRoomActionClock, type RoomActionClock } from "./room-session-store";
 import { reducePublicGameHistory } from "./public-game-history";
@@ -58,12 +59,21 @@ type RoomEntrySession = {
 };
 
 type OrdinaryDiscardRead = { roomCode: string; viewerId: string; epoch: number; instance: string; turnEpoch: number };
+type RetaliationRead = { roomCode: string; viewerId: string; epoch: number; instance: string; revision: string; intent: LocalRetaliationReadIntent };
 
 function createOrdinaryDiscardReadScope() {
   let scope: OrdinaryDiscardRead | null = null;
   return {
     get: () => scope,
     set: (next: OrdinaryDiscardRead | null) => { scope = next; },
+  };
+}
+
+function createRetaliationReadScope() {
+  let scope: RetaliationRead | null = null;
+  return {
+    get: () => scope,
+    set: (next: RetaliationRead | null) => { scope = next; },
   };
 }
 
@@ -113,6 +123,7 @@ export function useRoomEntrySession(): RoomEntrySession {
   const latestTurnPresentationScope = useRef<PublicPresentationTurnViewer | null>(null);
   const roomRef = useRef<Room | null>(null);
   const [ordinaryDiscardRead] = useState(createOrdinaryDiscardReadScope);
+  const [retaliationRead] = useState(createRetaliationReadScope);
   const lastPublicCounterReadIdentity = useRef<string | null>(null);
   const pendingTestViewerFocusIdRef = useRef<string | null>(null);
   const automaticHeroViewerReturnRef = useRef<TestControllerHeroViewerReturn | null>(null);
@@ -138,6 +149,18 @@ export function useRoomEntrySession(): RoomEntrySession {
       allowLegacyHarvestRead: (candidate) => isLocalBumperHarvestFinalHold(candidate ?? null),
       allowLegacyDyingRead: (candidate) => isLocalDyingWindowRead(candidate ?? null),
       allowLegacyOrdinaryDiscardRead: (candidate) => isLocalOrdinaryDiscardRead(candidate ?? null),
+      allowLegacyRetaliationRead: (candidate) => isLocalRetaliationRead(candidate ?? null),
+      canRefreshLocalRetaliationFromPost: (current, candidate, view, action, provider, cardKeys) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        const intent = localRetaliationPostIntent(current, action, provider, cardKeys);
+        if (!intent || !current.actionRevision || !view.active || !view.instance || !view.viewerId
+          || pair.room !== current || view.roomCode !== current.code || view.viewerId !== current.meId
+          || pair.sessionView.epoch !== view.epoch || pair.sessionView.instance !== view.instance
+          || pair.sessionView.viewerId !== view.viewerId || candidate.code !== current.code || candidate.status !== "playing") return false;
+        retaliationRead.set({ roomCode: current.code, viewerId: current.meId, epoch: view.epoch,
+          instance: view.instance, revision: current.actionRevision, intent });
+        return true;
+      },
       canRefreshLocalDiscardFromPost: (current, candidate, view) => {
         const pair = roomSessionStore.getPairedSnapshot();
         const turnEpoch = current.publicPresentationTurn?.epoch;
@@ -277,6 +300,13 @@ export function useRoomEntrySession(): RoomEntrySession {
       retainLocalCoherentResult: (candidate, view) => {
         const pair = roomSessionStore.getPairedSnapshot();
         const discard = ordinaryDiscardRead.get();
+        const retaliation = retaliationRead.get();
+        if (retaliation && view.active && view.roomCode === retaliation.roomCode && view.viewerId === retaliation.viewerId
+          && view.epoch === retaliation.epoch && view.instance === retaliation.instance
+          && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
+          && pair.sessionView.viewerId === view.viewerId && pair.room?.actionRevision === retaliation.revision
+          && pair.room.code === view.roomCode && pair.room.meId === view.viewerId
+          && isLocalRetaliationSuccessor(pair.room, candidate, retaliation.intent)) return true;
         // This is a read-only continuation of the submitted viewer's scope.
         // Public discard presentation does not prove server ownership or a deadline.
         if (discard && view.active && view.roomCode === discard.roomCode && view.viewerId === discard.viewerId
@@ -308,6 +338,7 @@ export function useRoomEntrySession(): RoomEntrySession {
     gateway.setCallbacks({
       onSessionChange: (view, previous) => {
         ordinaryDiscardRead.set(null);
+        retaliationRead.set(null);
         latestTurnPresentationScope.current = null;
         roomRef.current = null;
         if (view.instance !== null && view.instance !== previous.instance) {
@@ -324,6 +355,7 @@ export function useRoomEntrySession(): RoomEntrySession {
       onRoom: (nextRoom, source, view) => {
         if (!acceptPublicPresentationTurn(nextRoom)) return false;
         if (!roomSessionStore.publish(nextRoom, view) || roomSessionStore.getSnapshot() !== nextRoom) return false;
+        if (retaliationRead.get() && nextRoom.actionRevision !== retaliationRead.get()?.revision) retaliationRead.set(null);
         const discard = ordinaryDiscardRead.get();
         if (discard && (nextRoom.status !== "playing" || (nextRoom.publicPresentationTurn?.epoch ?? -1) > discard.turnEpoch)) {
           ordinaryDiscardRead.set(null);
@@ -363,7 +395,7 @@ export function useRoomEntrySession(): RoomEntrySession {
         ) as Record<string, unknown>);
       },
     });
-  }, [gateway, acceptPublicPresentationTurn, ordinaryDiscardRead, roomSessionStore]);
+  }, [gateway, acceptPublicPresentationTurn, ordinaryDiscardRead, retaliationRead, roomSessionStore]);
 
   const fetchRoom = useCallback((options: { viewerId?: string | null; forceFresh?: boolean; reason?: string } = {}) => gateway.refresh(options), [gateway]);
 
