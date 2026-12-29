@@ -79,12 +79,12 @@ async function passEmptyResponses(request, seed) {
   throw new Error("The real room did not finish its empty response decisions.");
 }
 
-async function playCardThroughPage(page, cardId, targetName) {
+async function playCardThroughPage(page, cardId, targetName, { confirmTimeout } = {}) {
   await page.locator(`[data-hand-card-id="${cardId}"] .game-card`).click();
   await page.getByRole("button", { name: `Select ${targetName}`, exact: true }).click();
   const confirm = page.locator('[data-console-surface="local-operation"] button.primary');
   await expect(confirm).toBeVisible();
-  await expect(confirm).toBeEnabled();
+  await expect(confirm).toBeEnabled(confirmTimeout ? { timeout: confirmTimeout } : undefined);
   const responsePromise = page.waitForResponse((response) => {
     if (response.url() !== `${API}/api/rooms` || response.request().method() !== "POST") return false;
     try { return JSON.parse(response.request().postData() ?? "{}").action === "play_card"; }
@@ -3705,4 +3705,435 @@ test("ordinary concealed-Hand Steal retires after its exact visible sibling H4 a
   } finally {
     await context.close();
   }
+});
+
+test("protected public target choices preserve clocked play and the original Attack", async ({ page, request }) => {
+  test.setTimeout(90_000);
+  const post = async (action, values = {}) => {
+    const response = await request.post(`${API}/api/rooms`, { data: { action, ...values } });
+    expect(response.status(), `${action} is accepted by the protected room`).toBe(200);
+    return response.json();
+  };
+  const created = await request.post(`${API}/__test/canonical`, {
+    data: { action: "create-protected-lobby", hostName: "Public Target Host" },
+  });
+  expect(created.status()).toBe(201);
+  const { room: lobby, token } = await created.json();
+  const code = lobby.code;
+  await post("add_test_players", { code, token, count: 3, name: "Public Target Host" });
+  const enabled = await post("enable_test_room", { code, token });
+  await post("configure_test_hands", {
+    code, token, presetId: "custom", expectedRevision: enabled.room.testHandPreset.revision,
+    handsBySeat: {
+      0: ["NioShield", "Lightning", "Dismantle", "Steal"],
+      1: ["FrostSword", "Dismantle", "Steal", "Attack"],
+      2: ["EightTrigrams", "Lightning", "Dismantle", "Steal"],
+      3: ["BlueSteelSword", "Dismantle", "Steal", "Attack"],
+    },
+  });
+  let { room } = await post("start", { code, token });
+  const selectedHeroes = new Set();
+  for (let i = 0; room.status === "heroes" && i < 4; i++) {
+    const actor = room.players.find((player) => player.id === room.currentAction?.actorId);
+    expect(Boolean(actor)).toBe(true);
+    const heroId = actor.role === "Lord" ? "zhang-fei"
+      : ["guan-yu", "zhao-yun", "sun-quan"].find((id) => !selectedHeroes.has(id));
+    expect(room.myHeroOptions.some((option) => option.id === heroId), "the hero is a legal selection").toBe(true);
+    selectedHeroes.add(heroId);
+    ({ room } = await post("choose_hero", { code, token, heroId }));
+  }
+  expect(room.status).toBe("playing");
+  const seats = [...room.players].sort((a, b) => a.seat - b.seat);
+  const lord = seats.find((player) => player.role === "Lord");
+  expect(Boolean(lord)).toBe(true);
+  const target = lord.seat % 2 === 0 ? lord : seats[(lord.seat + 1) % 4];
+  const source = seats[(target.seat + 1) % 4];
+  expect(target.seat % 2).toBe(0);
+
+  const read = async (viewerId) => {
+    const query = new URLSearchParams({ code, token, testViewerId: viewerId });
+    const response = await request.get(`${API}/api/rooms?${query}`, { headers: { "X-WTK-Read-Mode": "v1" } });
+    expect(response.status(), "the authorized viewer read succeeds").toBe(200);
+    return response.json();
+  };
+  const actAs = async (view, action, values = {}) => {
+    expect(view.currentAction?.legalActions.includes(action), `${action} is legal for this viewer`).toBe(true);
+    const windowId = view.currentAction?.negationWindowId;
+    return post(action, {
+      code, token, testViewerId: view.meId, ...values, ...(windowId ? { windowId } : {}),
+      context: {
+        actionRevision: view.actionRevision, meId: view.meId, phase: view.phase,
+        pendingKind: view.pending?.kind ?? null, actorId: view.actionPlayerId,
+        ...(windowId ? { windowId } : {}),
+      },
+    });
+  };
+  const waitForTurn = async (player, phase) => {
+    await expect.poll(async () => {
+      const view = await read(player.id);
+      return view.isMyTurn && view.phase === phase && view.isMyAction;
+    }, { message: `the controlled seat reaches its real ${phase} phase` }).toBe(true);
+    return read(player.id);
+  };
+  const prepareTurn = async (player, kinds) => {
+    let view = await waitForTurn(player, "draw");
+    await actAs(view, "draw");
+    view = await waitForTurn(player, "play");
+    for (const kind of kinds) {
+      const held = view.myHand.find((card) => card.kind === kind);
+      expect(Boolean(held), `the setup ${kind} is in the active hand`).toBe(true);
+      await actAs(view, "play_card", { cardId: held.id });
+      view = await waitForTurn(player, "play");
+    }
+    await actAs(view, "end_turn");
+  };
+  if (lord.id !== target.id) {
+    const weapon = lord.seat === 1 ? "FrostSword" : "BlueSteelSword";
+    await prepareTurn(lord, [weapon]);
+  }
+  await prepareTurn(target, [target.seat === 0 ? "NioShield" : "EightTrigrams", "Lightning"]);
+  const sourceBeforeDraw = await waitForTurn(source, "draw");
+  const attack = sourceBeforeDraw.myHand.find((card) => card.kind === "Attack");
+  const roots = ["Dismantle", "Steal"].map((kind) => sourceBeforeDraw.myHand.find((card) => card.kind === kind));
+  await actAs(sourceBeforeDraw, "draw");
+  await waitForTurn(source, "play");
+  const targetView = await read(target.id);
+  const targetPublic = targetView.players.find((player) => player.id === target.id);
+  const choices = [targetPublic.equipmentCards.find((card) => card.kind === "NioShield" || card.kind === "EightTrigrams"),
+    targetPublic.judgementCards.find((card) => card.kind === "Lightning")];
+  expect(Boolean(attack && roots.every(Boolean) && choices.every(Boolean)), "the real setup exposes the required physical cards").toBe(true);
+
+  const scopedRead = (rootEventId = null, zone = null, selectedId = null) => async (response) => {
+    const req = response.request();
+    if (!response.url().startsWith(`${API}/api/rooms?`) || req.method() !== "GET" || response.status() !== 200
+      || req.headers()["x-wtk-read-mode"] !== "v1" || req.headers()["if-none-match"]) return false;
+    try {
+      const view = await response.json();
+      if (view.meId !== source.id) return false;
+      if (!rootEventId) return true;
+      const proofs = zone === "equipment" ? view.presentationSnapshot?.dismantleSettlements : view.presentationSnapshot?.stealSettlements;
+      return Boolean(proofs?.some((proof) => proof.rootEventId === rootEventId && proof.affectedCardFace?.id === selectedId));
+    } catch { return false; }
+  };
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.addInitScript(({ code, token, name }) => {
+    localStorage.setItem("three-realms-session", JSON.stringify({ code, token, name }));
+  }, { code, token, name: lobby.hostName ?? "Public Target Host" });
+  await page.goto(API);
+  await expect(page.locator(".game-shell")).toBeVisible();
+  const dock = page.locator(".local-player-dock");
+  if (await dock.getAttribute("data-player-anchor") !== source.id) {
+    await page.getByTestId(`test-view-switch-${source.id}`).click();
+  }
+  await expect(dock).toHaveAttribute("data-player-anchor", source.id);
+  let instance;
+  const passNegation = async () => {
+    for (let i = 0; i < 12; i++) {
+      const view = await read(source.id);
+      if (!view.currentAction?.negationWindowId) return;
+      let passed = false;
+      for (const seat of seats) {
+        const viewer = await read(seat.id);
+        if (viewer.currentAction?.negationWindowId && viewer.currentAction.legalActions.includes("decline_response")) {
+          await actAs(viewer, "decline_response");
+          passed = true;
+          break;
+        }
+      }
+      if (!passed) await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    throw new Error("The authorized Negation window did not settle within the bounded actions.");
+  };
+  const readPairedTargetScope = (revision, cardId) => page.evaluate(({ code, viewer, revision, cardId }) => {
+    const shell = document.querySelector(".game-shell");
+    const key = shell && Object.keys(shell).find((name) => name.startsWith("__reactFiber$"));
+    let fiber = key ? shell[key] : null;
+    while (fiber && !fiber.memoizedProps?.roomSessionStore) fiber = fiber.return;
+    const pair = fiber?.memoizedProps?.roomSessionStore?.getPairedSnapshot();
+    const room = pair?.room, view = pair?.sessionView, action = room?.currentAction;
+    return {
+      epoch: view?.epoch ?? null, instance: view?.instance ?? null,
+      matches: Boolean(view?.active && Number.isSafeInteger(view.epoch) && view.instance
+        && view.roomCode === code && room?.code === code && view.viewerId === viewer && room.meId === viewer
+        && room.actionRevision === revision && action?.kind === "target_card" && action.actorId === viewer
+        && action.legalActions?.includes("choose_target_card") && action.targetCardSelection?.eligibleKeys?.includes(cardId)),
+    };
+  }, { code, viewer: source.id, revision, cardId });
+  let alignmentStage = null, alignmentSequence = 0, latestAlignmentRead = null;
+  const observeAlignmentRead = async (response) => {
+    const index = alignmentStage;
+    const req = response.request();
+    if (index === null || req.method() !== "GET" || !response.url().startsWith(`${API}/api/rooms?`)
+      || req.headers()["x-wtk-read-mode"] !== "v1") return;
+    const query = new URL(req.url()).searchParams;
+    if (query.get("code") !== code || query.get("token") !== token || query.get("testViewerId") !== source.id) return;
+    if (response.status() === 304) return;
+    const sequence = ++alignmentSequence;
+    latestAlignmentRead = { sequence, matches: false };
+    const headers = response.headers();
+    const body = response.status() === 200 ? await response.json().catch(() => null) : null;
+    if (alignmentStage !== index || latestAlignmentRead?.sequence !== sequence) return;
+    const action = body?.currentAction;
+    const serverNow = Number(headers["x-wtk-server-now"]);
+    latestAlignmentRead = { sequence, instance: headers["x-wtk-room-instance"] ?? null, revision: body?.actionRevision,
+      matches: Boolean(headers["x-wtk-read-mode"] === "v1" && headers["x-wtk-room-instance"]
+        && Number.isSafeInteger(serverNow) && serverNow > 0 && body?.code === code && body.meId === source.id
+        && action?.kind === "target_card" && action.actorId === source.id && action.legalActions?.includes("choose_target_card")
+        && action.targetCardSelection?.eligibleKeys?.includes(choices[index].id)) };
+  };
+  page.on("response", observeAlignmentRead);
+  try {
+  for (let i = 0; i < roots.length; i++) {
+    alignmentStage = i;
+    latestAlignmentRead = null;
+    const initialRead = i === 0 ? page.waitForResponse(scopedRead()) : null;
+    await test.step(`Play protected ${i === 0 ? "Dismantle" : "Steal"}`, () =>
+      playCardThroughPage(page, roots[i].id, target.name, { confirmTimeout: 20_000 }));
+    await passNegation();
+    await expect.poll(async () => (await read(source.id)).currentAction?.kind,
+      { message: "the source owns the real public target choice" }).toBe("target_card");
+    if (initialRead) {
+      const initialHeaders = await (await initialRead).allHeaders();
+      instance = initialHeaders["x-wtk-room-instance"];
+      expect(Boolean(initialHeaders["x-wtk-read-mode"] === "v1" && instance && Number(initialHeaders["x-wtk-server-now"]) > 0),
+        "the public choice has a negotiated instance and server clock").toBe(true);
+    }
+    const decision = await read(source.id);
+    const root = decision.presentationSnapshot?.rootAction;
+    expect(root?.semantics).toBe("PROVEN");
+    expect(decision.currentAction.targetCardSelection.eligibleKeys.includes(choices[i].id)).toBe(true);
+    let fixedScope = null;
+    await expect.poll(async () => {
+      const read = latestAlignmentRead;
+      if (!read?.matches || read.revision !== decision.actionRevision || read.instance !== instance) return false;
+      const pair = await readPairedTargetScope(decision.actionRevision, choices[i].id);
+      if (latestAlignmentRead !== read || !pair.matches || pair.instance !== read.instance) return false;
+      fixedScope = { epoch: pair.epoch, instance: pair.instance };
+      return true;
+    }, { timeout: 20_000, message: "the mounted target and authorized v1 read share one current scope" }).toBe(true);
+    const requireFixedScope = async () => {
+      const pair = await readPairedTargetScope(decision.actionRevision, choices[i].id);
+      const read = latestAlignmentRead;
+      if (!fixedScope || !pair.matches || pair.epoch !== fixedScope.epoch || pair.instance !== fixedScope.instance
+        || !read?.matches || read.revision !== decision.actionRevision || read.instance !== fixedScope.instance) {
+        throw new Error("The selected target's session scope is no longer current.");
+      }
+    };
+    const title = i === 0 ? "Burning Bridge" : "Steal";
+    const zone = i === 0 ? "equipment" : "judgement";
+    const pool = page.locator(".card-pool-panel--actor-target-select");
+    const stage = page.locator(".card-pool-target-stage[data-target-card-choice-action-revision]");
+    const confirm = pool.getByRole("button", { name: `Confirm ${title} selection`, exact: true });
+    const recentReads = [];
+    let clickReturned = false;
+    let postCount = 0;
+    let postMatches = false;
+    let postResponse = null;
+    let proofResponse = null;
+    const isChoicePost = (req) => {
+      if (req.url() !== `${API}/api/rooms` || req.method() !== "POST") return false;
+      try { return req.postDataJSON()?.action === "choose_target_card"; } catch { return false; }
+    };
+    const observeRequest = (req) => {
+      if (!isChoicePost(req)) return;
+      postCount += 1;
+      const payload = req.postDataJSON();
+      postMatches = payload.targetCardZone === zone && payload.targetCardId === choices[i].id;
+    };
+    const matchesProof = scopedRead(root.rootEventId, zone, choices[i].id);
+    const observeRead = async (response) => {
+      const req = response.request();
+      if (isChoicePost(req)) { postResponse = response; return; }
+      if (!response.url().startsWith(`${API}/api/rooms?`) || req.method() !== "GET") return;
+      const headers = response.headers();
+      const instanceMatches = Boolean(instance && headers["x-wtk-room-instance"] === instance);
+      const hasProof = instanceMatches && await matchesProof(response).catch(() => false);
+      if (hasProof) proofResponse = response;
+      recentReads.push({ status: response.status(), v1: req.headers()["x-wtk-read-mode"] === "v1", instanceMatches, hasProof });
+      if (recentReads.length > 4) recentReads.shift();
+    };
+    page.on("request", observeRequest);
+    page.on("response", observeRead);
+    let selectionStage = "align";
+    let submission;
+    let successorResponse;
+    let domProbe = null;
+    try {
+      expect(typeof decision.actionRevision).toBe("string");
+      await expect(pool).toHaveAccessibleName(`${title} target card selection`);
+      await expect(stage).toHaveAttribute("data-target-card-choice-action-revision", decision.actionRevision);
+      await expect(stage).toHaveAttribute("data-target-card-pool-ready", "true");
+      selectionStage = "select";
+      await pool.getByRole("tab", { name: i === 0 ? "EQUIPMENT (1)" : "JUDGEMENT (1)" }).click();
+      const choiceName = i === 0
+        ? (choices[i].kind === "NioShield" ? "Equipment: Nio Shield" : "Equipment: Eight Trigrams Formation")
+        : "Judgement: Lightning";
+      const choice = pool.getByRole("button", { name: choiceName, exact: true });
+      await choice.click();
+      selectionStage = "selection-scope";
+      await requireFixedScope();
+      await expect(choice).toHaveAttribute("aria-pressed", "true");
+      selectionStage = "confirm-ready";
+      await expect(pool.locator(".card-pool-decision-footer__count")).toHaveText("1 / 1 selected", { timeout: 3_000 });
+      await expect(confirm).toBeEnabled({ timeout: 3_000 });
+      domProbe = await confirm.evaluateHandle((button, expected) => {
+        const stageSelector = ".card-pool-target-stage[data-target-card-choice-action-revision]";
+        const panelSelector = ".card-pool-panel--actor-target-select";
+        const firstStage = button.closest(stageSelector);
+        const count = () => document.querySelector(`${panelSelector} .card-pool-decision-footer__count`)?.textContent?.trim();
+        const paired = () => {
+          const shell = document.querySelector(".game-shell");
+          const key = shell && Object.keys(shell).find((name) => name.startsWith("__reactFiber$"));
+          let fiber = key ? shell[key] : null;
+          while (fiber && !fiber.memoizedProps?.roomSessionStore) fiber = fiber.return;
+          return fiber?.memoizedProps?.roomSessionStore?.getPairedSnapshot() ?? null;
+        };
+        const scope = () => {
+          const pair = paired();
+          const room = pair?.room;
+          const view = pair?.sessionView;
+          const action = room?.currentAction;
+          return {
+            present: Boolean(pair && room && view),
+            paired: Boolean(room && view?.active && room.code === expected.code && view.roomCode === expected.code
+              && room.meId === view.viewerId),
+            epochMatches: Boolean(view && view.epoch === expected.epoch),
+            instanceMatches: Boolean(view?.instance && view.instance === expected.instance),
+            viewerMatches: Boolean(view?.viewerId === expected.viewer && room?.meId === expected.viewer),
+            actionMatches: Boolean(action?.kind === "target_card" && action.actorId === expected.viewer
+              && action.legalActions?.includes("choose_target_card") && room?.actionRevision === expected.revision),
+            eligibleMatches: Boolean(action?.targetCardSelection?.eligibleKeys?.includes(expected.card)),
+          };
+        };
+        const evidence = { initiallyComplete: count() === "1 / 1 selected", clickCaptured: false,
+          sameButton: false, completeAtClick: false, stageReplaced: false, stageRemoved: false,
+          clearedAfterComplete: false, atClick: null, atFirstChange: null };
+        const sample = () => {
+          const stage = document.querySelector(stageSelector);
+          const replaced = Boolean(stage && firstStage && stage !== firstStage);
+          const removed = Boolean(firstStage && !firstStage.isConnected && !stage);
+          const cleared = evidence.initiallyComplete && count() === "0 / 1 selected";
+          evidence.stageReplaced ||= replaced;
+          evidence.stageRemoved ||= removed;
+          evidence.clearedAfterComplete ||= cleared;
+          if (!evidence.atFirstChange && (replaced || removed || cleared)) evidence.atFirstChange = scope();
+        };
+        const onClick = (event) => {
+          const target = event.target instanceof Element ? event.target.closest('button[data-pool-action="confirm"]') : null;
+          if (!target?.closest(panelSelector)) return;
+          evidence.clickCaptured = true;
+          evidence.sameButton = target === button;
+          evidence.completeAtClick = count() === "1 / 1 selected";
+          evidence.atClick = scope();
+          document.removeEventListener("click", onClick, true);
+        };
+        const observer = new MutationObserver(sample);
+        observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true,
+          attributes: true, attributeFilter: ["data-target-card-choice-action-revision", "data-target-card-pool-ready"] });
+        document.addEventListener("click", onClick, true);
+        let stopped = false;
+        return { clickScope() { return evidence.atClick; }, stop() {
+          if (!stopped) {
+            sample();
+            observer.disconnect();
+            document.removeEventListener("click", onClick, true);
+            stopped = true;
+          }
+          return evidence;
+        } };
+      }, { code, viewer: source.id, instance: fixedScope.instance, epoch: fixedScope.epoch,
+        revision: decision.actionRevision, card: choices[i].id });
+      selectionStage = "confirm-scope";
+      await requireFixedScope();
+      selectionStage = "confirm-click";
+      await confirm.click({ timeout: 3_000 });
+      clickReturned = true;
+      const clickScope = await domProbe.evaluate((probe) => probe.clickScope());
+      selectionStage = "click-scope";
+      if (!clickScope?.present || !clickScope.paired || !clickScope.epochMatches || !clickScope.instanceMatches
+        || !clickScope.viewerMatches || !clickScope.actionMatches || !clickScope.eligibleMatches) {
+        throw new Error("The target scope changed before the confirm click.");
+      }
+      selectionStage = "post-response";
+      await expect.poll(() => Boolean(postResponse), { timeout: 20_000, message: "the choice POST returns" }).toBe(true);
+      expect(postCount, "exactly one choice was sent").toBe(1);
+      expect(postMatches, "the sent choice matches the selected physical card").toBe(true);
+      expect(postResponse.status(), "the choice POST succeeds").toBe(200);
+      selectionStage = "successor-proof";
+      await expect.poll(() => Boolean(proofResponse), { timeout: 20_000, message: "the scoped physical successor is read" }).toBe(true);
+      submission = postResponse;
+      successorResponse = proofResponse;
+    } catch {
+      const domEvidence = domProbe ? await domProbe.evaluate((probe) => probe.stop()).catch(() => null) : null;
+      const latest = await read(source.id).catch(() => null);
+      const ui = await page.evaluate(({ expectedRevision, latestRevision }) => {
+        const stage = document.querySelector(".card-pool-target-stage[data-target-card-choice-action-revision]");
+        const panel = document.querySelector(".card-pool-panel--actor-target-select");
+        const revision = stage?.getAttribute("data-target-card-choice-action-revision");
+        const zone = panel?.querySelector("[data-active-zone]")?.getAttribute("data-active-zone");
+        const count = panel?.querySelector(".card-pool-decision-footer__count")?.textContent?.match(/^(\d+) \/ (\d+) selected$/);
+        return { stagePresent: Boolean(stage), ready: stage?.getAttribute("data-target-card-pool-ready") === "true",
+          revisionMatchesExpected: Boolean(revision && revision === expectedRevision),
+          revisionMatchesLatest: Boolean(revision && revision === latestRevision),
+          zone: ["hand", "equipment", "judgement"].includes(zone ?? "") ? zone : null,
+          selected: count ? Number(count[1]) : null,
+          confirmEnabled: Boolean(panel?.querySelector("button.primary:not(:disabled)")) };
+      }, { expectedRevision: decision.actionRevision, latestRevision: latest?.actionRevision }).catch(() => null);
+      throw new Error(`Public target ${selectionStage} diagnostic: ${JSON.stringify({ ui, recentReads, domEvidence,
+        clickReturned, postCount, postMatches, postStatus: postResponse?.status() ?? null, proofSeen: Boolean(proofResponse),
+        sameRevision: Boolean(latest && latest.actionRevision === decision.actionRevision),
+        sameRoot: Boolean(latest && latest.presentationSnapshot?.rootAction?.rootEventId === root.rootEventId),
+        ownsDecision: latest?.currentAction?.kind === "target_card",
+        choiceEligible: Boolean(latest?.currentAction?.targetCardSelection?.eligibleKeys?.includes(choices[i].id)) })}`);
+    } finally {
+      if (domProbe) {
+        await domProbe.evaluate((probe) => probe.stop()).catch(() => {});
+        await domProbe.dispose().catch(() => {});
+      }
+      page.off("request", observeRequest);
+      page.off("response", observeRead);
+    }
+    expect(submission.ok(), "the public choice is accepted").toBe(true);
+    expect(JSON.parse(submission.request().postData() ?? "{}")).toMatchObject({
+      action: "choose_target_card", targetCardZone: zone, targetCardId: choices[i].id,
+    });
+    const headers = await successorResponse.allHeaders();
+    expect(headers["x-wtk-read-mode"] === "v1" && headers["x-wtk-room-instance"] === instance && Number(headers["x-wtk-server-now"]) > 0,
+      "the full authorized successor uses the same instance and a server clock").toBe(true);
+    const successor = await successorResponse.json();
+    const proof = (i === 0 ? successor.presentationSnapshot.dismantleSettlements : successor.presentationSnapshot.stealSettlements)
+      .find((entry) => entry.rootEventId === root.rootEventId);
+    expect(proof).toMatchObject({
+      semantics: "PROVEN", sourceId: source.id, targetId: target.id, sourceZone: zone,
+      destinationZone: i === 0 ? "discard" : "hand", destinationOwnerId: i === 0 ? null : source.id,
+      affectedCardFace: { id: choices[i].id },
+    });
+    expect(successor.myHand.some((card) => card.id === choices[i].id)).toBe(i === 1);
+    const observer = await read(target.id);
+    const ownReceipts = successor.timeline.filter((event) => event.privateHandTransfer?.rootEventId === root.rootEventId);
+    const observerReceipts = observer.timeline.filter((event) => event.privateHandTransfer?.rootEventId === root.rootEventId);
+    expect(ownReceipts.length).toBe(i === 1 ? 1 : 0);
+    expect(observerReceipts.length).toBe(0);
+    expect(JSON.stringify({ players: successor.players, presentation: successor.presentationSnapshot }).includes(attack.id),
+      "the unplayed private Attack is absent from public presentation").toBe(false);
+    await expect(page.locator(`[data-hand-card-id="${attack.id}"] .game-card`)).toBeVisible();
+    const endTurn = page.locator('[data-console-surface="local-operation"] button.end');
+    await expect(endTurn).toBeEnabled({ timeout: 20_000 });
+    await expect(endTurn).not.toHaveAttribute("data-next-operation-commit-block-reason", "current-operation-presentation-pending");
+  }
+  } finally {
+    alignmentStage = null;
+    page.off("response", observeAlignmentRead);
+  }
+
+  await test.step("Continue with the original Attack", () =>
+    playCardThroughPage(page, attack.id, target.name, { confirmTimeout: 20_000 }));
+  await expect.poll(async () => {
+    const view = await read(target.id);
+    return view.currentAction?.legalActions.includes("decline_response") ?? false;
+  }, { message: "the original Attack reaches the target's response" }).toBe(true);
+  const response = await read(target.id);
+  await actAs(response, "decline_response");
+  await expect.poll(async () => (await read(target.id)).players.find((player) => player.id === target.id).hp,
+    { message: "the original Attack resolves against the selected target" }).toBe(targetView.players.find((player) => player.id === target.id).hp - 1);
 });
