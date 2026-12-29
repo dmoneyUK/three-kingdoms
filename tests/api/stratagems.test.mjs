@@ -14,7 +14,7 @@ import {
 
 const registerProtectedStratagemTest = process.env.GAME_TEST_PROFILE === "bot-runtime" ? test : () => {};
 
-async function createProtectedStratagemFixture(name, { presetId = "custom", handsBySeat, heroBySeat = {}, heroByRole = { Lord: "cao-cao" } } = {}) {
+async function createProtectedStratagemFixture(name, { presetId = "custom", handsBySeat, heroBySeat = {}, heroByRole = { Lord: "cao-cao" }, exactHeroByRole = false } = {}) {
   const createdResponse = await fetch(`${baseUrl}/__test/canonical`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ action: "create-protected-lobby", hostName: name }),
@@ -40,14 +40,21 @@ async function createProtectedStratagemFixture(name, { presetId = "custom", hand
   for (let guard = 0; view.status === "heroes" && guard < 4; guard += 1) {
     const actor = view.players.find((player) => player.id === view.currentAction?.actorId);
     assert.ok(actor, "the room identifies the current legal hero selector");
-    const preferred = heroBySeat[actor.seat] ?? heroByRole[actor.role] ?? preferredBySeat[actor.seat];
-    const hero = view.myHeroOptions.find((option) => option.id === preferred && !chosenHeroes.has(option.id))
-      ?? view.myHeroOptions.find((option) => option.id !== "huang-yueying" && !chosenHeroes.has(option.id));
+    const selectorView = exactHeroByRole ? await state(code, token, false, actor.id) : null;
+    if (selectorView) assert.ok(selectorView.status === 200 && selectorView.data.meId === actor.id,
+      "the test controller can view the actual current selector");
+    const preferred = exactHeroByRole ? heroByRole[selectorView.data.myRole]
+      : heroBySeat[actor.seat] ?? heroByRole[actor.role] ?? preferredBySeat[actor.seat];
+    const options = selectorView?.data.myHeroOptions ?? view.myHeroOptions;
+    const hero = options.find((option) => option.id === preferred && !chosenHeroes.has(option.id))
+      ?? (exactHeroByRole ? null : options.find((option) => option.id !== "huang-yueying" && !chosenHeroes.has(option.id)));
     assert.ok(hero, "the controller receives an unselected legal hero option");
     chosenHeroes.add(hero.id);
     response = await request("choose_hero", { code, token, heroId: hero.id });
     assert.equal(response.status, 200, "the normal protected hero endpoint accepts the current selection");
     view = response.data.room;
+    if (exactHeroByRole) assert.ok(view.players.find(player => player.id === actor.id)?.hero === preferred,
+      "the selected Hero matches the actual role assignment");
   }
   assert.equal(view.status, "playing", "the protected game reaches its real first turn");
   const roomId = query(`SELECT id FROM rooms WHERE code=${quote(code)}`);
@@ -3318,6 +3325,26 @@ registerProtectedStratagemTest("FND-PORT-03F1 protected paid reactions preserve 
     return column === "phase" ? value : JSON.parse(value);
   };
   const playerValue = (player, column) => JSON.parse(query(`SELECT COALESCE(${column},'null') FROM players WHERE id=${quote(player.id)}`));
+  const heroesFor = lord => ({ Lord: lord, Loyalist: "xiahou-dun", Rebel: "cao-cao", Spy: "sun-quan" });
+  const playCard = async (game, actor, card, target, stage) => {
+    const before = {
+      phasePlay: roomValue(game, "phase") === "play",
+      sourceTurn: query(`SELECT turn_seat=${actor.seat} FROM rooms WHERE id=${quote(game.roomId)}`) === "1",
+      sourceAlive: query(`SELECT alive=1 FROM players WHERE id=${quote(actor.id)}`) === "1",
+      targetAlive: !target || query(`SELECT alive=1 FROM players WHERE id=${quote(target.id)}`) === "1",
+      cardInHand: Boolean(card && playerValue(actor, "hand_json").some(c => c.id === card.id)),
+    };
+    assert.ok(Object.values(before).every(Boolean), JSON.stringify({ stage: `${stage}_before`, ...before }));
+    const result = await send(game, "play_card", { cardId: card.id, ...(target ? { targetId: target.id } : {}) }, actor);
+    const error = result.data?.error;
+    const category = error === "Wait for your turn." ? "turn"
+      : error === "Draw before playing a card." ? "phase"
+      : error === "You may play only one Attack per turn." ? "attack_limit"
+      : typeof error === "string" && /^Every target must be within your current Attack Range of \d+\.$/.test(error) ? "range"
+      : error === "One or more selected characters cannot be targeted by Attack." || error === "That card cannot target this character." ? "target"
+      : "other";
+    assert.equal(result.status, 200, JSON.stringify({ stage, category, ...before }));
+  };
   const control = game => JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
     'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through)
     FROM canonical_room_control WHERE room_uuid=${quote(game.roomId)}`));
@@ -3347,7 +3374,14 @@ registerProtectedStratagemTest("FND-PORT-03F1 protected paid reactions preserve 
       await new Promise(resolve => setTimeout(resolve, 75));
     assert.equal(query(`SELECT phase='draw' AND turn_seat=${nextSeat} FROM rooms WHERE id=${quote(game.roomId)}`), "1", "the next real turn begins");
     const next = game.view.players.find(p => p.seat === nextSeat);
-    assert.equal((await send(game, "draw", {}, next)).status, 200);
+    const drawn = await send(game, "draw", {}, next);
+    assert.equal(drawn.status, 200, "the next seat completes its real Draw Phase");
+    const ready = {
+      phasePlay: drawn.data?.room?.phase === "play" && roomValue(game, "phase") === "play",
+      sourceTurn: query(`SELECT turn_seat=${nextSeat} FROM rooms WHERE id=${quote(game.roomId)}`) === "1",
+      sourceAlive: query(`SELECT alive=1 FROM players WHERE id=${quote(next.id)}`) === "1",
+    };
+    assert.ok(Object.values(ready).every(Boolean), JSON.stringify({ stage: "after_draw", ...ready }));
     return next;
   };
   const assertReceipt = (before, after, projections) => {
@@ -3363,17 +3397,17 @@ registerProtectedStratagemTest("FND-PORT-03F1 protected paid reactions preserve 
   for (const [kind, use] of [["Dismantle", true], ["Steal", false]]) {
     const gear = ["ZhugeCrossbow", "BlueSteelSword", "YinYangSwords", "GreenDragonBlade"];
     const handsBySeat = Object.fromEntries(gear.map((g, seat) => [seat, [g, kind, "Attack", "Dodge"]]));
-    const game = await createProtectedStratagemFixture("Daredevil", { handsBySeat, heroByRole: { Lord: "sun-shangxiang" } });
+    const game = await createProtectedStratagemFixture("Daredevil", { handsBySeat, heroByRole: heroesFor("sun-shangxiang"), exactHeroByRole: true });
     const sun = game.view.players.find(p => p.role === "Lord");
     const drawn = await drawProtectedCurrentActor(game);
     const equipment = drawn.myHand.find(c => c.kind === gear[sun.seat]);
     assert.ok(equipment);
-    assert.equal((await send(game, "play_card", { cardId: equipment.id }, sun)).status, 200);
+    await playCard(game, sun, equipment, null, "equipment");
     const source = await end(game, sun);
     const root = playerValue(source, "hand_json").find(c => c.kind === kind);
     assert.ok(root);
     const inventory = protectedRoomCardIds(game.roomId);
-    assert.equal((await send(game, "play_card", { cardId: root.id, targetId: sun.id }, source)).status, 200);
+    await playCard(game, source, root, sun, kind === "Dismantle" ? "dismantle" : "steal");
     await settle(game);
     assert.equal(roomValue(game, "pending_json")?.kind, "target_card");
     assert.equal((await send(game, "choose_target_card", { targetCardZone: "equipment", targetCardId: equipment.id }, source)).status, 200);
@@ -3385,7 +3419,7 @@ registerProtectedStratagemTest("FND-PORT-03F1 protected paid reactions preserve 
     assert.deepEqual(playerValue(sun, "hand_json"), use ? [...hand, ...deck.slice(0, 2)] : hand);
     assert.equal(roomValue(game, "pending_json"), null);
     assert.equal(roomValue(game, "phase"), "play");
-    assertReceipt(before, control(game), Number(use));
+    assertReceipt(before, control(game), 1);
     assert.equal((await send(game, use ? "trigger" : "decline_trigger",
       use ? { providerId: "sun_shangxiang_daredevil" } : {}, sun)).status, 409);
     assertClean(game, inventory);
@@ -3393,12 +3427,12 @@ registerProtectedStratagemTest("FND-PORT-03F1 protected paid reactions preserve 
   {
     const handsBySeat = { 0: ["DrawTwo", "Attack", "Dodge"], 1: ["DrawTwo", "Attack", "Dodge"],
       2: ["DrawTwo", "Attack", "Dodge"], 3: ["DrawTwo", "Attack", "Dodge"] };
-    const game = await createProtectedStratagemFixture("Cultivation", { handsBySeat, heroByRole: { Lord: "huang-yueying" } });
+    const game = await createProtectedStratagemFixture("Cultivation", { handsBySeat, heroByRole: heroesFor("huang-yueying"), exactHeroByRole: true });
     const drawn = await drawProtectedCurrentActor(game), actor = drawn.actor;
     const root = drawn.myHand.find(c => c.kind === "DrawTwo");
     assert.ok(root);
     const inventory = protectedRoomCardIds(game.roomId);
-    assert.equal((await send(game, "play_card", { cardId: root.id }, actor)).status, 200);
+    await playCard(game, actor, root, null, "cultivation");
     assert.equal(roomValue(game, "pending_json")?.event, "stratagem_used");
     const top = roomValue(game, "deck_json")[0];
     const beforeHand = playerValue(actor, "hand_json");
@@ -3413,25 +3447,31 @@ registerProtectedStratagemTest("FND-PORT-03F1 protected paid reactions preserve 
   }
   {
     const handsBySeat = { 0: ["Attack", "Dodge"], 1: ["Attack", "Dodge"], 2: ["Attack", "Dodge"], 3: ["Attack", "Dodge"] };
-    const game = await createProtectedStratagemFixture("Retaliation", { handsBySeat, heroByRole: { Lord: "simayi" } });
+    const game = await createProtectedStratagemFixture("Retaliation", { handsBySeat,
+      heroByRole: heroesFor("simayi"), exactHeroByRole: true });
     const drawn = await drawProtectedCurrentActor(game), sima = drawn.actor;
     const source = await end(game, sima);
     const attack = playerValue(source, "hand_json").find(c => c.kind === "Attack");
     assert.ok(attack);
     const inventory = protectedRoomCardIds(game.roomId);
-    assert.equal((await send(game, "play_card", { cardId: attack.id, targetId: sima.id }, source)).status, 200);
+    await playCard(game, source, attack, sima, "attack");
     const hp = Number(query(`SELECT hp FROM players WHERE id=${quote(sima.id)}`));
     assert.equal((await send(game, "decline_response", {}, sima)).status, 200);
     assert.equal(Number(query(`SELECT hp FROM players WHERE id=${quote(sima.id)}`)), hp - 1);
     assert.equal(roomValue(game, "pending_json")?.event, "damage_suffered");
     const sourceHand = playerValue(source, "hand_json"), simaHand = playerValue(sima, "hand_json");
     const before = control(game);
+    const turn = () => query(`SELECT json_object('seat',turn_seat,'epoch',turn_epoch) FROM rooms WHERE id=${quote(game.roomId)}`);
+    const beforeTurn = turn();
+    assert.equal(JSON.parse(beforeTurn).seat, source.seat, "the original source owns the turn");
     const view = (await state(game.code, game.token, false, sima.id)).data;
     assert.equal(JSON.stringify(view.currentAction.triggerOptions).includes(sourceHand[0].id), false, "the hidden card remains private");
     assert.equal((await send(game, "trigger", { providerId: "sima_yi_fankui", cardKeys: ["hand:0"] }, sima)).status, 200);
     assert.deepEqual(playerValue(source, "hand_json"), sourceHand.slice(1));
     assert.deepEqual(playerValue(sima, "hand_json"), [...simaHand, sourceHand[0]]);
-    assert.equal(roomValue(game, "phase"), "play");
+    assert.equal(roomValue(game, "phase"), "play-struck", "the ordinary Attack has been used this turn");
+    assert.equal(roomValue(game, "pending_json"), null, "Retaliation settles its pending choice");
+    assert.equal(turn(), beforeTurn, "the original source retains the same turn and epoch");
     assertReceipt(before, control(game), 1);
     assertClean(game, inventory);
   }
