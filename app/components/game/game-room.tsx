@@ -36,7 +36,7 @@ import type { CardEvent, CardGroupEvent, GameEvent, Room } from "../../room-sess
 import { projectAttackDodgeResponseDisplay } from "../../presentation/projection/attack-dodge";
 import { projectDuelExchangeDisplayCandidate, projectLustDuelExchangeDisplayCandidate, type DuelSerpentFrameEvidence, type LustCostFrameProjection, type PublicPlayerIdentity } from "../../presentation/projection/duel";
 import { buildDuelNegationPublicAction, buildSingleTargetNegationPublicAction, canProjectSingleTargetReactionStage, deriveSingleTargetNegationNarration, finalizePublicNegationNarration, projectDuelNegationProofCandidate, projectProvenDuelNegationSettlement, projectSingleTargetNegationProofCandidates, projectSingleTargetNegationResponses, projectSingleTargetNegationSettlement, singleTargetNegationActionKey as projectSingleTargetNegationActionKey } from "../../presentation/projection/negation";
-import { deriveGroupTargetNegationNarration, deriveHarvestPublicNarration, projectBumperHarvestRootCandidate, projectBumperHarvestSettlementCandidate, projectGroupSettlementCandidate, projectGroupTargetBranchCandidate, projectHalberdOrderedRootCandidate, projectHarvestEffectRecipient, projectOathSimultaneousRootCandidate } from "../../presentation/projection/group-harvest";
+import { deriveGroupTargetNegationNarration, deriveHarvestPublicNarration, projectBumperHarvestRootCandidate, projectBumperHarvestSettlementCandidate, projectGroupSettlementCandidate, projectGroupTargetBranchCandidate, projectHalberdOrderedRootCandidate, projectHarvestEffectRecipient, projectOathRecoveryCandidate, projectOathSimultaneousRootCandidate } from "../../presentation/projection/group-harvest";
 import { cardAcquisitionDisplayAction, cardAcquisitionSettlementCandidate, freshCardAcquisitionSettlements } from "../../presentation/projection/acquisition";
 import { cardAcquisitionNarration, currentPrivateAcquisitionParticipantResult, privateAcquisitionParticipantBeforeExpiry } from "../../presentation/projection/private-acquisition";
 import { attackHitSettlementCandidate as projectAttackHitSettlementCandidate, dismantleSettlementCandidate as projectDismantleSettlementCandidate, fanjianSettlementNarration as projectFanjianSettlementNarration, skillEffectActionCandidate as projectSkillEffectActionCandidate, skillEffectSettlementCandidate as projectSkillEffectSettlementCandidate } from "../../presentation/projection/settlement-candidates";
@@ -3555,6 +3555,11 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
     timeline: publicProjectionTimeline,
     players: publicProjectionPlayers,
   });
+  const oathRecoveryCandidate = projectOathRecoveryCandidate({
+    snapshot: room.presentationSnapshot ?? null,
+    timeline: publicProjectionTimeline,
+    players: publicProjectionPlayers,
+  });
   const snapshotInteraction = room.presentationSnapshot?.interaction ?? null;
   const bumperHarvestRootCandidate = projectBumperHarvestRootCandidate({
     progress: clientPresentation.bumperHarvestProgress ?? room.presentationSnapshot?.bumperHarvestProgress ?? null,
@@ -3786,7 +3791,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
   });
   const rootActionEvents = rootAction ? room.timeline.filter((event) => event.id === rootAction.rootEventId) : [];
   const rootActionEvent = rootAction ? rootActionEvents.length === 1 ? rootActionEvents[0] : null
-    : oathSimultaneousRootCandidate?.rootEvent ?? bumperHarvestRootCandidate?.rootEvent ?? halberdOrderedRootCandidate?.rootEvent ?? groupTargetBranchCandidate?.rootEvent ?? skillEffectActionCandidate?.rootEvent ?? skillEffectSettlementCandidate?.rootEvent ?? dismantleSettlementCandidate?.rootEvent ?? stealSettlementCandidate?.rootEvent ?? attackHitSettlementCandidate?.rootEvent ?? duelExchangeDisplayCandidate?.rootEvent ?? attackDodgeDisplayCandidate?.rootEvent ?? singleTargetNegationProofCandidate?.rootEvent ?? groupSettlementCandidate?.rootEvent ?? null;
+    : (oathRecoveryCandidate?.latest ? oathRecoveryCandidate.root : null) ?? oathSimultaneousRootCandidate?.rootEvent ?? bumperHarvestRootCandidate?.rootEvent ?? halberdOrderedRootCandidate?.rootEvent ?? groupTargetBranchCandidate?.rootEvent ?? skillEffectActionCandidate?.rootEvent ?? skillEffectSettlementCandidate?.rootEvent ?? dismantleSettlementCandidate?.rootEvent ?? stealSettlementCandidate?.rootEvent ?? attackHitSettlementCandidate?.rootEvent ?? duelExchangeDisplayCandidate?.rootEvent ?? attackDodgeDisplayCandidate?.rootEvent ?? singleTargetNegationProofCandidate?.rootEvent ?? groupSettlementCandidate?.rootEvent ?? null;
   const serpentSpearFrameProjection = projectRootSerpentSpearFrames({
     rootAction: rootAction ?? null,
     rootActionEvent: rootActionEvent ?? null,
@@ -3822,7 +3827,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
       && rootActionEvent.playedAs === (rootAction.action === "ATTACK" && "playedAs" in rootAction ? rootAction.playedAs : undefined))
       || rootActionMatchesAmbushmentProof || rootActionMatchesCaptivatingProof)
     ? rootActionEvent.card : null;
-  const selfTargetCandidates = rootAction || oathSimultaneousRootCandidate || bumperHarvestRootCandidate || halberdOrderedRootCandidate || groupTargetBranchCandidate || skillEffectActionCandidate || skillEffectSettlementCandidate || dismantleSettlementCandidate || stealSettlementCandidate || attackHitSettlementCandidate || duelExchangeDisplayCandidate || attackDodgeDisplayCandidate || singleTargetNegationProofCandidate || groupSettlementCandidate ? [] : (clientPresentation.selfTargetActions ?? []).flatMap((action) => {
+  const selfTargetCandidates = rootAction || oathSimultaneousRootCandidate || oathRecoveryCandidate?.latest || bumperHarvestRootCandidate || halberdOrderedRootCandidate || groupTargetBranchCandidate || skillEffectActionCandidate || skillEffectSettlementCandidate || dismantleSettlementCandidate || stealSettlementCandidate || attackHitSettlementCandidate || duelExchangeDisplayCandidate || attackDodgeDisplayCandidate || singleTargetNegationProofCandidate || groupSettlementCandidate ? [] : (clientPresentation.selfTargetActions ?? []).flatMap((action) => {
     const event = room.timeline.find((candidate) => candidate.id === action.rootEventId);
     if (!event || event.type !== "card" || event.action !== "play" || event.presentation === false
       || event.resolutionId !== action.resolutionId || event.card.kind !== action.cardKind
@@ -4168,6 +4173,7 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
     groupSettlement: groupSettlementCandidate,
     bumperHarvestSettlement: bumperHarvestSettlementCandidate,
     oathRoot: oathSimultaneousRootCandidate,
+    oathRecovery: oathRecoveryCandidate,
     bumperHarvestRoot: bumperHarvestRootCandidate,
     halberdRoot: halberdOrderedRootCandidate,
     groupTargetBranch: groupTargetBranchCandidate,
@@ -4685,6 +4691,8 @@ export function GameRoom({ room, roomSessionStore, sessionEpoch = 0, sessionInst
       narration: publicInteractionNarration,
       effectFrameOwnsInteractionRoot: publicEffectFrameOwnsRoot,
     }),
+    ...(oathRecoveryCandidate?.latest && selectedPublicCardAction.publicInteractionNarration?.eventId === oathRecoveryCandidate.fact.eventId
+      ? { publicInteractionNarration: selectedPublicCardAction.publicInteractionNarration, suppressAnnouncement: false } : {}),
     ...(duelAwarePublicNegationNarration ? { publicNegationNarration: duelAwarePublicNegationNarration, suppressAnnouncement: false } : {}),
     ...(attackConversionFrameCandidate ? {
       cardLabel: attackConversionFrameCandidate.spec.title,

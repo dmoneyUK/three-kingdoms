@@ -20,8 +20,11 @@ import {
   projectGroupTargetBranchCandidate,
   projectHalberdOrderedRootCandidate,
   projectHarvestEffectRecipient,
+  projectOathRecoveryCandidate,
   projectOathSimultaneousRootCandidate,
 } from "../app/presentation/projection/group-harvest.ts";
+import { buildPreAcquisitionPublicAction, selectPreAcquisitionPublicAction } from "../app/presentation/projection/public-action.ts";
+import { isLocalOathNegation, isLocalOathSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { verifiedAmbushmentConversionFrameForEvent } from "../app/presentation/proofs/hero-skill-proofs.ts";
 
 const playerList = [
@@ -238,6 +241,65 @@ function oathFixture(depth = 1) {
     },
   };
 }
+
+test("D2 Oath committed recovery binds the original root and simultaneous recipients", () => {
+  const fixture = oathFixture(0);
+  fixture.scope.activeFrameId = fixture.scope.rootFrameId;
+  fixture.chain.frameId = fixture.scope.rootFrameId;
+  const identity = { interactionId: fixture.scope.interactionId, rootFrameId: fixture.scope.rootFrameId,
+    checkpointId: "recovery-checkpoint", presentationRevision: 7 };
+  const ids = ["target-two", "target"];
+  const outcome = { semantics: "PROVEN", visibility: "PUBLIC", eventId: "oath-result", identity,
+    order: 2, rootEventId: fixture.rootEvent.id, frameId: identity.rootFrameId, category: "EFFECT_APPLIED",
+    actorId: "source", affectedPlayerIds: ids, source: { kind: "card", label: "Oath of the Peach Garden" },
+    changes: ids.map(playerId => ({ kind: "HP_RECOVERED", playerId, amount: 1 })) };
+  const fact = { ...outcome, committedOutcome: outcome };
+  const result = { type: "message", id: outcome.eventId, resolutionId: fixture.rootEvent.resolutionId,
+    publicSequence: 2, finalResult: true, publicFact: { semantics: "PROVEN", visibility: "PUBLIC",
+      category: outcome.category, rootEventId: outcome.rootEventId, frameId: outcome.frameId, actorId: "source",
+      affectedPlayerIds: ids, committedIdentity: identity, committedOutcome: { source: outcome.source, changes: outcome.changes } } };
+  fixture.rootEvent.publicSequence = 1;
+  const players = fixture.input.players.map((player, seat) => ({ ...player, seat, alive: true, isBot: false, isTestPlayer: false }));
+  const snapshot = { publicEventFacts: [], retainedPublicEventFacts: [fact] };
+  const timeline = [fixture.rootEvent, result];
+  const projection = projectOathRecoveryCandidate({ snapshot, timeline, players });
+  assert.ok(projection);
+  assert.deepEqual(projection.recipientIds, ids); // The proof order is not seat order.
+  assert.equal(projection.latest, true);
+  const plan = selectPreAcquisitionPublicAction({ oathRecovery: projection });
+  const action = buildPreAcquisitionPublicAction(plan, { roomCode: "ROOM", seenEventIds: new Set() });
+  assert.equal(action.rootEventId, fixture.rootEvent.id);
+  assert.equal(action.settlement, undefined); // No fabricated group settlement.
+  assert.equal(action.publicInteractionNarration.eventId, result.id);
+  assert.match(action.publicInteractionNarration.headline, /Target Two/);
+  const badFrame = structuredClone(timeline);
+  badFrame[1].publicFact.frameId = "other-frame";
+  assert.equal(projectOathRecoveryCandidate({ snapshot, timeline: badFrame, players }), null);
+  const badRecipients = structuredClone(timeline);
+  badRecipients[1].publicFact.committedOutcome.changes[0].playerId = "source";
+  assert.equal(projectOathRecoveryCandidate({ snapshot, timeline: badRecipients, players }), null);
+
+  const before = { code: "ROOM", meId: "source", status: "playing", phase: "response", turnSeat: 0,
+    actionRevision: "before", players, timeline, timelineHistory: timeline,
+    presentationSnapshot: { ...snapshot, oathRecipientScope: fixture.scope, reactionChain: fixture.chain,
+      interaction: { semantics: "PROVEN", stage: "NEGATION", sourceId: "source", interactionId: fixture.scope.interactionId,
+        rootFrameId: fixture.scope.rootFrameId, activeFrameId: fixture.scope.rootFrameId, checkpointId: fixture.scope.checkpointId,
+        presentationRevision: fixture.scope.presentationRevision } } };
+  const after = { ...before, phase: "play-struck", isMyTurn: true, actionRevision: "after",
+    currentAction: { kind: "turn", actorId: "source" }, presentationSnapshot: snapshot };
+  const priorDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { body: { dataset: { wtkLocalRoomRead: "v1" } } } });
+  try {
+    assert.equal(isLocalOathNegation(before), true);
+    assert.equal(isLocalOathSuccessor(before, after), true);
+    assert.equal(isLocalOathSuccessor(before, { ...after, meId: "target" }), false);
+    assert.equal(isLocalOathSuccessor({ ...before, presentationSnapshot: { ...before.presentationSnapshot,
+      oathRecipientScope: { ...fixture.scope, recipientIds: ["target"] } } }, after), false);
+  } finally {
+    if (priorDocument) Object.defineProperty(globalThis, "document", priorDocument);
+    else delete globalThis.document;
+  }
+});
 
 test("D2 Oath projection retains recipient order and committed Negation actor/card identity", () => {
   const fixture = oathFixture(2);
