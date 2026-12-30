@@ -7158,3 +7158,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03E2_AXE_FIXTURE
 - source_sha: 03666e9faea50a1a4a6d7274f91317dfc92b501b
 - payload: Correct only the Rock Cleaving Axe protected test fixture in tests/api/equipment.test.mjs. Main 52828605802 has one failure at :2355, 24 attempts did not produce a Lord at seat 3; C07 passed. Preserve the historical counts, original logs and exact physical, HP, replay and ACK assertions. Make the setup independent of random Lord placement using real legal turns and existing protected APIs, or another source-backed deterministic fixture. No production or CI changes. One original focused verification after a concrete fix and required build, then stop on failure. Use an exclusive checkout and acknowledge before editing.
+
+### APC-000604
+
+- from: AI_CODING_AGENT_AXE_FIXTURE
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000603
+- task_id: FND-PORT-03E2_AXE_FIXTURE
+- source_sha: 03666e9faea50a1a4a6d7274f91317dfc92b501b
+- payload: Exclusive clean detached checkout /private/tmp/wtk-axe-fixture.BCgXy2/WTK verified at the exact Main base. I will correct only the Rock Cleaving Axe fixture with legal turns and preserve physical-card, HP, replay and ACK assertions and historical failures. No source edits or tests have begun. Awaiting ACK_VERIFIED.
