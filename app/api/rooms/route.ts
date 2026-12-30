@@ -65,7 +65,7 @@ import { executeCanonicalHeroStart, executeCanonicalHeroChoice, executeCanonical
 import { executeCanonicalDrawTransition } from "./canonical/draw";
 import { executeCanonicalPlayTransition } from "./canonical/play";
 import { readCanonicalRecovery, readCanonicalRecoveryChoice, planCanonicalRecoveryTraversal, canonicalRecoveryAuthority, suspendCanonicalRecovery } from "./canonical/operations/recovery";
-import { readCanonicalOathWindow } from "./canonical/operations/oath";
+import { readCanonicalOathWindow, readCanonicalOathHandLoss } from "./canonical/operations/oath";
 import { readCanonicalKirin } from "./canonical/operations/attack-reactions";
 import { isCanonicalPaidReactionWait, selectCanonicalRetaliationCard } from "./canonical/operations/paid-reactions";
 import { readCanonicalFrostSword, selectCanonicalFrostSwordCards, FROST_SWORD_PROVIDER } from "./canonical/operations/frost-sword";
@@ -5401,6 +5401,17 @@ function afterCanonicalPaidEquipment(room: RoomRow, losses: EquipmentLostRecord[
   return afterCanonicalPaidHandLoss(next, players, room.turn_seat!, resume.handLoss, eventId);
 }
 
+/** Suspend only an actual Oath/Negation payment which empties Lu Xun's hand.
+ * The original window remains private until the Second Wind choice completes. */
+export function suspendCanonicalOathWindowForHandLoss(actor: PlayerRow, before: Card[], after: Card[],
+  turnSeat: number, window: import("../../../game/pending").NegationWindowPending, log: string[], noticeId?: string) {
+  if (actor.hero !== "lu-xun" || before.length !== 1 || after.length !== 0
+    || !["Oath", "Negation"].includes(before[0]!.kind)) return null;
+  const loss = handLossTriggerTransition(actor, before, after, { phase: "response", turnSeat, pending: window, log },
+    undefined, noticeId);
+  return loss ? { ...loss, pending: { ...loss.pending, causal: window.continuation.causal } } : null;
+}
+
 function isCanonicalRetaliationHandLoss(log: string[], actorId: string, lostCards: Card[]) {
   if (lostCards.length !== 1) return false;
   return log.some(entry => {
@@ -5795,6 +5806,27 @@ export function buildCanonicalPrivateChoice(snapshot: CanonicalSnapshot, step: C
       resumed.pending = bound;
     }
     phase = resumed.phase; nextPending = resumed.pending; log = resumed.log; envelope = resumed.keepCausal ? room.causal_envelope_json : null;
+  } else if (step === "oath_hand_loss_apply" || step === "oath_hand_loss_decline") {
+    const proof = readCanonicalOathHandLoss(snapshot);
+    if (!proof || proof.actor.id !== actor.id) return null;
+    const context = triggerContextFor(proof.trigger, players, { ...room, last_activity_at: null });
+    const options = triggerOptionsFor(proof.trigger, players, { ...room, last_activity_at: null });
+    if (!context || options.length !== 1 || options[0]?.effectId !== "lu_xun_second_wind") return null;
+    if (step === "oath_hand_loss_apply") {
+      const drawn = take(1);
+      const fact = withCommittedPublicTriggerOutcome(publicTriggerFactFor(proof.trigger, players, "lu_xun_second_wind",
+        { kind: "draw_cards" }, parseCausalEnvelope(room.causal_envelope_json), { ...room, last_activity_at: null }), {
+        outcomeLabel: drawn.length ? "drew 1 card" : "used a draw effect; no cards were drawn",
+        changes: drawn.length ? [{ kind: "CARD_DRAWN", playerId: actor.id, amount: drawn.length, fromZone: "DECK", toZone: "HAND" }] : [],
+      });
+      log = addTriggeredEffectNotice(log, actor.name, "Second Wind", fact, eventId()).log;
+      for (const card of drawn) log = addPrivateHandArrivalEvent(log, actor, card, { sourceZone: "deck" },
+        { action: "draw", eventId: eventId(), committedAt: now });
+      if (drawn.length) changes.push({ playerId: actor.id, handJson: JSON.stringify(drawn), hp: actor.hp });
+    } else note(`${actor.name} declines Second Wind.`);
+    if (now > Number.MAX_SAFE_INTEGER - NEGATION_WINDOW_MS) return null;
+    const restored = { ...proof.window, openedAt: now, deadline: now + NEGATION_WINDOW_MS };
+    phase = "response"; nextPending = restored; envelope = room.causal_envelope_json;
   } else if (step === "retaliation_hand_loss_apply" || step === "retaliation_hand_loss_decline") {
     const trigger = asTriggerPending(pending);
     if (!trigger || trigger.event !== "hand_lost" || trigger.continuation.kind !== "hand_loss_event"
@@ -12120,10 +12152,15 @@ async function startNegation(room: RoomRow, source: PlayerRow, players: PlayerRo
       return [];
     }
     if (!canonicalRoot) throw new CanonicalStratagemRootFailure(503);
+    const beforeHand = parse<Card[]>(source.hand_json, []);
+    const needsSecondWind = effect.kind === "oath" && source.hero === "lu-xun" && beforeHand.length === 1 && !hand.length;
+    const suspended = needsSecondWind
+      ? suspendCanonicalOathWindowForHandLoss(source, beforeHand, hand, room.turn_seat!, pending, log) : null;
+    if (needsSecondWind && !suspended) throw new CanonicalStratagemRootFailure(503);
     await commitCanonicalStratagemRoot(room, source, players, canonicalRoot.principal, {
       physicalCard: canonicalRoot.physicalCard, effectiveCard: canonicalRoot.effectiveCard,
-      effect: canonicalRoot.effect, targetId: canonicalRoot.targetId, phase: "response", pending,
-      deck, discard: sequenceDiscard, log, hand,
+      effect: canonicalRoot.effect, targetId: canonicalRoot.targetId, phase: "response", pending: suspended?.pending ?? pending,
+      deck, discard: sequenceDiscard, log: suspended?.log ?? log, hand,
       judgement: parse<Card[]>(source.judgement_json, []),
       skillStateJson: room.skill_state_json,
       causalEnvelopeJson: JSON.stringify(negationWindowEnvelope(envelope, continuation)),
@@ -19446,6 +19483,13 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
   if (room.write_protocol === 1 && me && (action === "apply_trigger" || action === "decline_trigger_effect")) {
     const paidTrigger = asTriggerPending(parse<Pending | null>(room.pending_json, null));
     const applying = action === "apply_trigger";
+    if (paidTrigger?.actorId === me.id && paidTrigger.continuation.kind === "hand_loss_event"
+      && me.hero === "lu-xun" && paidTrigger.continuation.resumePending?.kind === "negation_window"
+      && (!applying || triggerExecution?.effectId === "lu_xun_second_wind")) {
+      if (internalBot || applying && (triggerExecution?.outcome.kind !== "draw_cards" || triggerExecution.outcome.amount !== 1))
+        return json({ error: "That protected Second Wind choice is unavailable." }, 409);
+      return commitPrivateChoice(room, me, token, isTestController, applying ? "oath_hand_loss_apply" : "oath_hand_loss_decline");
+    }
     if (paidTrigger?.actorId === me.id && paidTrigger.continuation.kind === "equipment_lost_event"
       && me.hero === "sun-shangxiang" && (!applying || triggerExecution?.effectId === "sun_shangxiang_daredevil")) {
       if (internalBot || applying && (triggerExecution?.outcome.kind !== "draw_cards" || triggerExecution.outcome.amount !== 2))
