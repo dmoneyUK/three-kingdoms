@@ -14708,7 +14708,8 @@ async function roomState(
   token?: string,
   includeAttackDodgeDiagnostics = false,
   requestedViewerId?: string | null,
-  readContext?: { credentialHash: string; expectedRoomId?: string | null; readEvidence?: GetRoomReadEvidence | null },
+  readContext?: { credentialHash: string; expectedRoomId?: string | null; readEvidence?: GetRoomReadEvidence | null;
+    omitBotWorkStatusOverlay?: boolean },
 ) {
   const projectionContext = compactProjectionContext(code, token);
   incrementBotRuntimeCounter(projectionContext?.runtimeCounters, "roomStateCalls");
@@ -14730,7 +14731,7 @@ async function roomState(
   const room = snapshot.room;
   const allPlayers = snapshot.players;
   const latestBotWorkStatus = new Map<string, string>();
-  if (allPlayers.some((player) => player.controller_type === "bot")) {
+  if (!readContext?.omitBotWorkStatusOverlay && allPlayers.some((player) => player.controller_type === "bot")) {
     recordGetRoomRead(readContext, "botWork", 1);
     const botWork = await env.DB.prepare(`SELECT bot_id, status FROM (
       SELECT bot_id, status, ROW_NUMBER() OVER (
@@ -22453,7 +22454,10 @@ async function botRuntimeObserverView(code: string, token: string, expectedRoomI
   const progressNamespace = (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
   if (!progressNamespace) return json({ error: "The Bot runtime observer is unavailable." }, 503);
   const progress = await createBotProgressRecovery(progressNamespace).status({ roomId: room.id, roomCode: room.code });
-  const projection = await roomState(code, token, false, undefined, { credentialHash: tokenHash, expectedRoomId: room.id });
+  // The observer never returns players[].botStatus. Keep the full action projection.
+  const projection = await roomState(code, token, false, undefined, {
+    credentialHash: tokenHash, expectedRoomId: room.id, omitBotWorkStatusOverlay: true,
+  });
   if (!projection) return json({ error: "The Test Mode room could not be projected." }, 409);
   const botSeats = players.filter((player) => player.seat >= 0
     && player.controller_type === "bot" && player.is_test_player === 0);
