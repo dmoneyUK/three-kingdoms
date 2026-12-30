@@ -327,3 +327,63 @@ export function readCanonicalExtraJudgementExit(snapshot: CanonicalSnapshot): bo
     && pending.disabledProviderIds.includes("eight_trigrams_dodge")
     && last.message === actor.name + "'s Eight Trigrams has no Judgement card; the Dodge requirement remains.";
 }
+
+/** A successful Luoshen can offer another judgement. Its private arrival and
+ * public repeat notice prove this is the same real turn-start interaction. */
+export function readCanonicalLuoshenRepeat(snapshot: CanonicalSnapshot) {
+  if (!base(snapshot) || snapshot.room.phase !== "response") return null;
+  const pending = object(parse(snapshot.room.pending_json)) as TriggerPending | null;
+  if (pending?.kind !== "trigger" || pending.event !== "turn_start" || pending.continuation?.kind !== "turn_start_event"
+    || pending.resolvedEffectIds?.length || pending.continuation.resolvedEffectIds?.length
+    || !pending.causal || !same(pending.causal, pending.continuation.causal)) return null;
+  const actor = snapshot.players.find(p => p.id === pending.actorId && p.alive === 1 && p.hero === "zhen-ji"
+    && p.seat === snapshot.room.turn_seat && p.id === pending.continuation.playerId);
+  const envelope = parseCausalEnvelope(snapshot.room.causal_envelope_json);
+  const frame = envelope?.frames.find(f => f.frameId === pending.causal!.frameId);
+  const events = judgementLogRecords(snapshot.room.log_json);
+  const last = events?.at(-1);
+  const cards = actor && hand(actor.hand_json);
+  if (!actor || !cards || !envelope || envelope.frames.length !== 1 || envelope.interactionId !== pending.causal.interactionId
+    || envelope.activeFrameId !== pending.causal.frameId || frame?.stage !== "JUDGEMENT"
+    || frame.origin.originSourceId !== actor.id || frame.origin.originEffect !== "luoshen"
+    || frame.current.currentSourceId !== actor.id || frame.current.currentTargetIds.length !== 1
+    || frame.current.currentTargetIds[0] !== actor.id || frame.current.resolvingPlayerId !== actor.id
+    || !last || last.id !== pending.readyAfterEventId || last.message !== actor.name + " may use Godess of Luo River again.") return null;
+  const arrival = events?.findLast(e => {
+    const transfer = object(e.privateHandTransfer);
+    return transfer?.semantics === "PRIVATE_PROVEN" && transfer.recipientId === actor.id && transfer.sourceZone === "judgement"
+      && transfer.interactionId === pending.causal!.interactionId && transfer.frameId === pending.causal!.frameId
+      && cards.some(card => card.id === transfer.cardId);
+  });
+  return arrival ? { actor, pending, envelope } : null;
+}
+
+/** Bind only the real held final card of the active Luoshen judgement.
+ * The checkpoint and public/physical witnesses must agree before a purpose can resume.
+ */
+function readCanonicalExtraJudgementPurpose(snapshot: CanonicalSnapshot) {
+  if (!base(snapshot)) return null;
+  const checkpoint = readPaidCheckpoint(snapshot.room)?.checkpoint;
+  if (!checkpoint || checkpoint.stage !== "judgement_final") return null;
+  const { task } = checkpoint;
+  const { judgement } = task;
+  if (judgement.purpose !== "luoshen" || judgement.resume.kind !== "luoshen"
+    || !judgement.actionRootEventId || checkpoint.rootEventId !== judgement.actionRootEventId
+    || checkpoint.paidEventId !== task.finalEventId || task.decision !== "not_required"
+    || task.finalDestination !== "held" || task.destinationOwnerId !== undefined
+    || !readCanonicalExtraJudgementFinal(snapshot)) return null;
+  const proof = witness(snapshot, judgement, task.finalCard, task.finalEventId);
+  const actor = proof?.target;
+  const frame = proof?.envelope.frames.find(item => item.frameId === judgement.causal?.frameId);
+  if (!actor || actor.alive !== 1 || actor.hero !== "zhen-ji" || actor.seat !== snapshot.room.turn_seat
+    || judgement.resume.playerId !== actor.id || !frame || frame.current.currentSourceId !== actor.id
+    || frame.current.currentEffect !== "luoshen" || frame.current.currentTargetIds.length !== 1
+    || frame.current.currentTargetIds[0] !== actor.id || frame.current.resolvingPlayerId !== actor.id) return null;
+  return { checkpoint, task, judgement, actor };
+}
+
+/** Only Luoshen's exact paid final card may enter the protected purpose continuation. */
+export function readCanonicalLuoshenPurpose(snapshot: CanonicalSnapshot) {
+  const bound = readCanonicalExtraJudgementPurpose(snapshot);
+  return bound && bound.judgement.purpose === "luoshen" && bound.judgement.resume.kind === "luoshen" ? bound : null;
+}
