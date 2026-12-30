@@ -1,9 +1,10 @@
 import { cardDefinition } from "../../../../../game/cards";
 import { CARD_KINDS, type Card } from "../../../../../game/model";
-import type { NegationContinuation } from "../../../../../game/pending";
+import type { NegationContinuation, NegationWindowPending, TriggerPending } from "../../../../../game/pending";
 import { parseCausalEnvelope } from "../../../../../game/presentation-causality";
 import type { CanonicalSnapshot } from "../contracts";
 import { judgementRosterIsHumanOrControlledTest } from "./judgement-checkpoint";
+import { nextAliveSeat, playersInTurnOrder } from "../../../../../game/rules";
 
 function parse(value: string | null): unknown {
   try { return JSON.parse(value ?? "null"); } catch { return undefined; }
@@ -17,6 +18,10 @@ function validCard(value: unknown): value is Card {
   return Boolean(c && Object.keys(c).length === 4 && typeof c.id === "string" && c.id
     && CARD_KINDS.includes(c.kind as Card["kind"]) && ["♥", "♦", "♣", "♠"].includes(String(c.suit))
     && ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"].includes(String(c.rank)));
+}
+function sameCard(value: unknown, card: Card) {
+  return validCard(value) && value.id === card.id && value.kind === card.kind
+    && value.suit === card.suit && value.rank === card.rank;
 }
 
 /** Bind the actual paid Oath to its open Negation frame and physical discard.
@@ -81,4 +86,69 @@ export function readCanonicalOathWindow(snapshot: CanonicalSnapshot, continuatio
     || !Array.isArray(discard) || discard.filter(c => validCard(c) && c.id === root.id && c.kind === root.kind
       && c.suit === root.suit && c.rank === root.rank).length !== 1) return null;
   return { source, root, envelope, causal };
+}
+
+/** A suspended Oath window is private server state. The paid card, notice and
+ * original Oath frame must all agree before it can be resumed. */
+export function readCanonicalOathHandLoss(snapshot: CanonicalSnapshot) {
+  const { room, players, protocol } = snapshot;
+  if (protocol.kind !== "protected" || room.phase !== "response" || room.turn_seat === null
+    || snapshot.submissions.length || snapshot.scratchCount || snapshot.work.length || snapshot.scheduler
+    || !judgementRosterIsHumanOrControlledTest(snapshot)) return null;
+  const raw = record(parse(room.pending_json)), c = record(raw?.continuation);
+  const window = record(c?.resumePending), continuation = record(window?.continuation);
+  if (raw?.kind !== "trigger" || raw.event !== "hand_lost" || typeof raw.actorId !== "string"
+    || raw.deadline !== 0
+    || typeof raw.readyAfterEventId !== "string" || c?.kind !== "hand_loss_event"
+    || c.playerId !== raw.actorId || c.resumePhase !== "response" || c.resumeTurnSeat !== room.turn_seat
+    || Object.hasOwn(c, "canonicalResume") || Object.hasOwn(c, "resumeRecovery")
+    || !Array.isArray(c.lostCards) || c.lostCards.length !== 1 || !validCard(c.lostCards[0])
+    || window?.kind !== "negation_window" || typeof window.windowId !== "string"
+    || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(window.windowId)
+    || !Number.isSafeInteger(window.openedAt) || !Number.isSafeInteger(window.deadline)
+    || (window.deadline as number) !== (window.openedAt as number) + 8000
+    || window.settlement !== undefined || !continuation || continuation.kind !== "negation") return null;
+  const actor = players.find(p => p.id === raw.actorId && p.alive === 1 && p.hero === "lu-xun");
+  if (!actor || (actor.controller_type !== "human" || actor.is_test_player !== 0)
+    && !(room.test_room === 1 && actor.controller_type === "test" && actor.is_test_player === 1)) return null;
+  const hand = actor.hand_json === null ? [] : parse(actor.hand_json);
+  if (!Array.isArray(hand) || hand.length) return null;
+  const typedWindow = window as unknown as NegationWindowPending;
+  const negation = typedWindow.continuation;
+  const proof = readCanonicalOathWindow({ ...snapshot, room: { ...room, pending_json: JSON.stringify(typedWindow) } }, negation);
+  if (!proof || window.causal !== undefined && JSON.stringify(window.causal) !== JSON.stringify(negation.causal)
+    || !Array.isArray(window.seatOrderPlayerIds) || !window.seatOrderPlayerIds.length
+    || new Set(window.seatOrderPlayerIds).size !== window.seatOrderPlayerIds.length
+    || !window.seatOrderPlayerIds.every(id => players.some(p => p.id === id && p.alive === 1))
+    || window.seatOrderPlayerIds.length !== players.filter(p => p.alive === 1).length) return null;
+  if (!negation.causal || JSON.stringify(raw.causal) !== JSON.stringify(negation.causal)) return null;
+  const lost = c.lostCards[0] as Card;
+  if (raw.reason !== `${actor.name} may use Second Wind to draw 1 card, or decline`) return null;
+  if (lost.kind !== "Oath" && lost.kind !== "Negation") return null;
+  if (lost.kind === "Oath" && (proof.source.id !== actor.id || proof.root.id !== lost.id)) return null;
+  if (lost.kind === "Negation" && (negation.latestNegationPlayerId !== actor.id || negation.latestNegationCardId !== lost.id)) return null;
+  const roster = players.map(p => ({ ...p, alive: p.alive === 1 }));
+  const startSeat = lost.kind === "Oath" ? actor.seat : nextAliveSeat(roster, actor.seat);
+  if (window.startSeat !== startSeat || JSON.stringify(window.seatOrderPlayerIds)
+    !== JSON.stringify(playersInTurnOrder(roster, startSeat).map(p => p.id))) return null;
+  const log = parse(room.log_json);
+  if (!Array.isArray(log)) return null;
+  const events = log.flatMap(line => {
+    if (typeof line !== "string" || !/^@(event|card):/.test(line)) return [];
+    const event = record(parse(line.slice(line.indexOf(":") + 1)));
+    return event ? [event] : [];
+  });
+  const notice = events.filter(e => e.id === raw.readyAfterEventId);
+  const paid = events.filter(e => record(e.card)?.id === lost.id && e.action === "play");
+  if (notice.length !== 1 || notice[0]!.message !== `${actor.name} may use Second Wind to draw 1 card, or decline.`
+    || paid.length !== 1 || paid[0]!.player !== actor.name || paid[0]!.presentation !== true
+    || !sameCard(paid[0]!.card, lost)
+    || paid[0]!.resolutionId !== negation.rootResolutionId) return null;
+  if (lost.kind === "Oath" ? paid[0]!.id !== negation.rootEventId
+    : record(paid[0]!.publicFact)?.category !== "CARD_PLAYED"
+      || record(paid[0]!.publicFact)?.rootEventId !== negation.rootEventId
+      || record(paid[0]!.publicFact)?.frameId !== negation.causal?.frameId) return null;
+  const discard = parse(room.discard_json);
+  if (!Array.isArray(discard) || discard.filter(card => sameCard(card, lost)).length !== 1) return null;
+  return { actor, window: typedWindow, trigger: raw as unknown as TriggerPending, lost };
 }
