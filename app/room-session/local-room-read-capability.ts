@@ -491,7 +491,22 @@ export function isLocalGreenDragonSuccessor(current: Room | null, candidate: Roo
   return hits.length === 1 && facts.length === 1;
 }
 
-/** Only the ordinary, physical Attack and the viewer's offered hand-cost choice. */
+/** Resolve the offered physical card in the viewer's Hand or Weapon slot. */
+function localDeflectionPayment(room: Room, cardId: string) {
+  const owners = room.players.filter((player) => player.id === room.meId && player.alive);
+  if (owners.length !== 1) return null;
+  const owner = owners[0];
+  const hand = room.myHand.filter((card) => card.id === cardId);
+  const equipment = room.players.flatMap((player) => player.equipmentCards
+    .filter((card) => card.id === cardId).map((card) => ({ playerId: player.id, card })));
+  if (hand.length === 1 && equipment.length === 0) return { zone: "hand" as const, card: hand[0] };
+  if (hand.length || equipment.length !== 1 || equipment[0].playerId !== owner.id
+    || cardDefinition(equipment[0].card.kind)?.equipmentSlot !== "weapon"
+    || owner.equipmentCards.filter((card) => cardDefinition(card.kind)?.equipmentSlot === "weapon").length !== 1) return null;
+  return { zone: "equipment" as const, card: equipment[0].card };
+}
+
+/** Only the ordinary, physical Attack and the viewer's offered Deflection choice. */
 function localDeflectionChoice(room: Room | null) {
   if (!localReadEnabled() || room?.status !== "playing" || room.phase !== "response" || !room.isMyAction
     || !room.actionRevision || !Number.isSafeInteger(room.publicPresentationTurn?.epoch)
@@ -522,7 +537,7 @@ function localDeflectionChoice(room: Room | null) {
   if (!source || source.seat !== room.turnSeat || source.equipmentCards.length || !actor
     || option.effectId !== "daqiao_deflection" || selection?.type !== "cards" || selection.min !== 1 || selection.max !== 1
     || !Array.isArray(selection.targetIds) || !selection.targetIds.length || !Array.isArray(selection.eligibleCardIds)
-    || !selection.eligibleCardIds.some((id) => room.myHand.some((card) => card.id === id))
+    || !selection.eligibleCardIds.some((id) => localDeflectionPayment(room, id))
     || roots.length !== 1 || event.type !== "card" || event.action !== "play" || event.presentation === false
     || event.privateToPlayerId || event.playedAs !== undefined || event.card.kind !== "Attack" || !event.resolutionId) return null;
   return { root, scene, identity, selection, event };
@@ -532,7 +547,7 @@ export function isLocalDeflectionRead(room: Room | null): boolean {
   return Boolean(localDeflectionChoice(room));
 }
 
-/** Capture only the actual selected hand card and server-offered target. */
+/** Capture only the actual selected card and server-offered target. */
 export function localDeflectionPostIntent(room: Room | null, action: string, extra: Record<string, unknown>): LocalDeflectionReadIntent | null {
   const choice = localDeflectionChoice(room);
   if (!room || !choice || action !== "trigger" || extra.providerId !== "daqiao_deflection" || typeof extra.targetId !== "string" || extra.targetIds !== undefined
@@ -540,12 +555,11 @@ export function localDeflectionPostIntent(room: Room | null, action: string, ext
   const cardId = typeof extra.cardId === "string" && extra.cardIds === undefined ? extra.cardId
     : extra.cardId === undefined && Array.isArray(extra.cardIds) && extra.cardIds.length === 1
       && typeof extra.cardIds[0] === "string" ? extra.cardIds[0] : null;
-  if (!cardId || !choice.selection.eligibleCardIds.includes(cardId)
-    || room.myHand.filter((card) => card.id === cardId).length !== 1) return null;
+  if (!cardId || !choice.selection.eligibleCardIds.includes(cardId) || !localDeflectionPayment(room, cardId)) return null;
   return { cardId, targetId: extra.targetId };
 }
 
-/** A fresh viewer read must prove the exact redirect and the physical hand payment. */
+/** A fresh viewer read must prove the exact redirect and the physical payment. */
 export function isLocalDeflectionSuccessor(
   current: Room | null, candidate: Room, intent: LocalDeflectionReadIntent, revision: string,
 ): boolean {
@@ -577,7 +591,11 @@ export function isLocalDeflectionSuccessor(
     || !Array.isArray(snapshot.deflectionActions)) return false;
   const sameCard = (a: Room["myHand"][number], b: Room["myHand"][number]) =>
     a.id === b.id && a.kind === b.kind && a.suit === b.suit && a.rank === b.rank;
-  const paid = current.myHand.find((card) => card.id === intent.cardId);
+  const payment = localDeflectionPayment(current, intent.cardId);
+  const paid = payment?.card;
+  const successorOwner = candidate.players.filter((player) => player.id === current.meId && player.alive);
+  if (successorOwner.length !== 1 || candidate.players.some((player) => player.equipmentCards.some((card) => card.id === intent.cardId))
+    || payment?.zone === "equipment" && successorOwner[0].equipmentCards.some((card) => cardDefinition(card.kind)?.equipmentSlot === "weapon")) return false;
   const proofs = snapshot.deflectionActions.filter((proof) => proof && typeof proof === "object" && proof.semantics === "PROVEN"
     && proof.effectId === "daqiao_deflection" && proof.rootEventId === choice.root.rootEventId
     && proof.interactionId === choice.root.interactionId && proof.rootFrameId === choice.root.rootFrameId);

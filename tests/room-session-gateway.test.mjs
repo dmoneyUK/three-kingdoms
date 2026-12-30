@@ -3353,7 +3353,7 @@ test("local committed loss publishes only a scoped clocked successor", async () 
   }
 });
 
-test("Da Qiao Deflection publishes the exact hand payment and redirect only from a clocked read", async () => {
+test("Da Qiao Deflection publishes the exact hand or equipped Weapon payment and redirect only from a clocked read", async () => {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
   Object.defineProperty(globalThis, "document", { configurable: true, value: { body: { dataset: { wtkLocalRoomRead: "v1" } } } });
   try {
@@ -3407,32 +3407,56 @@ test("Da Qiao Deflection publishes the exact hand payment and redirect only from
     assert.equal(isLocalDeflectionSuccessor(current, { ...successor, presentationSnapshot: { ...successor.presentationSnapshot,
       deflectionActions: [null] } }, intent, current.actionRevision), false);
     assert.equal(isLocalDeflectionSuccessor(current, successor, { ...intent, cardId: other.id }, current.actionRevision), false);
-    const h = v1Harness({
-      readCapability: (candidate) => localRoomReadCapability(candidate ?? h.store.getSnapshot()),
-      localDeflectionPostIntent: (value, _view, action, submission) => localDeflectionPostIntent(value, action, submission),
-      retainLocalDeflectionResult: (value, _view, selected, revision) => isLocalDeflectionSuccessor(h.store.getSnapshot(), value, selected, revision),
-    });
-    h.queue(json(before));
-    assert.ok(await h.gateway.restoreSavedSession());
-    assert.equal(h.gateway.view.instance, null);
-    h.queue(v1Response({ value: before }));
-    const unbound = h.store.getSnapshot();
-    assert.equal(await h.gateway.command({ action: "trigger", name: "Da Qiao", code: "ABCDE", room: unbound, extra }), false);
-    assert.equal(h.requests.at(-1).method, "GET");
-    assert.ok(h.gateway.view.instance);
-    const saved = h.store.getSnapshot(), calls = h.roomCalls.length, fresh = deferred();
-    h.queue(json({ room: { ...after, actionRevision: "untrusted-post", presentationSnapshot: { ...after.presentationSnapshot, deflectionActions: [] } } }), () => fresh.promise);
-    const command = h.gateway.command({ action: "trigger", name: "Da Qiao", code: "ABCDE", room: saved, extra });
-    await nextTurn();
-    try {
-      assert.strictEqual(h.store.getSnapshot(), saved);
-      assert.equal(h.roomCalls.length, calls);
-      assert.deepEqual([h.requests.at(-1).mode, h.requests.at(-1).tag], ["v1", null]);
-    } finally { fresh.resolve(v1Response({ value: after })); }
-    assert.equal(await command, true);
-    assert.equal(h.roomCalls.length, calls + 1);
-    assert.equal(h.store.getSnapshot().actionRevision, "revision-2");
-    assert.ok(h.store.getClockSnapshot());
+    const weapon = { id: "equipped-weapon", kind: "BlueSteelSword", suit: "♠", rank: "2" };
+    const equippedPlayers = [{ ...players[0], equipmentCards: [weapon] }, ...players.slice(1)];
+    const equippedBefore = { ...before, players: equippedPlayers, currentAction: { ...before.currentAction,
+      triggerOptions: [{ ...before.currentAction.triggerOptions[0], selection: {
+        ...before.currentAction.triggerOptions[0].selection, eligibleCardIds: [payment.id, other.id, weapon.id],
+      } }] } };
+    const equippedProof = { ...proof, costCardId: weapon.id, costCard: weapon };
+    const equippedAfter = { ...after, players, myHand: before.myHand,
+      timeline: [rootEvent, { ...costEvent, cards: [weapon] }], presentationSnapshot: {
+        ...after.presentationSnapshot, deflectionActions: provenDeflectionActions([equippedProof]),
+      } };
+    const equippedExtra = { ...extra, cardIds: [weapon.id] };
+    const equippedCurrent = normalizeRoomData(equippedBefore), equippedSuccessor = normalizeRoomData(equippedAfter);
+    const equippedIntent = localDeflectionPostIntent(equippedCurrent, "trigger", equippedExtra);
+    assert.deepEqual(equippedIntent, { cardId: weapon.id, targetId: "player-3" });
+    assert.equal(isLocalDeflectionSuccessor(equippedCurrent, equippedSuccessor, equippedIntent, equippedCurrent.actionRevision), true);
+    assert.equal(isLocalDeflectionSuccessor(equippedCurrent, { ...equippedSuccessor, players: equippedPlayers }, equippedIntent, equippedCurrent.actionRevision), false);
+    assert.equal(isLocalDeflectionSuccessor(equippedCurrent, { ...equippedSuccessor, timeline: [rootEvent, costEvent] }, equippedIntent, equippedCurrent.actionRevision), false);
+    assert.equal(localDeflectionPostIntent({ ...equippedCurrent, myHand: [...equippedCurrent.myHand, weapon] }, "trigger", equippedExtra), null);
+    assert.equal(localDeflectionPostIntent({ ...equippedCurrent, players: [players[0], { ...players[1], equipmentCards: [weapon] }, players[2]] }, "trigger", equippedExtra), null);
+    const armor = { ...weapon, kind: "NioShield" };
+    assert.equal(localDeflectionPostIntent({ ...equippedCurrent, players: [{ ...players[0], equipmentCards: [armor] }, ...players.slice(1)] }, "trigger", equippedExtra), null);
+    for (const [initial, result, submission] of [[before, after, extra], [equippedBefore, equippedAfter, equippedExtra]]) {
+      const h = v1Harness({
+        readCapability: (candidate) => localRoomReadCapability(candidate ?? h.store.getSnapshot()),
+        localDeflectionPostIntent: (value, _view, action, selection) => localDeflectionPostIntent(value, action, selection),
+        retainLocalDeflectionResult: (value, _view, selected, revision) => isLocalDeflectionSuccessor(h.store.getSnapshot(), value, selected, revision),
+      });
+      h.queue(json(initial));
+      assert.ok(await h.gateway.restoreSavedSession());
+      assert.equal(h.gateway.view.instance, null);
+      h.queue(v1Response({ value: initial }));
+      const unbound = h.store.getSnapshot();
+      assert.equal(await h.gateway.command({ action: "trigger", name: "Da Qiao", code: "ABCDE", room: unbound, extra: submission }), false);
+      assert.equal(h.requests.at(-1).method, "GET");
+      assert.ok(h.gateway.view.instance);
+      const saved = h.store.getSnapshot(), calls = h.roomCalls.length, fresh = deferred();
+      h.queue(json({ room: { ...result, actionRevision: "untrusted-post", presentationSnapshot: { ...result.presentationSnapshot, deflectionActions: [] } } }), () => fresh.promise);
+      const command = h.gateway.command({ action: "trigger", name: "Da Qiao", code: "ABCDE", room: saved, extra: submission });
+      await nextTurn();
+      try {
+        assert.strictEqual(h.store.getSnapshot(), saved);
+        assert.equal(h.roomCalls.length, calls);
+        assert.deepEqual([h.requests.at(-1).mode, h.requests.at(-1).tag], ["v1", null]);
+      } finally { fresh.resolve(v1Response({ value: result })); }
+      assert.equal(await command, true);
+      assert.equal(h.roomCalls.length, calls + 1);
+      assert.equal(h.store.getSnapshot().actionRevision, "revision-2");
+      assert.ok(h.store.getClockSnapshot());
+    }
   } finally {
     if (previous) Object.defineProperty(globalThis, "document", previous);
     else delete globalThis.document;
