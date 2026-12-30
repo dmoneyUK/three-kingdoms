@@ -551,6 +551,12 @@ export type CanonicalFanjianOpenInput = Omit<CanonicalW05InfluencingAttackInput,
   seed: string;
 };
 
+export type CanonicalSelfSacrificeInput = Omit<CanonicalFanjianOpenInput, "kind" | "phase"> & {
+  kind: "w05_self_sacrifice";
+  phase: "resolving" | "dying";
+  hp: number;
+};
+
 export type CanonicalW08WindowClaimInput = {
   kind: "w08_window_claim";
   windowId: string;
@@ -771,6 +777,7 @@ export type CanonicalOperationInput =
   | CanonicalGreenDragonInput
   | CanonicalW05InfluencingAttackInput
   | CanonicalFanjianOpenInput
+  | CanonicalSelfSacrificeInput
   | CanonicalW08WindowClaimInput
   | CanonicalW09WindowSettleInput
   | CanonicalHarvestStepInput
