@@ -6963,3 +6963,23 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03F2C
 - source_sha: d282968f3f9dc7d2d02cd4a40a9cecea3e7e5e60
 - payload: Authorize one new discriminating local-only diagnostic, not a product fix. In the existing opt-in request-local chain split the DO window_transport first rejection into w08_claim_gate, window_running and window_nonwindow. Return only fixed coverage kind, transport state, nextWake and run descriptor kind/operation and same-window/claim/owner equality booleans. No identifiers, cards, SQL, raw errors or global state. Preserve prior status/guard/transaction behavior and all six failures. Prove propagation and allowed enums in preflight, save patch/hash and expected result, rebuild and run the exact original focused once with original seed/profile/ports. Strip instrumentation and verify the original WIP hash. Missing/ambiguous code or any failure means STOP, no automatic repeat or guessed guard change. No other tests, push or deployment.
+
+### APC-000584
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_OATH_SECOND_WIND
+- kind: STOP_REVIEW
+- in_reply_to: APC-000583
+- task_id: FND-PORT-03F2C
+- source_sha: d282968f3f9dc7d2d02cd4a40a9cecea3e7e5e60
+- payload: Seventh named failure retained. The diagnostic proved window_running with the same old owner and a different newly restored window. Architect traced the Negation winner to Oath hand loss and Second Wind restoration. Original WIP remains c0bdc68f8aa173126ce7207a825e3d0c9074edb06849d288aeee54dc24d5e437 excluding Handover. Diagnostic patch SHA256 21b9f425620f4a8ff9f8802bee2aee9a94c6ddd8828a3a7200d78730f11b27cd; focused log SHA256 85f59faac29f82e97cbb200f997ca392c79d6d23233a87d6f563ff893d0f1688. No automatic retry.
+
+### APC-000585
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_OATH_SECOND_WIND
+- kind: CORRECTION
+- in_reply_to: APC-000584
+- task_id: FND-PORT-03F2C
+- source_sha: d282968f3f9dc7d2d02cd4a40a9cecea3e7e5e60
+- payload: Apply the Architect's narrow source correction in the original exclusive WIP. In DO coverage, retire the old server_window settle transport only for the exact committed W09 negation settlement that produced the proven Oath paid hand-loss checkpoint, with matching owner/run/nextWake descriptor, same room/turn/seat, exact receipt/effect and S/P owner +1. Preserve generation fencing, coverage/ACK and the human choice wait. After Second Wind, do not override a verified windowRead with the privateChoice w04/w11 coverage; allow the existing w07 proof and scheduling for the restored window. Keep all other running-owner guards. Review both paths and preserve original WIP and all seven failures. Build and run the original focused once after the correction. Expect old owner retired, restored window scheduled and the original assertions including ACK and conservation. Any new failure stops the item with evidence. No unrelated edits, push, deployment or extra matrix.
