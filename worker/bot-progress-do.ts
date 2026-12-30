@@ -38,6 +38,7 @@ import { bindCanonicalPhaseResume, readCanonicalResponseWindow, readCanonicalCla
   buildCanonicalW08WindowClaim, buildCanonicalW09SharedWindowSettleInput, buildCanonicalW09NegationSettleInput } from "../app/api/rooms/canonical/registry";
 import { classifyPaidPhaseResume, type PaidPhaseResumeObligation } from "../app/api/rooms/canonical/obligations";
 import { classifyCanonicalDying, readCanonicalDying, readCanonicalDyingWindow, type DyingResumeObligation } from "../app/api/rooms/canonical/operations/dying";
+import { readCanonicalSelfSacrificeDraw } from "../app/api/rooms/canonical/operations/self-sacrifice";
 import { readPaidCheckpoint, readPaidHandLossResume } from "../app/api/rooms/canonical/paid-checkpoint";
 import { classifyCanonicalKirinResume, readCanonicalKirin, type KirinResumeObligation } from "../app/api/rooms/canonical/operations/attack-reactions";
 import { readCanonicalYinYang } from "../app/api/rooms/canonical/operations/yin-yang-swords";
@@ -2204,6 +2205,7 @@ export class BotProgressAlarm {
       && lastPermit?.operationKind === "f1.w09.window_settle" && exactCommit
       && control.scheduling_revision === windowOwner.observedS + 1 && control.projection_revision === windowOwner.observedP + 1;
     const dyingCommit = exactCommit && (turnDamageCommit || dyingWindowSettle || dyingRecoveryCommit
+      || lastPermit?.operationKind === "f1.w05.play" && Boolean(dyingObligation && readCanonicalSelfSacrificeDraw(snapshot))
       || lastPermit?.operationKind === "f1.w09.private_choice" && Boolean(readCanonicalDyingWindow(snapshot)) || lastPermit?.operationKind === "f1.w06.recovery" && Boolean(recoveryOwner || previous.kind === "w06_recovery_choice") || lastPermit?.operationKind === "f1.w11.ordinary_damage"
       || lastPermit?.operationKind === "f1.w12.dying"
       || lastPermit?.operationKind === "f1.w12.continue" && dyingOwner

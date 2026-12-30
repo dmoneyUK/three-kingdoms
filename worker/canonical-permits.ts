@@ -393,6 +393,7 @@ export function canonicalPermitOperationKind(operation: CanonicalOperationInput)
     w11_green_dragon: "f1.w11.green_dragon",
     w05_influencing_attack: "f1.w05.play",
     w05_fanjian: "f1.w05.play",
+    w05_self_sacrifice: "f1.w05.play",
     w08_window_claim: "f1.w08.window_claim",
     w09_window_settle: "f1.w09.window_settle",
     w09_harvest_step: "f1.w09.harvest_step",
@@ -1225,6 +1226,27 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
   }
   if (operation.kind === "w05_play") return parseCanonicalW05Play(operation);
   if (operation.kind === "w05_influencing_attack") return parseCanonicalW05InfluencingAttack(operation);
+  if (operation.kind === "w05_self_sacrifice") {
+    const fields = ["kind", "actorId", "tokenHash", "actionRevision", "expectedTurnSeat", "expectedTurnEpoch",
+      "expectedPhase", "expectedPendingJson", "observedAtMs", "targetId", "phase", "pendingJson", "logJson",
+      "skillStateJson", "causalEnvelopeJson", "seed", "hp"];
+    const text = (v: unknown) => typeof v === "string" && v.length > 0 && v.length <= 100_000;
+    if (!exactRecord(operation, fields) || typeof operation.actorId !== "string"
+      || !/^[0-9a-f-]{36}$/i.test(operation.actorId) || operation.targetId !== operation.actorId
+      || !validCredentialHash(operation.tokenHash) || typeof operation.actionRevision !== "string"
+      || !operation.actionRevision.length || operation.actionRevision.length > 512
+      || !Number.isSafeInteger(operation.expectedTurnSeat) || (operation.expectedTurnSeat as number) < 0
+      || (operation.expectedTurnSeat as number) >= 6 || !Number.isSafeInteger(operation.expectedTurnEpoch)
+      || (operation.expectedTurnEpoch as number) < 0 || typeof operation.expectedPhase !== "string"
+      || !["play", "play-struck"].includes(operation.expectedPhase) || operation.expectedPendingJson !== null
+      || !Number.isSafeInteger(operation.observedAtMs) || (operation.observedAtMs as number) < 0
+      || !["resolving", "dying"].includes(String(operation.phase)) || !text(operation.pendingJson)
+      || !text(operation.logJson) || operation.skillStateJson !== null && !text(operation.skillStateJson)
+      || !text(operation.causalEnvelopeJson) || typeof operation.seed !== "string"
+      || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(operation.seed)
+      || !Number.isSafeInteger(operation.hp) || (operation.hp as number) < 0 || (operation.hp as number) > 19) return null;
+    return operation as unknown as Extract<CanonicalOperationInput, { kind: "w05_self_sacrifice" }>;
+  }
   if (operation.kind === "w05_fanjian") {
     const { seed, ...fields } = operation;
     if (typeof seed !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(seed)) return null;
