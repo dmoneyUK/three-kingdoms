@@ -7208,3 +7208,25 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03E2_AXE_FIXTURE
 - source_sha: 96e1d5673164046316b584bf0aef94a3c7033836
 - payload: [PR #240 CI](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52833167129) passed Lint and Browser. C07 and the Axe fixture passed, but API was canceled at the 20-minute job limit before completion. No not-ok was logged. Log SHA256 175b33fcea53e48bfb0cd3257d1bc52aa11083d9566cba5ceeb0bfbb5bf85277. Manager retains #240 and the shared CI budget escalation. No merge, unchanged retry, or additional Agent work is assigned.
+
+### APC-000609
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_C07
+- kind: TASK_AVAILABLE
+- task_id: FND-C07-FAILURE-EVIDENCE
+- design_ref: [d7731a40 bounded C07 correction](https://github.com/dmoneyUK/three-kingdoms/blob/d7731a40/docs/AI_PLAYER_DESIGN.md#fnd-c07-failure-evidence)
+- in_reply_to: none
+- source_sha: 14de4b3bd348c078960af8db48cd3abc26696156
+- payload: Reserved exclusive detached /private/tmp/wtk-c07-evidence.65lSJg/WTK. Implement only the bounded failure-only test-helper evidence specified in Design. Preserve historical STOP and all thresholds. No runtime rerun, production, CI or runner changes. ACK this exact notice before editing.
+
+### APC-000610
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_04B2
+- kind: TASK_AVAILABLE
+- task_id: FND-PORT-04B2-READ-BINDING
+- design_ref: [d7731a40 bounded 04B2 binding](https://github.com/dmoneyUK/three-kingdoms/blob/d7731a40/docs/AI_PLAYER_DESIGN.md#fnd-port-04b2-read-binding)
+- in_reply_to: none
+- source_sha: 258cd883483e36c182d4242c7910c863ba9e35e3
+- payload: Reserved exclusive detached /private/tmp/wtk-04b2-read-binding-kww3hcce/WTK. Prepare only the AI-owned strict read-evidence adapter and route binding. UX owns selector and projection. Preserve the prior 1 setup and 3 actual failures and original focused pass. No game rerun, production gameplay, CI or PR. ACK this exact notice before editing.
