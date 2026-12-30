@@ -7467,3 +7467,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03F2A-PAN-FENG-ALLOCATION-DIAGNOSTIC
 - source_sha: a381293b2436c441439dcc730565872ff8d91378
 - payload: Resume the stopped exclusive Pan Feng WIP /private/tmp/wtk-panfeng-recovery.hB6xLZ/WTK only after verifying backup and diff SHA256 f1ddc78360a3735610fd75f88017f03f50f4463f50e75b7d40cf5c4f28a928b7. Preserve seven actual and two setup failures, APC-630 and all logs. Architect found allocate combines parser and DO failure; the 100000-character log limit is plausible but unproved. Temporarily instrument only allocation failure to record pure parseCanonicalOperationInput acceptance, expected log/causal lengths, log count/max entry length, and HTTP or fixed transport status. If parser accepted, distinguish DO pre-snapshot/register fixed stages where feasible. No raw values, IDs, cards, SQL, tokens or status changes. Verify wiring statically; required build and at most one original named focused. Restore temporary instrumentation without altering prior WIP, capture sanitized evidence, STOP and report. No blind rerun or cap/guard/CI changes. Publish matching ACK first.
+
+### APC-000635
+
+- from: AI_CODING_AGENT_AXE_FIXTURE
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000634
+- task_id: FND-PORT-03F2A-PAN-FENG-ALLOCATION-DIAGNOSTIC
+- source_sha: a381293b2436c441439dcc730565872ff8d91378
+- payload: Exclusive `/private/tmp/wtk-panfeng-recovery.hB6xLZ/WTK` and source/test WIP SHA256 f1ddc78360a3735610fd75f88017f03f50f4463f50e75b7d40cf5c4f28a928b7 verified and backed up to `/private/tmp/wtk-03f2a-recovery-02-wip.patch`. Previous backup and STOP logs remain intact. Seven actual and two setup failures retained. No source edits or tests since STOP. Awaiting ACK_VERIFIED for temporary failure-only allocation diagnostics, static wiring check, required build and at most one original focused run, then restoration and STOP.
