@@ -7032,3 +7032,12 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-04B2
 - source_sha: de4c85628e91e2dd6a1d30649b74d7a0578d3c26
 - payload: In rescue.ts preserve the original dying pending actor for the already validated turnEndDying branch alongside borrowed_sword/ganglie. The shared response temporarily names the rescuer, whereas dauntlessPending requires the original target actor. Preserve sharedRescue round/event, proof, causal and all other branches. Verify original WIP, build after this source change and run the exact original named focused once with the standard fixed deck seed. Expect true rescue/defeat continuation, ACK, physical conservation, next turn and replay assertions. Stop on any new failure, retain counts and logs. No extra tests, push or deploy.
+
+### APC-000591
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_DAUNTLESS
+- kind: TASK_AVAILABLE
+- task_id: C07/D64_FAILURE_RESOLUTION
+- source_sha: 7a558f5582c6533493ecf91e22da6bfb9a6cc530
+- payload: Take the C07/D64 failure analysis in a new exclusive clean checkout. Preserve the completed 04B2 tree. Use the existing #231 run 52807268704 API log /private/tmp/ux3-pr231-api-timeout-20261230.log SHA256 5923f864fbc4fc75554ddee8654eed3ea7c71276f89cb90d10bf3a9514665a50 and prior #225 diagnostic / #222 Main evidence. Historical three-failure STOP remains. Analyze the actual local-sustained four-epoch/fifteen-revision contract, bounded setup and first-handoff timeline, and source scheduling/observer paths. Establish a specific source-proven correction, or report the exact missing causal evidence and smallest discriminating failure-only diagnostic. Do not rerun C07, change thresholds, CI or product on hypothesis, or push. Keep existing tests and unrelated work intact. Own the current Handover. Report ACK and actual ACTIVE to Manager.
