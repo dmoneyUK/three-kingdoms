@@ -9,14 +9,16 @@ import { responseDecisionFor, resolveResponseDecision } from "../../../../game/r
 import { cardDefinition, isAttackCard } from "../../../../game/cards";
 import { bindCanonicalIdleExpiry } from "./operations/lifecycle";
 import { readCanonicalYinYang } from "./operations/yin-yang-swords";
+import { DEFLECTION_PROVIDER, readCanonicalDeflectionChoice, readCanonicalDeflectedAttack } from "./operations/deflection";
 import { readCanonicalCavalryTarget } from "./operations/judgement-extra";
 import { getTriggeredEffects } from "../../../../game/capabilities/triggers";
+import { canTargetCharacter } from "../../../../game/capabilities/targeting";
 import { resolveDamageModifiers } from "../../../../game/capabilities/damage-modifiers";
 import { applyDamage, isDying } from "../../../../game/match/dying.js";
 import type { Card, EquipmentZone } from "../../../../game/model";
 import { evaluatePlayTarget, type PlayTargetEligibilityPlayer } from "../../../../game/capabilities/play-target-eligibility";
 import { getAttackCardProvider } from "../../../../game/responses";
-import { canDeclareAttack, playPhaseAfterAttack } from "../../../../game/rules";
+import { canDeclareAttack, effectiveDistanceBetween, playPhaseAfterAttack } from "../../../../game/rules";
 import { canUseUnlimitedAttacks } from "../../../../game/capabilities/attack-use-limit";
 import { attackWasUsed, recordAttackForTurn, type TurnHistoryState } from "../../../../game/turn-history";
 import type { NegationContinuation, NegationWindowPending, Pending, ResponsePending, SharedResponseWindowPending } from "../../../../game/pending";
@@ -90,6 +92,7 @@ const OPERATION_KIND: Record<CanonicalOperationInput["kind"], CanonicalOperation
   w11_kirin: "f1.w11.kirin",
   w11_frost: "f1.w11.frost",
   w11_axe: "f1.w11.axe",
+  w05_deflection_choice: "f1.w05.play",
   w05_yin_yang_choice: "f1.w05.yin_yang_choice",
   w11_green_dragon: "f1.w11.green_dragon",
   w05_influencing_attack: "f1.w05.play",
@@ -871,6 +874,7 @@ function w05BorrowedDodgeAllowed(snapshot: CanonicalSnapshot, input: CanonicalW0
 
 function w05OrdinaryDodgeAllowed(snapshot: CanonicalSnapshot, input: CanonicalW05PlayInput): boolean {
   if (readCanonicalBorrowedSword(snapshot, "attack")) return w05BorrowedDodgeAllowed(snapshot, input);
+  const deflected = readCanonicalDeflectedAttack(snapshot);
   const { room, players, work, scheduler } = snapshot;
   const actor = players.find(player => player.id === input.actorId);
   if (!actor || room.status !== "playing" || room.write_protocol !== 1 || room.phase !== "response"
@@ -896,9 +900,10 @@ function w05OrdinaryDodgeAllowed(snapshot: CanonicalSnapshot, input: CanonicalW0
   const frame = envelope?.frames.find(item => item.frameId === envelope.activeFrameId);
   if (!source || source.id === actor.id || source.seat !== room.turn_seat || source.alive !== 1
     || pending?.kind !== "response" || pending.actorId !== actor.id
-    || !readCanonicalEightTrigramsResolution(snapshot)
-    || pending.delegation !== undefined || !Array.isArray(pending.disabledProviderIds)
-    || pending.disabledProviderIds.length !== 1 || pending.disabledProviderIds[0] !== "eight_trigrams_dodge"
+    || !deflected && !readCanonicalEightTrigramsResolution(snapshot)
+    || pending.delegation !== undefined || (deflected ? Boolean(pending.disabledProviderIds?.length)
+      : !Array.isArray(pending.disabledProviderIds) || pending.disabledProviderIds.length !== 1
+        || pending.disabledProviderIds[0] !== "eight_trigrams_dodge")
     || requirement?.kind !== "dodge" || requirement.sourceId !== source.id
     || requirement.targetId !== actor.id || (requirement.count ?? 1) !== 1 || continuation?.kind !== "attack"
     || continuation.origin !== "card" || continuation.sourceId !== source.id || continuation.targetId !== actor.id
@@ -909,7 +914,7 @@ function w05OrdinaryDodgeAllowed(snapshot: CanonicalSnapshot, input: CanonicalW0
     || continuation.damageCards[0]?.id !== continuation.sequenceStartCardId || continuation.damageCards[0]?.kind !== "Attack"
     || !envelope || !frame || envelope.frames.length !== 1 || frame.stage !== "ATTACK_RESPONSE"
     || frame.origin.originEffect !== "card" || frame.origin.originSourceId !== source.id
-    || canonicalJson(frame.origin.originalTargetIds) !== canonicalJson([actor.id])
+    || canonicalJson(frame.origin.originalTargetIds) !== canonicalJson([deflected?.original.id ?? actor.id])
     || frame.current.currentSourceId !== source.id || frame.current.resolvingPlayerId !== actor.id
     || causal?.interactionId !== envelope.interactionId || causal?.frameId !== frame.frameId
     || continuationCausal?.interactionId !== envelope.interactionId || continuationCausal?.frameId !== frame.frameId) return false;
@@ -1132,16 +1137,25 @@ function w05PlayAllowed(snapshot: CanonicalSnapshot,
         players: players.map(p => p.id === actor.id ? { ...p, hand_json: input.handJson } : p) };
       const bound = readCanonicalYinYang(projected);
       const cavalry = bound ? null : readCanonicalCavalryTarget(projected);
-      const proof = bound ?? cavalry;
+      const deflection = bound || cavalry ? null : readCanonicalDeflectionChoice(projected);
+      const proof = bound ?? cavalry ?? deflection;
       if (!proof || proof.source.id !== actor.id || proof.target.id !== target.id
-        || (bound ? bound.attack.sequenceStartCardId : cavalry!.attack.sequenceStartCardId) !== card.id
+        || proof.attack.sequenceStartCardId !== card.id
         || input.attackProviderId !== null || card.kind !== "Attack") return false;
+      const targetEquipment = equipmentZoneFor(target);
+      const redirectRange = targetEquipment?.weapon ? cardDefinition(targetEquipment.weapon.kind).attackRange ?? 1 : 1;
+      const redirectTargets = deflection ? targetPlayers.filter(candidate => candidate.alive && candidate.id !== actor.id
+        && candidate.id !== target.id && effectiveDistanceBetween(targetPlayers, target.id, candidate.id,
+          player => Object.values(player.equipment).filter((value): value is Card => Boolean(value))) <= redirectRange
+        && canTargetCharacter({ sourceId: actor.id, targetId: candidate.id, targetHero: candidate.hero,
+          targetHandCount: candidate.handCount, cardKind: "Attack" })).map(candidate => candidate.id) : undefined;
       const options = getTriggeredEffects({ event: "attack_targeted", sourceId: actor.id, hero: actor.hero,
         sourceEquipment: Object.values(equipment).filter((v): v is Card => Boolean(v)), sourceHand: expectedHand,
         targetId: target.id, targetHero: target.hero, targetHand: cardsFromJson(target.hand_json) ?? [],
-        targetEquipment: Object.values(equipmentZoneFor(target) ?? {}).filter((v): v is Card => Boolean(v)),
+        targetEquipment: Object.values(targetEquipment ?? {}).filter((v): v is Card => Boolean(v)), targetIds: redirectTargets,
         sourceGender: heroGender(actor.hero), targetGender: heroGender(target.hero) });
-      if (options.length !== 1 || options[0]?.effectId !== (cavalry ? "ma_chao_cavalry" : "yin_yang_swords_attack_targeted")) return false;
+      if (options.length !== 1 || options[0]?.effectId !== (deflection ? DEFLECTION_PROVIDER : cavalry ? "ma_chao_cavalry" : "yin_yang_swords_attack_targeted")
+        || deflection && Object.values(equipment).some(Boolean)) return false;
     } else if (pending) {
       const continuation = pending.continuation as Record<string, unknown> | undefined;
       const requirement = pending.requirement as Record<string, unknown> | undefined;
@@ -3106,6 +3120,11 @@ async function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPe
     const expected = buildCanonicalBorrowedSword(snapshot, input);
     return expected && canonicalJson(expected) === canonicalJson(input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
   }
+  if (input.kind === "w05_deflection_choice") {
+    const { buildCanonicalDeflection } = await import("../route");
+    const expected = buildCanonicalDeflection(snapshot, input);
+    return expected && canonicalJson(expected) === canonicalJson(input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
+  }
   if (input.kind === "w05_yin_yang_choice") {
     const { buildCanonicalYinYang } = await import("../route");
     const expected = buildCanonicalYinYang(snapshot, input);
@@ -3348,7 +3367,7 @@ function digestSnapshot(snapshot: CanonicalSnapshot, permit: CanonicalPermit): u
 
 function normalizedInput(input: CanonicalOperationInput): unknown {
   if (input.kind === "w14_idle_expiry") return { ...input };
-  if (input.kind === "w13_turn_reaction" || input.kind === "w06_recovery" || input.kind === "w11_ordinary_damage" || input.kind === "w12_dying" || input.kind === "w12_continue" || input.kind === "w09_private_choice" || input.kind === "w11_green_dragon" || input.kind === "w05_yin_yang_choice" || input.kind === "w11_yin_yang_damage" || input.kind === "w05_influencing_attack" || input.kind === "w05_fanjian" || input.kind === "w08_window_claim" || input.kind === "w11_jijiang_damage" || input.kind === "w11_kirin" || input.kind === "w09_harvest_step" || input.kind === "w11_frost" || input.kind === "w11_axe" || input.kind === "w09_target_hand" || input.kind === "w09_target_card") return { ...input };
+  if (input.kind === "w13_turn_reaction" || input.kind === "w06_recovery" || input.kind === "w11_ordinary_damage" || input.kind === "w12_dying" || input.kind === "w12_continue" || input.kind === "w09_private_choice" || input.kind === "w11_green_dragon" || input.kind === "w05_deflection_choice" || input.kind === "w05_yin_yang_choice" || input.kind === "w11_yin_yang_damage" || input.kind === "w05_influencing_attack" || input.kind === "w05_fanjian" || input.kind === "w08_window_claim" || input.kind === "w11_jijiang_damage" || input.kind === "w11_kirin" || input.kind === "w09_harvest_step" || input.kind === "w11_frost" || input.kind === "w11_axe" || input.kind === "w09_target_hand" || input.kind === "w09_target_card") return { ...input };
   if (input.kind === "w09_window_settle") return { ...input, playerChanges: input.playerChanges.map(change => ({ ...change })) };
   if (input.kind === "w06_paid_hand_loss_restore" || input.kind === "w10_judgement_record") return omitFields(input, ["tokenHash"]);
   if (input.kind === "w10_judgement_step") return omitFields(input, ["tokenHash"]);

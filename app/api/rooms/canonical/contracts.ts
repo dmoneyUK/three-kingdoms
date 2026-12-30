@@ -497,6 +497,16 @@ export type CanonicalBorrowedSwordInput = {
   sourceHandJson: string; holderHandJson: string; holderEquipmentJson: string;
 };
 
+export type CanonicalDeflectionInput = {
+  kind: "w05_deflection_choice";
+  actorId: string; tokenHash: string; actionRevision: string;
+  expectedTurnSeat: number; expectedTurnEpoch: number; expectedPendingJson: string; observedAtMs: number;
+  sourceId: string; choice: "redirect" | "decline"; cardId: string | null; replacementId: string | null;
+  phase: "response" | "play" | "play-struck"; pendingJson: string | null;
+  discardJson: string; targetHandJson: string; logJson: string; causalEnvelopeJson: string | null;
+  ids: { event: string; notice: string; checkpoint: string };
+};
+
 export type CanonicalYinYangInput = {
   kind: "w05_yin_yang_choice";
   actorId: string; tokenHash: string; actionRevision: string;
@@ -753,6 +763,7 @@ export type CanonicalOperationInput =
   | CanonicalFrostSwordInput
   | CanonicalAxeInput
   | CanonicalBorrowedSwordInput
+  | CanonicalDeflectionInput
   | CanonicalYinYangInput
   | CanonicalGreenDragonInput
   | CanonicalW05InfluencingAttackInput
