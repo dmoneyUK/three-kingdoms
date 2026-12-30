@@ -1033,7 +1033,7 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
   if (operation.kind === "w05_deflection_choice") {
     if (!exactRecord(operation, ["kind","actorId","tokenHash","actionRevision","expectedTurnSeat","expectedTurnEpoch",
       "expectedPendingJson","observedAtMs","sourceId","choice","cardId","replacementId","phase","pendingJson",
-      "discardJson","targetHandJson","logJson","causalEnvelopeJson","ids"])
+      "discardJson","targetHandJson","costZone","targetEquipmentJson","logJson","causalEnvelopeJson","ids"])
       || typeof operation.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.actorId)
       || typeof operation.sourceId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.sourceId) || operation.sourceId === operation.actorId
       || !validCredentialHash(operation.tokenHash) || typeof operation.actionRevision !== "string"
@@ -1041,12 +1041,13 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || !safeCounter(operation.expectedTurnSeat) || (operation.expectedTurnSeat as number) >= 6
       || !safeCounter(operation.expectedTurnEpoch) || !safeCounter(operation.observedAtMs)
       || !["redirect","decline"].includes(String(operation.choice))
+      || (operation.choice === "redirect" ? !["hand","equipment"].includes(String(operation.costZone)) : operation.costZone !== null)
       || (operation.choice === "redirect" ? typeof operation.cardId !== "string" || !operation.cardId.length || operation.cardId.length > 128
         || typeof operation.replacementId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.replacementId)
         || operation.replacementId === operation.actorId || operation.replacementId === operation.sourceId
         : operation.cardId !== null || operation.replacementId !== null)
       || operation.phase !== "response"
-      || ["expectedPendingJson","pendingJson","discardJson","targetHandJson","logJson","causalEnvelopeJson"]
+      || ["expectedPendingJson","pendingJson","discardJson","targetHandJson","targetEquipmentJson","logJson","causalEnvelopeJson"]
         .some(key => typeof operation[key] !== "string" || !(operation[key] as string).length || (operation[key] as string).length > 200_000)
       || !operation.ids || typeof operation.ids !== "object" || Array.isArray(operation.ids)
       || !exactRecord(operation.ids as Record<string, unknown>, ["event","notice","checkpoint"])

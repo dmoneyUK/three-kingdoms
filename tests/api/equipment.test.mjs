@@ -2959,6 +2959,89 @@ registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Deflection redirects a ph
   }
 });
 
+registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Deflection pays real Equipment and resumes the original Attack", { timeout: 120_000 }, async () => {
+  const weapons = ["ZhugeCrossbow", "BlueSteelSword", "YinYangSwords", "FrostSword"];
+  const hands = Object.fromEntries(weapons.map((weapon, seat) => [seat, [weapon, "Attack", "Dodge"]]));
+  const game = await createProtectedPlayGame("Protected equipment Deflection", hands, (actor, selected) => actor.role === "Lord"
+    ? "daqiao" : ["sun-quan", "liu-bei", "zhao-yun"].find(hero => !selected.has(hero)));
+  const rows = protectedRows(game.roomId), target = rows.find(p => p.role === "Lord");
+  const source = rows.find(p => p.seat === (target.seat + 1) % 4), replacement = rows.find(p => p.seat === (target.seat + 3) % 4);
+  const hand = id => JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(id)}`));
+  const room = () => JSON.parse(query(`SELECT json_object('phase',phase,'pending',pending_json,'seat',turn_seat,'epoch',turn_epoch,
+    'deck',deck_json,'discard',discard_json)
+    FROM rooms WHERE id=${quote(game.roomId)}`));
+  const allCards = () => {
+    const r = room();
+    return [...JSON.parse(r.deck), ...JSON.parse(r.discard), ...protectedRows(game.roomId).flatMap(p => [
+      ...JSON.parse(p.hand), ...Object.values(JSON.parse(p.equipment || "{}")).filter(Boolean),
+      ...JSON.parse(query(`SELECT judgement_json FROM players WHERE id=${quote(p.id)}`) || "[]"),
+    ])].map(c => c.id).sort();
+  };
+  const hp = id => Number(query(`SELECT hp FROM players WHERE id=${quote(id)}`));
+  const send = async (action, actor, values = {}) => {
+    const token = game.tokensByPlayer.get(actor.id);
+    const view = await state(game.code, token, false, actor.id);
+    assert.equal(view.status, 200, "the controlled actor has a lawful view");
+    const result = await requestOnce(action, { code: game.code, token, ...values, context: {
+      actionRevision: view.data.actionRevision, meId: actor.id, phase: view.data.phase,
+      pendingKind: view.data.pending?.kind ?? null, actorId: view.data.actionPlayerId } });
+    assert.equal(result.status, 200, protectedDiagnostic(`protected ${action}`, result));
+  };
+  await enterProtectedPlayPhase(game, target.id);
+  const weapon = hand(target.id).find(c => c.kind === weapons[target.seat]);
+  assert.ok(weapon, "the target owns the physical Weapon");
+  await send("play_card", target, { cardId: weapon.id });
+  assert.equal(protectedCardCount(game.roomId, weapon.id, "equipment"), 1, "the Weapon is actually equipped");
+  const cardsBefore = allCards(), turnBefore = room(), handBefore = hand(target.id);
+  const excess = handBefore.length - hp(target.id);
+  assert.ok(excess > 0, "the real opening hand exceeds the target's limit");
+  const beforeEnd = protectedCounters(game.roomId).split(":").map(Number);
+  await send("end_turn", target);
+  assert.equal(room().phase, "discard", "the target enters the real Discard Phase");
+  const discarded = handBefore.slice(0, excess);
+  await send("discard_cards", target, { cardIds: discarded.map(c => c.id) });
+  const until = Date.now() + 15_000;
+  while (Date.now() < until) {
+    const r = room(), [, , reserved, sealed, acked] = protectedCounters(game.roomId).split(":").map(Number);
+    if (r.phase === "draw" && r.seat === source.seat && r.pending === null && r.epoch === turnBefore.epoch + 1
+      && reserved === sealed && sealed === acked) break;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  assert.equal(room().phase === "draw" && room().seat === source.seat && room().pending === null, true, "the next actor begins Draw");
+  assert.equal(room().epoch, turnBefore.epoch + 1, "the next living turn advances once");
+  const afterEnd = protectedCounters(game.roomId).split(":").map(Number);
+  assert.deepEqual(afterEnd.map((n, i) => n - beforeEnd[i]), [5, 5, 5, 5, 5], "the real Discard handoff commits and ACKs once per step");
+  assert.equal(discarded.every(c => protectedCardCount(game.roomId, c.id, "discard") === 1), true, "the exact excess is discarded");
+  await enterProtectedPlayPhase(game, source.id);
+  const attack = hand(source.id).find(c => c.kind === "Attack");
+  assert.ok(attack, "the next actor owns a real Attack");
+  const targetHp = hp(target.id), replacementHp = hp(replacement.id);
+  await send("play_card", source, { cardId: attack.id, targetId: target.id });
+  const opened = JSON.parse(room().pending);
+  assert.equal(opened?.kind === "trigger" && opened.event === "attack_targeted" && opened.actorId === target.id
+    && opened.continuation?.declaration?.sequenceStartCardId === attack.id, true, "the Attack opens the real Deflection choice");
+  const root = opened.continuation.declaration.rootEventId;
+  const before = protectedCounters(game.roomId).split(":").map(Number);
+  await send("trigger", target, { providerId: "daqiao_deflection", cardId: weapon.id, targetId: replacement.id });
+  const redirected = JSON.parse(room().pending);
+  assert.equal(redirected?.kind === "response" && redirected.actorId === replacement.id
+    && redirected.continuation?.rootEventId === root && redirected.continuation?.sourceId === source.id
+    && redirected.continuation?.damageCards?.[0]?.id === attack.id, true, "the same Attack reaches the replacement's Dodge window");
+  assert.equal(protectedCardCount(game.roomId, weapon.id, "equipment") === 0
+    && protectedCardCount(game.roomId, weapon.id, "discard") === 1, true, "the exact equipped cost moves to discard");
+  await send("decline_response", replacement);
+  const settled = room();
+  assert.equal(settled.phase === "play-struck" && settled.pending === null && settled.seat === source.seat, true, "the original source resumes");
+  assert.equal(hp(target.id) === targetHp && hp(replacement.id) === replacementHp - 1, true, "only the replacement takes damage");
+  assert.equal(protectedCardCount(game.roomId, attack.id, "discard"), 1, "the original Attack stays discarded");
+  assert.equal(JSON.stringify(allCards()) === JSON.stringify(cardsBefore), true, "all physical cards are conserved");
+  const after = protectedCounters(game.roomId).split(":").map(Number);
+  assert.equal(after.length === 5 && after.every((n, i) => n - before[i] === 2), true, "redirect and damage commit and ACK once each");
+  const replay = await requestOnce("decline_trigger", { code: game.code, token: game.tokensByPlayer.get(target.id) });
+  assert.equal([400, 409].includes(replay.status), true, "the paid choice cannot be replayed");
+  assert.equal(protectedCounters(game.roomId).split(":").map(Number).every((n, i) => n === after[i]), true, "replay cannot commit");
+});
+
 registerProtectedRuntimeTest("FND-PORT-04B1 PROTECTED: excess hand discard resumes the next living turn after same-store restart", async () => {
   const weapons = ["BlueSteelSword", "GreenDragonBlade", "RockCleavingAxe", "SkyPiercingHalberd"];
   const hands = Object.fromEntries(weapons.map((weapon, seat) => [seat, ["Attack", "Dodge", "Peach", weapon]]));
