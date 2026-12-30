@@ -3154,6 +3154,94 @@ registerProtectedRuntimeTest("FND-PORT-04B1 PROTECTED: excess hand discard resum
   assert.equal(JSON.stringify(allCards()) === JSON.stringify(originalCards), true, "all physical cards remain conserved");
 });
 
+registerProtectedRuntimeTest("FND-PORT-03F2C protected Oath recovers actual recipients and resumes Prudence", { timeout: 120_000 }, async () => {
+  const hands = { 0: ["Attack", "Attack", "Oath", "Dodge"], 1: ["Dodge", "Dodge", "Dodge", "Dodge"],
+    2: ["Dodge", "Dodge", "Dodge", "Dodge"], 3: ["Dodge", "Dodge", "Dodge", "Dodge"] };
+  const heroes = { 0: "zhang-fei", 1: "lady-gan", 2: "zhao-yun", 3: "guan-yu" };
+  let game, rows;
+  for (let attempt = 0; attempt < 24; attempt++) {
+    game = await createProtectedPlayGame("Protected Oath", hands, heroes);
+    rows = protectedRows(game.roomId);
+    if (rows[0].role === "Lord") break;
+  }
+  assert.equal(rows[0].role, "Lord", "the source has the turn and both targets are in range");
+  const source = rows[0], prudence = rows[1], other = rows[3];
+  const hand = id => JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(id)}`));
+  const hp = id => Number(query(`SELECT hp FROM players WHERE id=${quote(id)}`));
+  const allCards = () => {
+    const room = JSON.parse(query(`SELECT json_object('deck',deck_json,'discard',discard_json) FROM rooms WHERE id=${quote(game.roomId)}`));
+    const players = JSON.parse(protectedPlayerState(game.roomId));
+    return [...JSON.parse(room.deck), ...JSON.parse(room.discard), ...players.flatMap(p => [
+      ...JSON.parse(p.hand ?? "[]"), ...JSON.parse(p.judgement ?? "[]"), ...Object.values(JSON.parse(p.equipment ?? "{}")).filter(Boolean),
+    ])].map(card => card.id).sort();
+  };
+  const send = async (action, actor, values = {}) => {
+    const token = game.tokensByPlayer.get(actor.id);
+    const view = await state(game.code, token, false, actor.id);
+    assert.equal(view.status, 200);
+    return requestOnce(action, { code: game.code, token,
+      ...(view.data.currentAction?.negationWindowId ? { windowId: view.data.currentAction.negationWindowId } : {}),
+      ...values, context: { actionRevision: view.data.actionRevision, meId: actor.id, phase: view.data.phase,
+        pendingKind: view.data.pending?.kind ?? null, actorId: view.data.actionPlayerId } });
+  };
+  const ok = (result, label) => assert.equal(result.status, 200, protectedDiagnostic(label, result));
+  await enterProtectedPlayPhase(game, source.id);
+  const attacks = hand(source.id).filter(card => card.kind === "Attack");
+  const oath = hand(source.id).find(card => card.kind === "Oath");
+  assert.equal(attacks.length >= 2 && Boolean(oath), true, "the actual source owns both Attacks and Oath");
+  for (const [index, target] of [prudence, other].entries()) {
+    ok(await send("play_card", source, { cardId: attacks[index].id, targetId: target.id }), "open real Attack");
+    ok(await send("decline_response", target), "decline Dodge");
+  }
+  assert.equal(hp(prudence.id), prudence.hp - 1);
+  assert.equal(hp(other.id), other.hp - 1);
+  const physical = allCards(), before = protectedCounters(game.roomId).split(":").map(Number);
+  assert.equal(new Set(physical).size, physical.length, "the starting physical zones are unique");
+  ok(await send("play_card", source, { cardId: oath.id }), "open real Oath");
+  const until = Date.now() + 20_000;
+  let view;
+  do {
+    view = (await state(game.code, game.tokensByPlayer.get(prudence.id), false, prudence.id)).data;
+    if (view.currentAction?.triggerEvent === "hp_recovered") break;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  } while (Date.now() < until);
+  assert.equal(view.currentAction?.triggerEvent, "hp_recovered", "the real Oath opens Prudence");
+  assert.equal(hp(prudence.id), prudence.hp);
+  assert.equal(hp(other.id), other.hp);
+  const observer = (await state(game.code, game.tokensByPlayer.get(source.id), false, source.id)).data;
+  assert.equal(observer.currentAction?.triggerOptions?.some(option => option.effectId === "lady_gan_prudence"), false);
+  const roomLog = JSON.parse(query(`SELECT log_json FROM rooms WHERE id=${quote(game.roomId)}`));
+  const facts = roomLog.filter(line => line.startsWith("@event:")).map(line => JSON.parse(line.slice(7)).publicFact)
+    .filter(fact => fact?.outcomeLabel === "Oath recovery settled");
+  assert.equal(facts.length, 1, "one public committed Oath outcome");
+  assert.deepEqual(facts[0].committedOutcome.changes.map(change => [change.playerId, change.amount]).sort(),
+    [[prudence.id, 1], [other.id, 1]].sort());
+  const choiceBefore = protectedCounters(game.roomId).split(":").map(Number);
+  const oldHand = hand(source.id), top = JSON.parse(query(`SELECT deck_json FROM rooms WHERE id=${quote(game.roomId)}`))[0];
+  assert.ok(top);
+  ok(await send("trigger", prudence, { providerId: "lady_gan_prudence", targetId: source.id }), "resolve real Prudence");
+  const resumeUntil = Date.now() + 15_000;
+  let done, after;
+  do {
+    done = query(`SELECT phase='play' AND pending_json IS NULL AND turn_seat=${source.seat} FROM rooms WHERE id=${quote(game.roomId)}`) === "1";
+    after = protectedCounters(game.roomId).split(":").map(Number);
+    if (done && after.every((n, i) => n >= choiceBefore[i] + 2)) break;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  } while (Date.now() < resumeUntil);
+  assert.equal(done, true, "Oath resumes the original Play without a client nudge");
+  assert.deepEqual(after.map((n, i) => n - choiceBefore[i]), [2, 2, 2, 2, 2], "Prudence and recovery continuation are acknowledged");
+  assert.equal(after.every((n, i) => n >= before[i] + 5), true, "the root and window settlement were acknowledged");
+  assert.equal(hp(prudence.id), prudence.hp, "no second HP recovery");
+  assert.equal(hp(other.id), other.hp, "no second HP recovery for the other recipient");
+  assert.equal(hand(source.id).length, oldHand.length + 1);
+  assert.equal(hand(source.id).filter(card => card.id === top.id).length, 1, "Prudence draws the actual top card");
+  assert.equal(protectedCardCount(game.roomId, oath.id, "discard"), 1);
+  assert.deepEqual(allCards(), physical, "the physical deck, hands and discard conserve every card");
+  const replay = await send("trigger", prudence, { providerId: "lady_gan_prudence", targetId: source.id });
+  assert.equal([400, 409].includes(replay.status), true);
+  assert.equal(protectedCounters(game.roomId), after.join(":"));
+});
+
 registerProtectedRuntimeTest("FND-PORT-03F2C protected Prudence resolves real Peach recovery and resumes Play", { timeout: 120_000 }, async () => {
   for (const choice of ["apply", "decline"]) {
     const hands = Object.fromEntries([0, 1, 2, 3].map(seat => [seat, ["Attack", "Attack", "Attack", "Peach"]]));
