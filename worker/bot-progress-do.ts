@@ -45,7 +45,7 @@ import { readCanonicalGreenDragon } from "../app/api/rooms/canonical/operations/
 import { classifyCanonicalAxeResume, readCanonicalAxe, type AxeResumeObligation } from "../app/api/rooms/canonical/operations/rock-cleaving-axe";
 import { classifyCanonicalFrostSwordResume, readCanonicalFrostSword, type FrostSwordResumeObligation } from "../app/api/rooms/canonical/operations/frost-sword";
 import { classifyCanonicalJudgementCheckpoint, readCanonicalJudgementEffectiveWait, readCanonicalJudgementRevealedWait, readCanonicalLightningResolution, readCanonicalEightTrigramsResolution, type JudgementCheckpointObligation } from "../app/api/rooms/canonical/operations/judgement-checkpoint";
-import { readCanonicalCavalryTarget, readCanonicalGanglieTarget, readCanonicalExtraJudgementWait, readCanonicalExtraJudgementFinal, readCanonicalExtraJudgementExit } from "../app/api/rooms/canonical/operations/judgement-extra";
+import { readCanonicalCavalryTarget, readCanonicalCavalryFinal, readCanonicalGanglieTarget, readCanonicalExtraJudgementWait, readCanonicalExtraJudgementFinal, readCanonicalExtraJudgementExit } from "../app/api/rooms/canonical/operations/judgement-extra";
 import { classifyCanonicalHarvestCompletion, readCanonicalHarvestChoice, type HarvestCompletionObligation } from "../app/api/rooms/canonical/operations/choices";
 import { readCanonicalTargetChoice } from "../app/api/rooms/canonical/operations/target-choice";
 import { isCanonicalPaidReactionWait } from "../app/api/rooms/canonical/operations/paid-reactions";
@@ -1945,11 +1945,14 @@ export class BotProgressAlarm {
     const judgementOwner = owner?.kind === "server_immediate" && owner.operation === "judgement_checkpoint" ? owner : null;
     const judgementKind = lastPermit?.operationKind;
     const judgementCommit = exactCommit && (judgementKind === "f1.w10.judgement_record"
+      || judgementKind === "f1.w10.judgement_step" && judgementObligation?.stage === "cavalry_final"
+        && previous.schedulingRevision + 1 === control.scheduling_revision
+        && previous.projectionRevision + 1 === control.projection_revision && Boolean(readCanonicalCavalryFinal(snapshot))
       || Boolean(judgementOwner && control.scheduling_revision === judgementOwner.observedS + 1
         && control.projection_revision === judgementOwner.observedP + 1
         && (judgementKind === "f1.w10.judgement_destination" || judgementKind === "f1.w10.judgement_resume")));
     if (!judgementObligation && judgementCommit && judgementOwner && judgementKind === "f1.w10.judgement_resume"
-      && judgementOwner.stage === "resume_draw") coverageKind = "w10_judgement_checkpoint";
+      && (judgementOwner.stage === "resume_draw" || judgementOwner.stage === "cavalry_final")) coverageKind = "w10_judgement_checkpoint";
     const sameWindowCoverage = windowRead && previous.kind === "w07_response_window"
       && previous.schedulingRevision === control.scheduling_revision && previous.projectionRevision === control.projection_revision
       && transport.nextWake?.descriptor.kind === "server_window" && transport.nextWake.descriptor.windowId === windowRead.windowId;
@@ -2051,13 +2054,14 @@ export class BotProgressAlarm {
     if (coverageKind === "w10_judgement_checkpoint" && !retryUncommittedJudgement) {
       const sameCoverage = previous.kind === coverageKind && previous.schedulingRevision === control.scheduling_revision
         && previous.projectionRevision === control.projection_revision;
-      const nextStage = judgementObligation && (judgementKind === "f1.w10.judgement_record" && judgementObligation.stage === "choice_recorded"
+      const nextStage = judgementObligation && (judgementKind === "f1.w10.judgement_step" && judgementObligation.stage === "cavalry_final"
+        || judgementKind === "f1.w10.judgement_record" && judgementObligation.stage === "choice_recorded"
         || judgementOwner && judgementOwner.checkpointId === judgementObligation.checkpointId
           && (judgementKind === "f1.w10.judgement_destination" && judgementOwner.stage === "choice_recorded"
             && judgementObligation.stage === "destination_committed"
             || judgementKind === "f1.w10.judgement_resume" && judgementOwner.stage === "destination_committed"
               && judgementObligation.stage === "resume_draw"));
-      const finalStage = !judgementObligation && judgementOwner?.stage === "resume_draw"
+      const finalStage = !judgementObligation && (judgementOwner?.stage === "resume_draw" || judgementOwner?.stage === "cavalry_final")
         && judgementKind === "f1.w10.judgement_resume";
       if (!sameCoverage && (!judgementCommit || !nextStage && !finalStage)) {
         return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
@@ -3078,10 +3082,16 @@ export class BotProgressAlarm {
         && record.allocatedHigh === record.confirmedAckThrough && !record.ackPending);
     });
     if (!active) return false;
-    const { buildCanonicalJudgementStep } = await import("../app/api/rooms/route");
-    const input = buildCanonicalJudgementStep(read.snapshot);
-    if (!input || (descriptor.stage === "choice_recorded" ? input.kind !== "w10_judgement_destination"
-      : input.kind !== "w10_judgement_resume")) return false;
+    const { buildCanonicalJudgementStep, buildCanonicalDying } = await import("../app/api/rooms/route");
+    const cavalry = descriptor.stage === "cavalry_final" ? readCanonicalCavalryFinal(read.snapshot) : null;
+    const input = cavalry?.task.result === "satisfied"
+      ? buildCanonicalDying(read.snapshot, { kind: "w11_ordinary_damage", stage: "damage", actorId: cavalry.source.id,
+        tokenHash: cavalry.source.token_hash, actionRevision: descriptor.actionRevision, seed: this.uuid(), now: this.now(),
+        providerId: null, cardId: null })
+      : buildCanonicalJudgementStep(read.snapshot);
+    if (!input || (descriptor.stage === "cavalry_final" && cavalry?.task.result === "satisfied"
+      ? input.kind !== "w11_ordinary_damage" : descriptor.stage === "choice_recorded"
+        ? input.kind !== "w10_judgement_destination" : input.kind !== "w10_judgement_resume")) return false;
     const allocated = await this.allocateCanonicalPermit(identity, input);
     if (!allocated.result || allocated.result.permit.operationKind !== canonicalPermitOperationKind(input)) return false;
     const permit = allocated.result.permit;

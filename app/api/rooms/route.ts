@@ -99,7 +99,7 @@ import { readCanonicalSnapshot } from "./canonical/room-snapshot";
 import { readCanonicalTurnHandoff } from "./canonical/operations/turn";
 import { canonicalTurnEndContext, nextCanonicalTurnEndChoice, readCanonicalTurnChoice, readCanonicalTurnContinue,
   readCanonicalTurnReactionContext } from "./canonical/operations/turn-reactions";
-import { readCanonicalCavalryTarget, readCanonicalExtraJudgementWait, readCanonicalGanglieTarget } from "./canonical/operations/judgement-extra";
+import { readCanonicalCavalryResponse, readCanonicalCavalryTarget, readCanonicalCavalryFinal, readCanonicalExtraJudgementWait, readCanonicalGanglieTarget } from "./canonical/operations/judgement-extra";
 import { readCanonicalEntourageWindow } from "./canonical/operations/window-settle";
 import type { CanonicalTurnReactionInput, CanonicalRecoveryInput, CanonicalDyingInput, CanonicalSnapshot, CanonicalW04TransitionInput, CanonicalW05PlayInput, CanonicalW05StratagemContinueInput, CanonicalW05StratagemRootInput } from "./canonical/contracts";
 import { allowsLocalProtectedLobbyTest } from "./canonical/protocol";
@@ -8311,6 +8311,21 @@ export function buildCanonicalDying(snapshot: CanonicalSnapshot, command: DyingC
     || !judgementRosterIsHumanOrControlledTest(snapshot)) return null;
   const actor = players.find(p => p.id === command.actorId);
   if (!actor || actor.alive !== 1 || actor.token_hash !== command.tokenHash) return null;
+  // A red Cavalry result enters the same damage planner as the original
+  // Attack. The virtual response is never persisted or offered to the target.
+  // The W11 permit and CAS still bind the actual paid judgement checkpoint.
+  if (command.kind === "w11_ordinary_damage" && command.stage === "damage" && room.phase === "resolving") {
+    const cavalry = readCanonicalCavalryFinal(snapshot);
+    if (!cavalry || cavalry.source.id !== actor.id || cavalry.task.result !== "satisfied"
+      || command.providerId !== null || command.cardId !== null) return null;
+    const next = canonicalCavalryContinuation(snapshot, command.seed);
+    if (!next?.suppressed) return null;
+    const damage = buildCanonicalDying(next.projected, { ...command, actorId: next.target.id,
+      tokenHash: next.target.token_hash });
+    if (!damage) return null;
+    return { ...damage, actorId: actor.id, tokenHash: command.tokenHash, expectedTurnSeat: room.turn_seat,
+      expectedTurnEpoch: room.turn_epoch, expectedPhase: room.phase, expectedPendingJson: room.pending_json };
+  }
   const rows = players as PlayerRow[];
   const r: RoomRow = { ...room, last_activity_at: null };
   const pending = parsePersistedPending(room.pending_json);
@@ -8706,8 +8721,67 @@ async function executeCanonicalDelayedJudgement(room: RoomRow, command: Omit<Del
 }
 
 /** Build one D101 step from the same protected snapshot used by the permit. */
+/** Materialize the real final Cavalry card and the original Attack continuation.
+ * The returned snapshot is private planning state. It is never written or
+ * exposed on its own for a suppressed Dodge. */
+function canonicalCavalryContinuation(snapshot: CanonicalSnapshot, seed: string) {
+  const bound = readCanonicalCavalryFinal(snapshot);
+  if (!bound || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(seed)) return null;
+  const { task, attack, proof } = bound;
+  const source = bound.source as PlayerRow, target = bound.target as PlayerRow;
+  const players = snapshot.players as PlayerRow[];
+  const room: RoomRow = { ...snapshot.room, last_activity_at: null };
+  const id = (index: number) => delayedJudgementId(seed, index);
+  const result = resolveJudgement(task.judgement.revealedCard, judgementResolutionFor("cavalry"), task.finalCard);
+  const declaration: AttackDeclaration = { ...attack, resolutionId: String(proof.root.resolutionId),
+    dodgeSuppressed: result.status === "satisfied" ? true : undefined };
+  // Further target skills and passive prevention must have their own real
+  // protected consumers. Do not bypass them with an ordinary response.
+  if (attackTargetedOptions(source, target, ["ma_chao_cavalry"], players).length
+    || passiveAttackPrevention(target, attackPhysicalCard(declaration), source)) return null;
+  let log = parse<string[]>(room.log_json, []);
+  const discard = parse<Card[]>(room.discard_json, []);
+  if (discard.some(card => card.id === task.finalCard.id)) return null;
+  const envelope = causalEnvelopeAtStage(room, declaration.causal, "ATTACK_RESPONSE", {
+    currentSourceId: source.id, currentEffect: declaration.origin, currentTargetIds: [target.id],
+    resolvingPlayerId: target.id,
+  }, id(3));
+  if (!envelope) return null;
+  log = addPublicZoneTransitionEvent(log, { message: "The final Cavalry Judgement card moves to the Discard.",
+    causal: task.judgement.causal, envelope: proof.envelope, rootEventId: declaration.rootEventId,
+    sourceEventId: task.finalEventId, actorId: source.id, affectedPlayerIds: [source.id], card: task.finalCard,
+    from: { zone: "JUDGEMENT", ownerId: source.id }, to: { zone: "DISCARD", ownerId: null }, eventId: id(1) });
+  discard.push(task.finalCard);
+  const resultLog = addLogWithId(log, `${source.name} judges ${task.finalCard.rank}${task.finalCard.suit} for Cavalry. ${result.status === "satisfied"
+    ? "The red result suppresses Dodge for this Attack." : "The black result allows the ordinary Dodge response."}`,
+    undefined, { resolutionId: task.judgement.resolutionId, actorId: source.id, finalResult: true }, id(2));
+  log = attachPublicJudgementPresentation(resultLog.log, task.judgement,
+    publicJudgementPresentationRecord(task.judgement, "FINAL", task.finalCard, task.finalEventId, resultLog.log));
+  const response = withPresentationBarrier(attackResponseDecision(declaration, target), log, resultLog.eventId);
+  const projected: CanonicalSnapshot = { ...snapshot, room: { ...snapshot.room, phase: "response",
+    pending_json: serializePending(response), discard_json: JSON.stringify(discard), log_json: JSON.stringify(log),
+    causal_envelope_json: JSON.stringify(envelope) } };
+  return { projected, source, target, suppressed: declaration.dodgeSuppressed === true };
+}
+
 export function buildCanonicalJudgementStep(snapshot: CanonicalSnapshot):
   CanonicalJudgementDestinationInput | CanonicalJudgementResumeInput | null {
+  const cavalry = readCanonicalCavalryFinal(snapshot);
+  if (cavalry) {
+    if (cavalry.task.result !== "unsatisfied" || snapshot.protocol.kind !== "protected" || snapshot.room.turn_seat === null
+      || !snapshot.room.pending_json) return null;
+    // Separate the new events from the W10 seed used for the reveal.
+    const originalSeed = cavalry.checkpoint.id;
+    const seed = `${(Number.parseInt(originalSeed[0]!, 16) ^ 8).toString(16)}${originalSeed.slice(1)}`;
+    const next = canonicalCavalryContinuation(snapshot, seed);
+    if (!next || next.suppressed) return null;
+    const room = next.projected.room;
+    return { kind: "w10_judgement_resume", actorId: cavalry.source.id, expectedPendingJson: snapshot.room.pending_json,
+      expectedS: snapshot.protocol.control.scheduling_revision, expectedP: snapshot.protocol.control.projection_revision,
+      turnEpoch: snapshot.room.turn_epoch, turnSeat: snapshot.room.turn_seat, step: "cavalry_final",
+      phase: "response", pendingJson: room.pending_json, deckJson: room.deck_json, discardJson: room.discard_json,
+      logJson: room.log_json!, causalEnvelopeJson: room.causal_envelope_json, playerChanges: [] };
+  }
   const checkpoint = readCanonicalJudgementCheckpoint(snapshot);
   if (!checkpoint || snapshot.protocol.kind !== "protected" || !snapshot.room.pending_json || snapshot.room.turn_seat === null) return null;
   // The checkpoint reader has already checked the controller types and room ownership.
@@ -15541,7 +15615,13 @@ async function commitCanonicalResponse(input: {
           const yinYangDodge = protectedYinYangResponse && response?.delegation === undefined
             && !response?.disabledProviderIds?.length && responseExecution?.providerId === "card"
             && responseExecution.playedAs === undefined;
-          if (botContext || continuation.origin !== "triggered" && !ordinaryDodge && !yinYangDodge && !borrowedDodge && !deflectedDodge || !attackDodgeEvaluation?.proof
+          let cavalryDodge = false;
+          if (continuation.origin === "card" && source?.hero === "ma-chao" && response?.delegation === undefined
+            && !response?.disabledProviderIds?.length && responseExecution?.providerId === "card" && responseExecution.playedAs === undefined) {
+            const read = await readCanonicalSnapshot(env.DB, liveRoom.id, liveRoom.code);
+            cavalryDodge = read.kind === "snapshot" && Boolean(readCanonicalCavalryResponse(read.snapshot));
+          }
+          if (botContext || continuation.origin !== "triggered" && !ordinaryDodge && !yinYangDodge && !borrowedDodge && !deflectedDodge && !cavalryDodge || !attackDodgeEvaluation?.proof
             || dodgeCards.length !== 1 || dodgeCards[0].kind !== "Dodge" || reopened || handLoss || next.pending
             || !next.clearEnvelope || liveRoom.turn_seat === null) {
             return json({ error: "That protected Dodge continuation is unavailable.", stale: true }, 409);
@@ -15550,7 +15630,7 @@ async function commitCanonicalResponse(input: {
           const actionRevision = await actionRevisionFor(liveRoom, roster.results ?? [], me.id);
           const result = await executeCanonicalPlayTransition(db as unknown as D1Database,
             (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO, liveRoom.id, liveRoom.code, {
-              kind: "w05_play", mode: yinYangDodge ? "yin_yang_dodge" : ordinaryDodge || borrowedDodge || deflectedDodge ? "ordinary_dodge" : "jijiang_dodge", actorId: me.id, tokenHash: me.token_hash, actionRevision,
+              kind: "w05_play", mode: cavalryDodge ? "cavalry_dodge" : yinYangDodge ? "yin_yang_dodge" : ordinaryDodge || borrowedDodge || deflectedDodge ? "ordinary_dodge" : "jijiang_dodge", actorId: me.id, tokenHash: me.token_hash, actionRevision,
               expectedTurnSeat: liveRoom.turn_seat, expectedTurnEpoch: liveRoom.turn_epoch,
               expectedPhase: "response", expectedPendingJson: liveRoom.pending_json, observedAtMs: Date.now(),
               cardId: dodgeCards[0].id, targetId: null, attackProviderId: null,

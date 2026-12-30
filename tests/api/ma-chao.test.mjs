@@ -123,9 +123,8 @@ for (const [label, suit, suppresses] of [["Heart", "♥", true], ["Diamond", "�
   });
 }
 
-// Exercise the same replacement through the protected writer. The purpose
-// continuation is intentionally left at its private judgement_final checkpoint.
-async function assertProtectedCavalryReplacement() {
+// Exercise the actual replacement and original Attack through the protected writer.
+async function assertProtectedCavalryReplacement(color) {
   const post = async (path, body) => {
     const response = await fetch(`${baseUrl}${path}`, { method: "POST",
       headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -144,7 +143,7 @@ async function assertProtectedCavalryReplacement() {
   };
   assert.equal((await action("add_test_players", { count: 3, name: "Cavalry" })).status, 200);
   assert.equal((await action("enable_test_room")).status, 200);
-  const handsBySeat = Object.fromEntries([0, 1, 2, 3].map(seat => [seat, ["Attack", "Dodge", "Peach"]]));
+  const handsBySeat = Object.fromEntries([0, 1, 2, 3].map(seat => [seat, ["Attack", "Dodge", "Peach", "Attack"]]));
   assert.equal((await action("configure_test_hands", { presetId: "custom", handsBySeat, expectedRevision: 0 })).status, 200);
   assert.equal((await action("start")).status, 200);
   const roster = JSON.parse(query(`SELECT json_group_array(json_object('id',id,'seat',seat,'role',role))
@@ -168,7 +167,7 @@ async function assertProtectedCavalryReplacement() {
   assert.equal((await actAs("draw", source.id)).status, 200);
   assert.ok(readRoom().phase.startsWith("play"));
   const attack = hand(source.id).find(card => card.kind === "Attack");
-  const replacement = hand(sima.id)[0];
+  const replacement = hand(sima.id).find(card => (["♥", "♦"].includes(card.suit) ? "red" : "black") === color);
   const original = readRoom().deck[0];
   assert.ok(attack && replacement && original);
   assert.equal((await actAs("play_card", source.id, { cardId: attack.id, targetId: target.id })).status, 200);
@@ -181,28 +180,46 @@ async function assertProtectedCavalryReplacement() {
   const otherView = (await state(room.code, room.token, false, target.id)).data;
   assert.equal(otherView.currentAction?.triggerOptions?.length ?? 0, 0);
   assert.equal((await actAs("trigger", sima.id, { providerId: "sima_yi_guicai", cardId: replacement.id })).status, 200);
-  const roomAfter = readRoom();
-  const checkpoint = JSON.parse(roomAfter.pending);
-  assert.equal(roomAfter.phase, "resolving");
-  assert.equal(checkpoint.stage, "judgement_final");
-  assert.equal(checkpoint.task.judgement.revealedCard.id, original.id);
-  assert.equal(checkpoint.task.finalCard.id, replacement.id);
-  assert.equal(checkpoint.task.originalDestination, "discard");
-  assert.equal(checkpoint.task.finalDestination, "held");
+  const until = Date.now() + 15_000;
+  let roomAfter, after;
+  do {
+    roomAfter = readRoom();
+    after = control();
+    if (roomAfter.phase !== "resolving" && after.acked === after.reserved && after.sealed === after.reserved) break;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  } while (Date.now() < until);
+  assert.notEqual(roomAfter.phase, "resolving", `Cavalry ${color} must resume autonomously`);
+  const targetView = (await state(room.code, room.token, false, target.id)).data;
+  assert.equal(targetView.players.find(player => player.id === target.id).hp, color === "red" ? 3 : 4);
+  if (color === "red") {
+    assert.ok(["play", "play-struck"].includes(roomAfter.phase));
+    assert.notEqual(targetView.currentAction?.kind, "response");
+  } else {
+    assert.equal(roomAfter.phase, "response");
+    assert.equal(targetView.currentAction?.requirement, "dodge");
+  }
   assert.equal(roomCardCount(room.code, original.id), 1);
-  assert.equal(roomCardCount(room.code, replacement.id), 0, "the final card is held by the private checkpoint");
+  assert.equal(roomCardCount(room.code, replacement.id), 1, "the final card enters the Discard once");
   assert.equal(hand(sima.id).some(card => card.id === replacement.id), false);
-  const after = control();
-  assert.equal(after.s, before.s + 2);
-  assert.equal(after.p, before.p + 2);
+  assert.equal(after.s, before.s + 3);
+  assert.equal(after.p, before.p + 3);
   assert.equal(after.acked, after.reserved);
   assert.equal(after.sealed, after.reserved);
   assert.equal((await actAs("trigger", sima.id, { providerId: "sima_yi_guicai", cardId: replacement.id })).status, 409);
+  if (color === "black") {
+    const dodge = hand(target.id).find(card => card.kind === "Dodge");
+    assert.ok(dodge);
+    assert.equal((await actAs("respond", target.id, { providerId: "card", cardId: dodge.id })).status, 200);
+    assert.equal(roomCardCount(room.code, dodge.id), 1);
+    assert.equal((await state(room.code, room.token, false, target.id)).data.players.find(player => player.id === target.id).hp, 4);
+  }
 }
 
 // The protected fixture requires the Bot Runtime's DO and Queue bindings.
 if (process.env.GAME_TEST_PROFILE === "bot-runtime") {
-  test("FND-PORT-03D4B protected Cavalry reuses the actual Judgement replacement", assertProtectedCavalryReplacement);
+  test("FND-PORT-03D4B protected Cavalry reuses the actual Judgement replacement", { timeout: 90_000 }, async () => {
+    for (const color of ["red", "black"]) await assertProtectedCavalryReplacement(color);
+  });
 }
 
 test("Cavalry uses the shared Judgement replacement continuation", async () => {

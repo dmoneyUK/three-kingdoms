@@ -10,7 +10,7 @@ import { cardDefinition, isAttackCard } from "../../../../game/cards";
 import { bindCanonicalIdleExpiry } from "./operations/lifecycle";
 import { readCanonicalYinYang } from "./operations/yin-yang-swords";
 import { DEFLECTION_PROVIDER, readCanonicalDeflectionChoice, readCanonicalDeflectedAttack } from "./operations/deflection";
-import { readCanonicalCavalryTarget } from "./operations/judgement-extra";
+import { readCanonicalCavalryResponse, readCanonicalCavalryTarget } from "./operations/judgement-extra";
 import { getTriggeredEffects } from "../../../../game/capabilities/triggers";
 import { canTargetCharacter } from "../../../../game/capabilities/targeting";
 import { resolveDamageModifiers } from "../../../../game/capabilities/damage-modifiers";
@@ -873,8 +873,8 @@ function w05BorrowedDodgeAllowed(snapshot: CanonicalSnapshot, input: CanonicalW0
 }
 
 function w05OrdinaryDodgeAllowed(snapshot: CanonicalSnapshot, input: CanonicalW05PlayInput): boolean {
-  if (readCanonicalBorrowedSword(snapshot, "attack")) return w05BorrowedDodgeAllowed(snapshot, input);
-  const deflected = readCanonicalDeflectedAttack(snapshot);
+  if (input.mode === "ordinary_dodge" && readCanonicalBorrowedSword(snapshot, "attack")) return w05BorrowedDodgeAllowed(snapshot, input);
+  const deflected = input.mode === "ordinary_dodge" ? readCanonicalDeflectedAttack(snapshot) : null;
   const { room, players, work, scheduler } = snapshot;
   const actor = players.find(player => player.id === input.actorId);
   if (!actor || room.status !== "playing" || room.write_protocol !== 1 || room.phase !== "response"
@@ -898,12 +898,13 @@ function w05OrdinaryDodgeAllowed(snapshot: CanonicalSnapshot, input: CanonicalW0
   const continuationCausal = continuation?.causal as Record<string, unknown> | undefined;
   const envelope = parseCausalEnvelope(room.causal_envelope_json);
   const frame = envelope?.frames.find(item => item.frameId === envelope.activeFrameId);
+  const cavalry = input.mode === "cavalry_dodge" && readCanonicalCavalryResponse(snapshot);
+  if (input.mode === "cavalry_dodge" && !cavalry) return false;
   if (!source || source.id === actor.id || source.seat !== room.turn_seat || source.alive !== 1
     || pending?.kind !== "response" || pending.actorId !== actor.id
-    || !deflected && !readCanonicalEightTrigramsResolution(snapshot)
-    || pending.delegation !== undefined || (deflected ? Boolean(pending.disabledProviderIds?.length)
-      : !Array.isArray(pending.disabledProviderIds) || pending.disabledProviderIds.length !== 1
-        || pending.disabledProviderIds[0] !== "eight_trigrams_dodge")
+    || (!cavalry && !deflected && (!readCanonicalEightTrigramsResolution(snapshot) || !Array.isArray(pending.disabledProviderIds)
+      || pending.disabledProviderIds.length !== 1 || pending.disabledProviderIds[0] !== "eight_trigrams_dodge"))
+    || pending.delegation !== undefined || ((cavalry || deflected) && Boolean(pending.disabledProviderIds?.length))
     || requirement?.kind !== "dodge" || requirement.sourceId !== source.id
     || requirement.targetId !== actor.id || (requirement.count ?? 1) !== 1 || continuation?.kind !== "attack"
     || continuation.origin !== "card" || continuation.sourceId !== source.id || continuation.targetId !== actor.id
@@ -961,7 +962,7 @@ function w05OrdinaryDodgeAllowed(snapshot: CanonicalSnapshot, input: CanonicalW0
 function w05PlayAllowed(snapshot: CanonicalSnapshot,
   input: CanonicalW05PlayInput): boolean {
   if (input.mode === "jijiang_dodge" || input.mode === "yin_yang_dodge") return w05JijiangDodgeAllowed(snapshot, input);
-  if (input.mode === "ordinary_dodge") return w05OrdinaryDodgeAllowed(snapshot, input);
+  if (input.mode === "ordinary_dodge" || input.mode === "cavalry_dodge") return w05OrdinaryDodgeAllowed(snapshot, input);
   const { room, players, work, scheduler } = snapshot;
   const actor = players.find((player) => player.id === input.actorId);
   if (!actor || room.status !== "playing" || room.write_protocol !== 1 || !room.phase?.startsWith("play")
@@ -2981,7 +2982,14 @@ async function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPe
     return expected && canonicalJson(expected) === canonicalJson(input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
   }
   if (input.kind === "w10_judgement_destination") return canonicalJudgementDestinationAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
-  if (input.kind === "w10_judgement_resume") return canonicalJudgementResumeAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
+  if (input.kind === "w10_judgement_resume") {
+    if (input.step === "cavalry_final") {
+      const { buildCanonicalJudgementStep } = await import("../route");
+      const expected = buildCanonicalJudgementStep(snapshot);
+      return expected && canonicalJson(expected) === canonicalJson(input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
+    }
+    return canonicalJudgementResumeAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
+  }
   if (input.kind === "w05_fanjian") {
     const { buildCanonicalFanjianOpen } = await import("../route");
     const expected = buildCanonicalFanjianOpen(snapshot, input.actorId, input.tokenHash, input.targetId,

@@ -139,10 +139,11 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
     const token = input.kind === "w10_judgement_record" ? `AND actor.token_hash = ?${next + 2}` : "";
     if (input.kind === "w10_judgement_record") extra.push(input.tokenHash);
     const phase = input.kind === "w10_judgement_record" ? "response" : "resolving";
+    const hero = input.kind === "w10_judgement_resume" && input.step === "cavalry_final" ? "ma-chao" : "guo-jia";
     operation = `r.status = 'playing' AND r.write_protocol = 1 AND r.phase = '${phase}'
       AND r.pending_json IS ?${next + 1}
       AND EXISTS(SELECT 1 FROM players actor WHERE actor.room_id = r.id AND actor.id = ?${next}
-        AND actor.alive = 1 AND actor.seat >= 0 AND actor.hero = 'guo-jia' ${token}
+        AND actor.alive = 1 AND actor.seat >= 0 AND actor.hero = '${hero}' ${token}
         AND ((actor.controller_type = 'human' AND actor.is_test_player = 0)
           OR (r.test_room = 1 AND actor.controller_type = 'test' AND actor.is_test_player = 1)))
       AND NOT EXISTS(SELECT 1 FROM bot_work w WHERE w.room_id = r.id)
@@ -357,7 +358,7 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
     extra.push(input.actorId, input.tokenHash, input.expectedTurnSeat, input.expectedTurnEpoch,
       input.expectedPhase, input.observedAtMs);
     const responsePending = next + 6;
-    const responseMode = input.mode === "jijiang_dodge" || input.mode === "ordinary_dodge" || input.mode === "yin_yang_dodge";
+    const responseMode = input.mode === "jijiang_dodge" || input.mode === "ordinary_dodge" || input.mode === "yin_yang_dodge" || input.mode === "cavalry_dodge";
     if (responseMode) extra.push(input.expectedPendingJson);
     let actorFence: string;
     if (input.runtimeFence) {
