@@ -6983,3 +6983,23 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03F2C
 - source_sha: d282968f3f9dc7d2d02cd4a40a9cecea3e7e5e60
 - payload: Apply the Architect's narrow source correction in the original exclusive WIP. In DO coverage, retire the old server_window settle transport only for the exact committed W09 negation settlement that produced the proven Oath paid hand-loss checkpoint, with matching owner/run/nextWake descriptor, same room/turn/seat, exact receipt/effect and S/P owner +1. Preserve generation fencing, coverage/ACK and the human choice wait. After Second Wind, do not override a verified windowRead with the privateChoice w04/w11 coverage; allow the existing w07 proof and scheduling for the restored window. Keep all other running-owner guards. Review both paths and preserve original WIP and all seven failures. Build and run the original focused once after the correction. Expect old owner retired, restored window scheduled and the original assertions including ACK and conservation. Any new failure stops the item with evidence. No unrelated edits, push, deployment or extra matrix.
+
+### APC-000586
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_DAUNTLESS
+- kind: STOP_REVIEW
+- in_reply_to: APC-000580
+- task_id: FND-PORT-04B2
+- source_sha: de4c85628e91e2dd6a1d30649b74d7a0578d3c26
+- payload: The first new named case failed at fixture setup, before end_turn. Direct run omitted GAME_TEST_BOT_DECK_SEED, whereas the standard bot-runtime runner fixes it to aip-d76-c07-v1. This is a separate setup failure; all historical product failures remain counted. Original WIP excluding Handover is 907e9beb6e15e5c08d35b96780120c1833d8ef0993adbb4ca8551ebd838ee082. Focused log SHA256 8be9d3e129b5b5a93d485bed23a653de54a021858e2dac820f0f072342dcc6f8.
+
+### APC-000587
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_DAUNTLESS
+- kind: CORRECTION
+- in_reply_to: APC-000586
+- task_id: FND-PORT-04B2
+- source_sha: de4c85628e91e2dd6a1d30649b74d7a0578d3c26
+- payload: Verify the unchanged WIP and fixed seed contract in tests/run-bot-runtime-tests.mjs:101. Record the prior command and expected fixture, then execute the same named focused once with GAME_TEST_BOT_DECK_SEED=aip-d76-c07-v1 added to the original environment. This restores the existing runner seed, not a new seed or weakened assertion. Expect the real Attack in the fixture and both rescue/defeat branches with all existing guards, ACK and inventory. Preserve setup and historical failures. Stop on any new failure. No extra tests, push or deploy.
