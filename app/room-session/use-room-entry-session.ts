@@ -13,6 +13,7 @@ import { isLocalDrawTwoNegation, isLocalDrawTwoPostHint, isLocalDrawTwoSuccessor
 import { isLocalAxePending, isLocalAxePostHint, isLocalAxeSuccessor } from "./local-room-read-capability";
 import { isLocalDyingPostHint, isLocalDyingWindowRead, ownsCanonicalDyingExpiry } from "./local-room-read-capability";
 import { isLocalComposureRead, isLocalComposureSuccessor, isLocalComposureTurnRead, isLocalOrdinaryDiscardRead, localComposurePostIntent } from "./local-room-read-capability";
+import { isLocalGanglieRead, isLocalGanglieSuccessor, localGangliePostIntent } from "./local-room-read-capability";
 import { isLocalCommittedLossWindow, isLocalCommittedLossSuccessor, localCommittedLossPostIntent } from "./local-room-read-capability";
 import { isLocalTriumphantRead, isLocalTriumphantPostHint, isLocalTriumphantSuccessor } from "./local-room-read-capability";
 import { isLocalRetaliationRead, isLocalRetaliationSuccessor, localRetaliationPostIntent, type LocalRetaliationReadIntent } from "./local-room-read-capability";
@@ -193,6 +194,26 @@ export function useRoomEntrySession(): RoomEntrySession {
           || pair.sessionView.viewerId !== view.viewerId || !isLocalComposureSuccessor(current, candidate, intent)) return null;
         return intent === "apply" && candidate.publicPresentationTurn?.epoch === current.publicPresentationTurn?.epoch
           ? "continuing" : "complete";
+      },
+      allowLegacyGanglieRead: (candidate) => isLocalGanglieRead(candidate ?? null),
+      localGangliePostIntent: (current, view, action, extra) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        return pair.room === current && view.active && view.roomCode === current.code && view.viewerId === current.meId
+          && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
+          && pair.sessionView.viewerId === view.viewerId ? localGangliePostIntent(current, action, extra) : null;
+      },
+      isLocalGanglieClockReady: (view) => {
+        const clock = roomSessionStore.getClockSnapshot();
+        return Boolean(view.active && view.instance && clock && clock.epoch === view.epoch
+          && clock.instance === view.instance && clock.viewerId === view.viewerId
+          && estimateRoomClock(clock, performance.now(), typeof document === "undefined" || document.visibilityState !== "hidden"));
+      },
+      retainLocalGanglieResult: (current, candidate, view, intent) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        return Boolean(view.active && view.instance && view.roomCode === current.code && view.viewerId === current.meId
+          && pair.room?.code === view.roomCode && pair.room.meId === view.viewerId
+          && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
+          && pair.sessionView.viewerId === view.viewerId && isLocalGanglieSuccessor(current, candidate, intent));
       },
       allowLegacyRetaliationRead: (candidate) => isLocalRetaliationRead(candidate ?? null) || isLocalCommittedLossWindow(candidate ?? null) || isLocalTriumphantRead(candidate ?? null),
       validateLocalTriumphantResult: (candidate, view) => {
