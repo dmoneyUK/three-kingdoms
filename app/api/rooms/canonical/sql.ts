@@ -203,7 +203,7 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
       AND r.phase IS ?${oldPhase} AND r.pending_json IS ?${oldPending}
       AND EXISTS(SELECT 1 FROM players actor WHERE actor.room_id = r.id AND actor.id = ?${actorId}
         AND actor.token_hash = ?${tokenHash} AND actor.alive = 1 AND actor.seat >= 0 AND ${actorSeat} AND ${actorFence})`;
-  } else if (input.kind === "w11_ordinary_damage" || input.kind === "w12_dying" || input.kind === "w12_continue" || input.kind === "w06_recovery") {
+  } else if (input.kind === "w11_ordinary_damage" || input.kind === "w12_dying" || input.kind === "w12_continue" || input.kind === "w06_recovery" || input.kind === "w13_turn_reaction") {
     extra.push(input.actorId, input.tokenHash, input.expectedTurnSeat, input.expectedTurnEpoch, input.expectedPhase, input.expectedPendingJson);
     operation = `r.status = 'playing' AND r.write_protocol = 1 AND r.turn_seat IS ?${next + 2}
       AND r.turn_epoch = ?${next + 3} AND r.phase IS ?${next + 4} AND r.pending_json IS ?${next + 5}
@@ -854,7 +854,7 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
   const scopedRoom = handoffStep || input.kind === "w03_choose_hero" || input.kind === "w03_initial_deal"
     ? `EXISTS(SELECT 1 FROM canonical_tx_step room_scope WHERE room_scope.room_uuid = ?1
         AND room_scope.sequence = ?2 AND room_scope.step_id = 2 AND room_scope.ok = 1)`
-    : (input.kind === "w11_ordinary_damage" || input.kind === "w12_dying" || input.kind === "w12_continue" || input.kind === "w06_recovery") || (input.kind === "w11_jijiang_damage" || input.kind === "w11_yin_yang_damage") || input.kind === "w11_kirin" || input.kind === "w11_frost" || input.kind === "w11_axe" || input.kind === "w11_green_dragon" || input.kind === "w05_borrowed_sword" || input.kind === "w05_yin_yang_choice" || input.kind === "w05_play" || input.kind === "w05_influencing_attack" || input.kind === "w05_fanjian" || input.kind === "w05_stratagem_root" || input.kind === "w05_stratagem_continue"
+    : (input.kind === "w11_ordinary_damage" || input.kind === "w12_dying" || input.kind === "w12_continue" || input.kind === "w06_recovery" || input.kind === "w13_turn_reaction") || (input.kind === "w11_jijiang_damage" || input.kind === "w11_yin_yang_damage") || input.kind === "w11_kirin" || input.kind === "w11_frost" || input.kind === "w11_axe" || input.kind === "w11_green_dragon" || input.kind === "w05_borrowed_sword" || input.kind === "w05_yin_yang_choice" || input.kind === "w05_play" || input.kind === "w05_influencing_attack" || input.kind === "w05_fanjian" || input.kind === "w05_stratagem_root" || input.kind === "w05_stratagem_continue"
       ? `EXISTS(SELECT 1 FROM canonical_tx_step room_scope WHERE room_scope.room_uuid = ?1
           AND room_scope.sequence = ?2 AND room_scope.step_id = 2 AND room_scope.ok = 1)`
     : roomEquality;
@@ -1512,7 +1512,7 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
           AND scope.sequence = ?2 AND scope.step_id = 0 AND scope.value = 1 AND scope.ok = 1)`, values));
       statements.push(guardChanges(room.id, permit.sequence, 30 + index, 1));
     }
-  } else if (input.kind === "w11_ordinary_damage" || input.kind === "w12_dying" || input.kind === "w12_continue" || input.kind === "w06_recovery") {
+  } else if (input.kind === "w11_ordinary_damage" || input.kind === "w12_dying" || input.kind === "w12_continue" || input.kind === "w06_recovery" || input.kind === "w13_turn_reaction") {
     const { room } = snapshot;
     const scope = `EXISTS(SELECT 1 FROM canonical_tx_step s WHERE s.room_uuid = ?1
       AND s.sequence = ?2 AND s.step_id = 0 AND s.value = 1 AND s.ok = 1)`;
