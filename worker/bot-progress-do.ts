@@ -1,3 +1,4 @@
+import { readCanonicalOathHandLoss } from "../app/api/rooms/canonical/operations/oath";
 import { classifyCanonicalRecovery, readCanonicalRecovery, readCanonicalRecoveryChoice, type RecoveryObligation } from "../app/api/rooms/canonical/operations/recovery";
 import { classifyCanonicalTurnHandoff, type TurnHandoffObligation } from "../app/api/rooms/canonical/operations/turn";
 import { classifyCanonicalTurnContinue, readCanonicalTurnChoice, readCanonicalTurnContinue, readCanonicalTurnReactionContext,
@@ -1810,7 +1811,9 @@ export class BotProgressAlarm {
         && bindPaidHandLossRestore(snapshot, { actorId: actor.id, tokenHash: actor.token_hash,
           expectedPendingJson: snapshot.room.pending_json!, expectedSchedulingRevision: snapshot.protocol.control.scheduling_revision }));
     })();
-    const paidHandLoss = hasCanonicalPaidHandLoss(snapshot);
+    const oathLossProof = readCanonicalOathHandLoss(snapshot);
+    const oathHandLoss = Boolean(oathLossProof);
+    const paidHandLoss = hasCanonicalPaidHandLoss(snapshot) || oathHandLoss;
     if (kirinObligation) coverageKind = "w11_kirin_checkpoint";
     else if (readCanonicalKirin(snapshot, "choice")) coverageKind = "w11_damage";
     if (axeObligation) coverageKind = "w11_axe_checkpoint";
@@ -1910,6 +1913,23 @@ export class BotProgressAlarm {
       ? readCanonicalClaimedWindow(snapshot, windowOwner.windowId, windowOwner.claimId, this.now()) : null;
     const exactCommit = Boolean(lastTerminalRow?.state === "committed"
       && lastTerminalRow.committedS === control.scheduling_revision && lastTerminalRow.committedP === control.projection_revision);
+    // A settled Negation may suspend its original Oath window for Second Wind.
+    // Retire only the exact covered W08 owner whose W09 produced this paid loss.
+    const oathSettlementCommit = Boolean(oathLossProof?.lost.kind === "Negation"
+      && exactCommit && lastPermit?.operationKind === "f1.w09.window_settle"
+      && lastPermit.roomUuid === identity.roomId && identity.roomId === snapshot.room.id
+      && lastTerminalRow?.state === "committed" && lastTerminalRow.roomUuid === lastPermit.roomUuid
+      && lastTerminalRow.sequence === lastPermit.sequence && lastTerminalRow.mutationId === lastPermit.mutationId
+      && lastTerminalRow.intentDigest === lastPermit.intentDigest && lastTerminalRow.operationKind === lastPermit.operationKind
+      && lastTerminalRow.effectId === `f1:${lastPermit.mutationId}`
+      && previous.kind === "w08_window_claim" && windowOwner?.operation === "settle" && windowOwner.windowKind === "negation"
+      && windowOwner.roomUuid === identity.roomId && windowOwner.turnEpoch === snapshot.room.turn_epoch
+      && windowOwner.turnSeat === snapshot.room.turn_seat
+      && previous.schedulingRevision === windowOwner.observedS && previous.projectionRevision === windowOwner.observedP
+      && captured.record.coveredS === previous.schedulingRevision && captured.record.coveredThrough + 1 === lastPermit.sequence
+      && control.scheduling_revision === windowOwner.observedS + 1 && control.projection_revision === windowOwner.observedP + 1
+      && transport.state === "running" && JSON.stringify(transport.run?.descriptor) === JSON.stringify(windowOwner)
+      && JSON.stringify(transport.nextWake?.descriptor) === JSON.stringify(windowOwner));
     // A W06 commit may be observed again after its transport has retired but
     // before coverage/ACK. Only the exact successor of the covered recovery
     // may establish the persisted dying checkpoint's wake.
@@ -2012,6 +2032,9 @@ export class BotProgressAlarm {
           || row.operationKind === "f1.w05.play" || row.operationKind === "f1.w09.harvest_step"
           || Boolean(readCanonicalDyingWindow(snapshot)) && (row.operationKind === "f1.w09.private_choice" || row.operationKind === "f1.w11.ordinary_damage"
             || row.operationKind === "f1.w13.turn_reaction" || row.operationKind === "f1.w12.continue" || row.operationKind === "f1.w09.window_settle")))
+        || windowRead.kind === "negation" && lastPermit?.operationKind === "f1.w09.private_choice"
+          && previous.kind === "w05_paid_hand_loss" && exactCommit
+          && control.scheduling_revision === previous.schedulingRevision + 1 && control.projection_revision === previous.projectionRevision + 1
         || windowRead.kind === "negation" && lastPermit?.operationKind === "f1.w10.judgement_step"
           && lastTerminalRow?.state === "committed" && exactCommit;
       if (!sameWindowCoverage && !matchingCommit) return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
@@ -2051,6 +2074,7 @@ export class BotProgressAlarm {
       return { summary: await this.canonicalPermitSummary(identity), status: 409 };
     }
     if (coverageKind === "w05_paid_hand_loss" && !dyingHandLoss && !(lastPermit?.operationKind === "f1.w05.play" && lastTerminalRow?.state === "committed")
+      && !oathSettlementCommit
       && !(captured.record.descriptor.kind === coverageKind && captured.record.coveredS === control.scheduling_revision)) {
       return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
     }
@@ -2261,8 +2285,8 @@ export class BotProgressAlarm {
       && captured.record.descriptor.projectionRevision === control.projection_revision) coverageKind = "w11_damage";
     const privateChoiceCommit = lastPermit?.operationKind === "f1.w09.private_choice"
       && lastTerminalRow?.state === "committed" && exactCommit;
-    if (privateChoiceCommit && !turnContinue && !turnHandoff && hasCanonicalW04Snapshot(snapshot)) coverageKind = "w04_turn_progress";
-    else if (privateChoiceCommit && !turnContinue && !turnHandoff && hasCanonicalW05Snapshot(snapshot)) coverageKind = "w11_damage";
+    if (privateChoiceCommit && !windowRead && !turnContinue && !turnHandoff && hasCanonicalW04Snapshot(snapshot)) coverageKind = "w04_turn_progress";
+    else if (privateChoiceCommit && !windowRead && !turnContinue && !turnHandoff && hasCanonicalW05Snapshot(snapshot)) coverageKind = "w11_damage";
     if (coverageKind === "w03_hero_selection"
       && !["f1.w03.start_heroes", "f1.w03.choose_hero"].includes(permits.at(-1)?.operationKind ?? "")) {
       return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
@@ -2363,6 +2387,15 @@ export class BotProgressAlarm {
             next.serverTransport = { ...initialCanonicalServerTransport(), transportGeneration: t.transportGeneration,
               retiredGeneration: t.transportGeneration };
           }
+        }
+        if (provenCoverageKind === "w05_paid_hand_loss" && lastPermit?.operationKind === "f1.w09.window_settle") {
+          const t = current.serverTransport;
+          if (!oathSettlementCommit || !windowOwner || t.state !== "running"
+            || JSON.stringify(t.run?.descriptor) !== JSON.stringify(windowOwner)
+            || JSON.stringify(t.nextWake?.descriptor) !== JSON.stringify(windowOwner)) return null;
+          // No wake is scheduled while the real Second Wind choice is pending.
+          next.serverTransport = { ...initialCanonicalServerTransport(), transportGeneration: t.transportGeneration,
+            retiredGeneration: t.transportGeneration };
         }
         if (provenCoverageKind === "w07_response_window" && windowRead && readCanonicalDyingWindow(snapshot)
           && dyingOwner && dyingCommit) {

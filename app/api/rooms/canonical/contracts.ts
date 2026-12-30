@@ -582,7 +582,7 @@ export type CanonicalPrivateChoiceInput = {
   step: "attack_damage" | "legacy_open" | "legacy_decline" | "legacy_assign" | "stargazing_open" | "stargazing_decline" | "stargazing_order"
     | "triumphant_recover" | "triumphant_draw" | "triumphant_decline"
     | "daredevil_apply" | "daredevil_decline" | "retaliation_apply" | "retaliation_decline"
-    | "retaliation_hand_loss_apply" | "retaliation_hand_loss_decline"
+    | "retaliation_hand_loss_apply" | "retaliation_hand_loss_decline" | "oath_hand_loss_apply" | "oath_hand_loss_decline"
     | "ganglie_discard" | "divine_apply" | "divine_decline" | "fanjian_combined" | "fanjian_suit" | "fanjian_card";
   actorId: string;
   tokenHash: string;
