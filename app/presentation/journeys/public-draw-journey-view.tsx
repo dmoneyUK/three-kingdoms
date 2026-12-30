@@ -40,6 +40,19 @@ type DrawJourneyGeometry = {
   targetLocalCenter: { x: number; y: number };
   targetScale: number;
 };
+type DrawCancellationReason =
+  | "unmounted" | "reduced-motion-or-hidden" | "viewport-or-visibility-change"
+  | "measurement-unavailable" | "geometry-changed" | "coordinates-changed"
+  | "priority-stage" | "invalid-layout" | "invalid-endpoint" | "completed";
+type DrawCancellationDetails = {
+  root?: HTMLElement | null;
+  initial?: DrawJourneyGeometry | null;
+  measured?: DrawJourneyGeometry | null;
+  coordinateChanged?: boolean;
+};
+type DrawDiagnosticWindow = Window & {
+  __ux3PublicDrawCancellationProbe?: (sample: unknown) => void;
+};
 export type TestStationaryRect = (input: { candidate: PublicDrawJourney; table: HTMLElement; coordinates: PublicStageTableCoordinateSpace }) => PublicStageRect | null;
 
 const REVEAL_HOLD_MS = 800;
@@ -71,6 +84,46 @@ function visibleElement(element: HTMLElement): boolean {
   const rect = element.getBoundingClientRect();
   return style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity) !== 0
     && rect.width > 0 && rect.height > 0;
+}
+
+// The browser harness opts in before mounting. Production builds never emit this
+// diagnostic, and the sample contains no cards, private state, or room tokens.
+function reportDrawCancellation(eventId: string, reason: DrawCancellationReason, details: DrawCancellationDetails) {
+  if (process.env.NODE_ENV === "production" || typeof window === "undefined") return;
+  const report = (window as DrawDiagnosticWindow).__ux3PublicDrawCancellationProbe;
+  if (typeof report !== "function") return;
+  try {
+    const root = details.root ?? null;
+    const table = root?.closest<HTMLElement>(".play-table") ?? null;
+    const prioritySelectors = [
+      ".card-pool-target-stage", ".battlefield-choice-stage", ".end-turn-confirmation-stage",
+      ".interaction-stage-dying", ".dying-handoff-compact", ".private-draw-stage",
+      "[data-private-hand-arrival-stage='true']", ".private-card-distribution-dialog",
+      ".private-deck-reorder-dialog", ".mandatory-choice-dialog", ".harvest-choice-stage",
+      ".local-player-dock[data-attack-response-prompt='true']", "[data-end-turn-confirmation='true']",
+    ];
+    const rect = (value: PublicStageRect) => [value.left, value.top, value.right, value.bottom]
+      .map((coordinate) => Math.round(coordinate * 10) / 10);
+    const geometry = (value: DrawJourneyGeometry | null | undefined) => value ? {
+      stationary: rect(value.stationaryClientRect), target: rect(value.targetClientRect),
+      stationaryLocal: rect(value.stationaryLocalRect), targetLocal: rect(value.targetLocalRect),
+      targetScale: Math.round(value.targetScale * 1000) / 1000,
+    } : null;
+    report({
+      eventId, reason, phase: root?.dataset.publicDrawJourneyPhase ?? null,
+      connected: root?.isConnected ?? false, visibility: document.visibilityState,
+      reducedMotion: reducedMotionRequested(),
+      priority: prioritySelectors.filter((selector) => [...(table?.querySelectorAll<HTMLElement>(selector) ?? [])].some(visibleElement)),
+      detailsOpen: [...document.querySelectorAll<HTMLElement>(".card-details-panel, .hero-details-panel")].some(visibleElement),
+      initial: geometry(details.initial), measured: geometry(details.measured),
+      sameTable: details.initial && details.measured ? details.initial.table === details.measured.table : null,
+      sameH4: details.initial && details.measured ? details.initial.h4 === details.measured.h4 : null,
+      sameRecipient: details.initial && details.measured ? details.initial.recipientAnchor === details.measured.recipientAnchor : null,
+      coordinateChanged: details.coordinateChanged ?? null,
+    });
+  } catch {
+    // Diagnostics must never change the journey's cancellation behavior.
+  }
 }
 
 function rectOf(element: Element): PublicStageRect {
@@ -309,8 +362,10 @@ export function PublicDrawJourneyView({
     cancelCallbackRef.current = onCancel;
   }, [candidate, coordinates, onCancel]);
 
-  const cancel = useCallback(() => {
+  const cancel = useCallback((reason: DrawCancellationReason, details: DrawCancellationDetails = {}) => {
     if (cancelledRef.current) return;
+    const active = candidateRef.current;
+    if (active) reportDrawCancellation(active.eventId, reason, { ...details, root: details.root ?? rootRef.current });
     cancelledRef.current = true;
     disposeAttemptRef.current?.();
     disposeAttemptRef.current = null;
@@ -318,7 +373,6 @@ export function PublicDrawJourneyView({
       setCancelled(true);
       setVisual(null);
     }
-    const active = candidateRef.current;
     if (active) cancelCallbackRef.current(active);
   }, []);
 
@@ -327,6 +381,7 @@ export function PublicDrawJourneyView({
     candidate.rootEventId, candidate.recipientId, candidate.order, candidate.amount, candidate.kind]);
 
   const setRoot = useCallback((node: HTMLDivElement | null) => {
+    const previousRoot = rootRef.current;
     rootRef.current = node;
     if (node) {
       mountedRef.current = true;
@@ -334,7 +389,7 @@ export function PublicDrawJourneyView({
     }
     if (mountedRef.current) {
       mountedRef.current = false;
-      cancel();
+      cancel("unmounted", { root: previousRoot });
     }
   }, [cancel]);
 
@@ -342,7 +397,7 @@ export function PublicDrawJourneyView({
     if (typeof window === "undefined") return;
     if (cancelledRef.current) return;
     if (reducedMotionRequested() || document.visibilityState === "hidden") {
-      cancel();
+      cancel("reduced-motion-or-hidden");
       return;
     }
 
@@ -368,7 +423,7 @@ export function PublicDrawJourneyView({
       }, delay);
       pendingTimers.add(id);
     };
-    const onInvalidatingChange = () => cancel();
+    const onInvalidatingChange = () => cancel("viewport-or-visibility-change");
     const media = window.matchMedia?.("(prefers-reduced-motion: reduce)");
     window.addEventListener("resize", onInvalidatingChange);
     window.addEventListener("orientationchange", onInvalidatingChange);
@@ -406,15 +461,25 @@ export function PublicDrawJourneyView({
     const checkDuringJourney = () => {
       if (disposed || cancelledRef.current) return;
       if (reducedMotionRequested() || document.visibilityState === "hidden") {
-        cancel();
+        cancel("reduced-motion-or-hidden", { initial: initialGeometry });
         return;
       }
       const measurement = measure();
-      if (!measurement || !initialGeometry
-        || !sameGeometry(initialGeometry, measurement.geometry)
-        || measurement.coordinateSignature !== initialCoordinateSignature
-        || drawInterrupted(root, measurement.geometry)) {
-        cancel();
+      const details = { initial: initialGeometry, measured: measurement?.geometry };
+      if (!measurement || !initialGeometry) {
+        cancel("measurement-unavailable", details);
+        return;
+      }
+      if (!sameGeometry(initialGeometry, measurement.geometry)) {
+        cancel("geometry-changed", details);
+        return;
+      }
+      if (measurement.coordinateSignature !== initialCoordinateSignature) {
+        cancel("coordinates-changed", { ...details, coordinateChanged: true });
+        return;
+      }
+      if (drawInterrupted(root, measurement.geometry)) {
+        cancel("priority-stage", details);
         return;
       }
       schedule(checkDuringJourney);
@@ -425,7 +490,7 @@ export function PublicDrawJourneyView({
       if (!measurement) {
         attempts += 1;
         if (attempts < MAX_MEASURE_FRAMES) schedule(attemptReveal);
-        else cancel();
+        else cancel("measurement-unavailable");
         return;
       }
       const geometry = measurement.geometry;
@@ -434,8 +499,12 @@ export function PublicDrawJourneyView({
       const backWidth = proportionPercent(geometry.cardWidth, geometry.groupWidth);
       const backHeight = proportionPercent(geometry.cardHeight, geometry.groupHeight);
       const backGap = proportionPercent(geometry.cardGap, geometry.groupWidth);
-      if (backWidth === null || backHeight === null || backGap === null || drawInterrupted(root, geometry)) {
-        cancel();
+      if (backWidth === null || backHeight === null || backGap === null) {
+        cancel("invalid-layout", { initial: geometry, measured: geometry });
+        return;
+      }
+      if (drawInterrupted(root, geometry)) {
+        cancel("priority-stage", { initial: geometry, measured: geometry });
         return;
       }
       setVisual({
@@ -447,40 +516,62 @@ export function PublicDrawJourneyView({
       });
       schedule(() => {
         if (disposed || cancelledRef.current || reducedMotionRequested() || document.visibilityState === "hidden") {
-          cancel();
+          cancel("reduced-motion-or-hidden", { initial: geometry });
           return;
         }
         const firstPaintMeasurement = measure();
-        if (!firstPaintMeasurement || !sameGeometry(geometry, firstPaintMeasurement.geometry)
-          || initialCoordinateSignature !== firstPaintMeasurement.coordinateSignature
-          || drawInterrupted(root, firstPaintMeasurement.geometry)) {
-          cancel();
+        const firstPaintDetails = { initial: geometry, measured: firstPaintMeasurement?.geometry };
+        if (!firstPaintMeasurement) {
+          cancel("measurement-unavailable", firstPaintDetails);
+          return;
+        }
+        if (!sameGeometry(geometry, firstPaintMeasurement.geometry)) {
+          cancel("geometry-changed", firstPaintDetails);
+          return;
+        }
+        if (initialCoordinateSignature !== firstPaintMeasurement.coordinateSignature) {
+          cancel("coordinates-changed", { ...firstPaintDetails, coordinateChanged: true });
+          return;
+        }
+        if (drawInterrupted(root, firstPaintMeasurement.geometry)) {
+          cancel("priority-stage", firstPaintDetails);
           return;
         }
         schedule(checkDuringJourney);
         scheduleTimer(() => {
           if (cancelledRef.current || reducedMotionRequested() || document.visibilityState === "hidden") {
-            cancel();
+            cancel("reduced-motion-or-hidden", { initial: geometry });
             return;
           }
           const beforeMoveMeasurement = measure();
-          if (!beforeMoveMeasurement || !sameGeometry(geometry, beforeMoveMeasurement.geometry)
-            || initialCoordinateSignature !== beforeMoveMeasurement.coordinateSignature
-            || drawInterrupted(root, beforeMoveMeasurement.geometry)) {
-            cancel();
+          const beforeMoveDetails = { initial: geometry, measured: beforeMoveMeasurement?.geometry };
+          if (!beforeMoveMeasurement) {
+            cancel("measurement-unavailable", beforeMoveDetails);
+            return;
+          }
+          if (!sameGeometry(geometry, beforeMoveMeasurement.geometry)) {
+            cancel("geometry-changed", beforeMoveDetails);
+            return;
+          }
+          if (initialCoordinateSignature !== beforeMoveMeasurement.coordinateSignature) {
+            cancel("coordinates-changed", { ...beforeMoveDetails, coordinateChanged: true });
+            return;
+          }
+          if (drawInterrupted(root, beforeMoveMeasurement.geometry)) {
+            cancel("priority-stage", beforeMoveDetails);
             return;
           }
           const beforeMove = beforeMoveMeasurement.geometry;
           const destination = destinationCardRect(beforeMove);
           if (!destination) {
-            cancel();
+            cancel("invalid-layout", beforeMoveDetails);
             return;
           }
           const backWidth = proportionPercent(beforeMove.cardWidth * beforeMove.targetScale, destination.width);
           const backHeight = proportionPercent(beforeMove.cardHeight * beforeMove.targetScale, destination.height);
           const backGap = proportionPercent(beforeMove.cardGap * beforeMove.targetScale, destination.width);
           if (backWidth === null || backHeight === null || backGap === null) {
-            cancel();
+            cancel("invalid-layout", beforeMoveDetails);
             return;
           }
           setVisual({
@@ -493,14 +584,28 @@ export function PublicDrawJourneyView({
           schedule(checkDuringJourney);
           scheduleTimer(() => {
             const completedMeasurement = measure();
-            if (!completedMeasurement || !sameGeometry(geometry, completedMeasurement.geometry)
-              || initialCoordinateSignature !== completedMeasurement.coordinateSignature
-              || drawInterrupted(root, completedMeasurement.geometry)
-              || !drawEndpointIsValid(root, completedMeasurement.geometry)) {
-              cancel();
+            const completedDetails = { initial: geometry, measured: completedMeasurement?.geometry };
+            if (!completedMeasurement) {
+              cancel("measurement-unavailable", completedDetails);
               return;
             }
-            cancel();
+            if (!sameGeometry(geometry, completedMeasurement.geometry)) {
+              cancel("geometry-changed", completedDetails);
+              return;
+            }
+            if (initialCoordinateSignature !== completedMeasurement.coordinateSignature) {
+              cancel("coordinates-changed", { ...completedDetails, coordinateChanged: true });
+              return;
+            }
+            if (drawInterrupted(root, completedMeasurement.geometry)) {
+              cancel("priority-stage", completedDetails);
+              return;
+            }
+            if (!drawEndpointIsValid(root, completedMeasurement.geometry)) {
+              cancel("invalid-endpoint", completedDetails);
+              return;
+            }
+            cancel("completed", completedDetails);
           }, MOVE_DURATION_MS);
         }, REVEAL_HOLD_MS);
       });
