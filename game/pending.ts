@@ -12,7 +12,17 @@ export type CausalFields = { causal?: CausalContext };
 
 /** The one persisted decision in a room, independent of HTTP and D1. */
 export type AttackOrigin = "card" | "serpent_spear" | "green_dragon" | "halberd" | "duel" | "triggered" | "borrowed_sword";
-export type AttackDeclaration = { sourceId: string; targetId: string; origin: AttackOrigin; physicalCards: Card[]; attackCard?: Card; ignoresArmor?: boolean; requiredDodgeCount?: number; dodgeSuppressed?: boolean; sequenceStartCardId: string; /** Exact public card-play event that began this Attack interaction. */ rootEventId?: string; resumePhase: string; resumePlayerId?: string; resolutionId?: string } & CausalFields;
+/** Server-owned provenance carried from the paid forced choice through Dying. */
+export type BorrowedSwordAttackOrigin = {
+  roomUuid: string; turnEpoch: number; turnSeat: number;
+  borrowedSwordEventId: string; borrowedSwordResolutionId: string; borrowedSwordCardId: string;
+  forcedInteractionId: string; forcedFrameId: string; borrowerId: string; holderId: string; targetId: string;
+  attackEventId: string; attackResolutionId: string;
+  providerId: "card" | "guan_yu_red_card_attack" | "zhao_yun_dodge_as_attack" | "serpent_spear_attack";
+  materials: Card[];
+};
+export type BorrowedSwordDamageOrigin = BorrowedSwordAttackOrigin & { damageEventId: string };
+export type AttackDeclaration = { sourceId: string; targetId: string; origin: AttackOrigin; physicalCards: Card[]; attackCard?: Card; ignoresArmor?: boolean; requiredDodgeCount?: number; dodgeSuppressed?: boolean; sequenceStartCardId: string; /** Exact public card-play event that began this Attack interaction. */ rootEventId?: string; resumePhase: string; resumePlayerId?: string; resolutionId?: string; borrowedSwordOrigin?: BorrowedSwordAttackOrigin } & CausalFields;
 export type HarvestChoice = { cardId: string; playerId: string; playerName: string };
 export type HarvestParticipantProgressStatus = "PENDING" | "CURRENT" | "RESOLVED" | "NO_LONGER_APPLICABLE";
 export type HarvestParticipantProgressOutcome = "CHOSE_CARD" | "NEGATED";
@@ -58,7 +68,7 @@ export type JudgementNegationCausalResume =
   | { kind: "root" }
   | { kind: "parent"; stage: CausalFrame["stage"]; current: CausalFrameCurrent };
 /** Only effect-resumption data belongs in a canonical response continuation. */
-export type AttackContinuation = { kind: "attack"; sourceId: string; targetId: string; resumePhase?: string; resumePlayerId?: string; sequenceStartCardId?: string; /** Exact public card-play event that began this Attack interaction. */ rootEventId?: string; origin?: AttackOrigin; physicalCardId?: string; physicalSuit?: string; damageCards?: Card[]; ignoresArmor?: boolean; requiredDodgeCount?: number; resolutionId?: string } & CausalFields;
+export type AttackContinuation = { kind: "attack"; sourceId: string; targetId: string; resumePhase?: string; resumePlayerId?: string; sequenceStartCardId?: string; /** Exact public card-play event that began this Attack interaction. */ rootEventId?: string; origin?: AttackOrigin; physicalCardId?: string; physicalSuit?: string; damageCards?: Card[]; ignoresArmor?: boolean; requiredDodgeCount?: number; resolutionId?: string; borrowedSwordOrigin?: BorrowedSwordAttackOrigin } & CausalFields;
 export type InfluencingAttackContinuation = { kind: "influencing_attack"; sourceId: string; targetId: string; resumePhase: string; sequenceStartCardId: string; origin: "triggered" } & CausalFields;
 export type GroupParticipantProgressStatus = "PENDING" | "CURRENT" | "PAUSED" | "RESOLVED" | "NO_LONGER_APPLICABLE";
 export type GroupParticipantProgressOutcome = "AVOIDED" | "DAMAGED" | "NEGATED" | "DEFEATED";
@@ -400,7 +410,7 @@ export type DyingResumeEffect = {
   /** Server-owned proof for a later public outcome; absent in older saved continuations. */
   publicOutcome?: { eventId: string; rootEventId: string; skillLabel: string; hpCostLost: number };
 };
-export type DyingPending = CausalFields & { kind: "dying"; sharedRescue?: { round: number; responseEventId?: string }; sourceId: string | null; targetId: string; actorId: string; remainingIds: string[]; deadline: number; resumePlayerId: string; resumePhase?: string; resumePending?: GroupResponsePending; resumeTrigger?: DamageSufferedTriggerContinuation; resumeEffect?: DyingResumeEffect; rootEventId?: string; origin?: AttackOrigin; reason: string };
+export type DyingPending = CausalFields & { kind: "dying"; sharedRescue?: { round: number; responseEventId?: string }; sourceId: string | null; targetId: string; actorId: string; remainingIds: string[]; deadline: number; resumePlayerId: string; resumePhase?: string; resumePending?: GroupResponsePending; resumeTrigger?: DamageSufferedTriggerContinuation; resumeEffect?: DyingResumeEffect; rootEventId?: string; origin?: AttackOrigin; borrowedSwordOrigin?: BorrowedSwordDamageOrigin; reason: string };
 export type SharedResponseWindowPending = CausalFields & {
   kind: "shared_response_window";
   version: 1;

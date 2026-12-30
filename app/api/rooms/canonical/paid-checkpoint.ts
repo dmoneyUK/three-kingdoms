@@ -93,12 +93,19 @@ const suit = oneOf("♥", "♦", "♣", "♠");
 const card = shape({ id, kind: cardKind, suit, rank: oneOf("A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K") });
 const cards: Guard = (value) => Array.isArray(value) && value.every(card)
   && new Set(value.map((item: Card) => item.id)).size === value.length;
+const borrowedSwordOriginFields = { roomUuid: uuid, turnEpoch: nonNegative, turnSeat: seat,
+  borrowedSwordEventId: id, borrowedSwordResolutionId: id, borrowedSwordCardId: id,
+  forcedInteractionId: id, forcedFrameId: id, borrowerId: id, holderId: id, targetId: id,
+  attackEventId: id, attackResolutionId: id,
+  providerId: oneOf("card", "guan_yu_red_card_attack", "zhao_yun_dodge_as_attack", "serpent_spear_attack"), materials: cards };
+const borrowedSwordOrigin = shape(borrowedSwordOriginFields);
+const borrowedSwordDamageOrigin = shape({ ...borrowedSwordOriginFields, damageEventId: id });
 const causal = shape({ interactionId: id, frameId: id }, { parentFrameId: nullable(id), causeNodeId: id });
 const origin = oneOf("card", "serpent_spear", "green_dragon", "halberd", "duel", "triggered", "borrowed_sword");
 const attackPath = { sourceId: id, targetId: id, resumePhase: phase, sequenceStartCardId: id };
 const optionalAttackPath = { resumePlayerId: id, rootEventId: id, origin };
 const declaration = shape({ ...attackPath, origin, physicalCards: cards }, { ...optionalAttackPath,
-  attackCard: card, ignoresArmor: boolean, requiredDodgeCount: positive, dodgeSuppressed: boolean, resolutionId: id, causal,
+  attackCard: card, ignoresArmor: boolean, requiredDodgeCount: positive, dodgeSuppressed: boolean, resolutionId: id, borrowedSwordOrigin, causal,
 });
 
 function tagged(key: string, variants: Fields): Guard {
@@ -218,7 +225,7 @@ const dyingEffect = variant("draw_cards", { playerId: id, amount: positive, labe
 const dying = variant("dying", { sourceId: nullable(id), targetId: id, actorId: id, remainingIds: strings,
   deadline: nonNegative, resumePlayerId: id, reason: text }, {
   sharedRescue: shape({ round: positive }, { responseEventId: id }), resumePhase: phase, resumePending: groupResponse,
-  resumeTrigger: damage, resumeEffect: dyingEffect, rootEventId: id, origin, causal,
+  resumeTrigger: damage, resumeEffect: dyingEffect, rootEventId: id, origin, borrowedSwordOrigin: borrowedSwordDamageOrigin, causal,
 });
 const loss = shape({ playerId: id, lostCards: cards }, { reason: text });
 const beforeHand = shape({ playerId: id, beforeHand: cards });
