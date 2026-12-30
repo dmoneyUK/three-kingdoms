@@ -390,7 +390,7 @@ export type CanonicalDyingInput = {
 export type CanonicalTurnReactionInput = Omit<CanonicalDyingInput,
   "kind" | "stage" | "providerId" | "cardId" | "expectedPendingJson"> & {
   kind: "w13_turn_reaction";
-  stage: "open" | "advance" | "apply" | "decline";
+  stage: "open" | "advance" | "apply" | "decline" | "arm_composure";
   effectId: string | null;
   cardId: string | null;
   expectedPendingJson: string | null;

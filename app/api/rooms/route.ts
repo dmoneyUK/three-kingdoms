@@ -1303,8 +1303,8 @@ async function recoverClaimedHeroSkill(room: RoomRow, player: PlayerRow, hand: C
     db().prepare("UPDATE rooms SET phase = 'play', pending_json = NULL, discard_json = ?, log_json = ? WHERE id = ? AND phase = 'resolving'").bind(JSON.stringify(discard), JSON.stringify(log), room.id),
   ]);
 }
-async function actionRevisionFor(room: Pick<RoomRow, "status" | "phase" | "turn_epoch" | "pending_json" | "skill_state_json">,
-  players: Pick<PlayerRow, "id" | "seat" | "hero" | "hand_json">[], projectedActionPlayerId: string | null) {
+export async function actionRevisionFor(room: Pick<RoomRow, "status" | "phase" | "turn_epoch" | "pending_json" | "skill_state_json">,
+  players: readonly Pick<PlayerRow, "id" | "seat" | "hero" | "hand_json">[], projectedActionPlayerId: string | null) {
   // Keep the revision sensitive to private continuation/state changes without
   // placing their serialized contents in a value returned to every viewer.
   // Arming a response deadline and updating a Harvest card preview change
@@ -6144,6 +6144,14 @@ export function buildCanonicalTurnReaction(snapshot: CanonicalSnapshot, command:
   }
   const choice = readCanonicalTurnChoice(snapshot);
   if (!choice || choice.actor.id !== actor.id || room.phase !== "response") return null;
+  if (command.stage === "arm_composure") {
+    if (choice.kind !== "discard_phase" || choice.pending.deadline !== 0 || actor.id !== ending.id
+      || choice.options.length !== 1 || choice.options[0]?.effectId !== "lu_meng_keji"
+      || parse<Card[]>(actor.hand_json, []).length <= (actor.hp ?? 0)
+      || typeof room.log_json !== "string" || !Number.isSafeInteger(command.now + HUMAN_RESPONSE_TIMEOUT_MS)) return null;
+    pendingJson = serializePending({ ...choice.pending, deadline: command.now + HUMAN_RESPONSE_TIMEOUT_MS });
+    return { ...finish(), deckJson: room.deck_json, discardJson: room.discard_json, logJson: room.log_json };
+  }
   const applying = command.stage === "apply";
   if (applying && (!command.effectId || !choice.options.some(o => o.effectId === command.effectId))) return null;
   if (!applying && choice.kind === "turn_end" && choice.continuation.stage === "equipment") return null;
@@ -21084,8 +21092,26 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     // Idempotent: a refresh or duplicate request must never extend a human
     // decision. Only an unarmed pending response can receive its clock.
     if ((responsePending.deadline ?? 0) <= 0) {
-      const timedPending = { ...responsePending, deadline: nextResponseDeadline(me, true) };
-      await db.prepare("UPDATE rooms SET pending_json = ? WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(serializePending(timedPending), room.id, liveRoom.pending_json).run();
+      if (liveRoom.write_protocol === 1) {
+        if (internalBot) return json({ error: "This protected response clock is unavailable." }, 409);
+        const read = await readCanonicalSnapshot(env.DB, liveRoom.id, liveRoom.code);
+        if (read.kind !== "snapshot") return json({ error: "The response clock could not be safely read." }, 503);
+        const choice = readCanonicalTurnChoice(read.snapshot);
+        if (!choice || choice.kind !== "discard_phase" || choice.actor.id !== me.id)
+          return json({ error: "This protected response clock is unavailable." }, 409);
+        const input = buildCanonicalTurnReaction(read.snapshot, { kind: "w13_turn_reaction", stage: "arm_composure",
+          actorId: me.id, tokenHash: me.token_hash, actionRevision: await actionRevisionFor(read.snapshot.room, read.snapshot.players, me.id),
+          seed: crypto.randomUUID(), now: Date.now(), effectId: null, cardId: null });
+        if (!input) return json({ error: "This protected response clock is unavailable." }, 409);
+        const result = await executeCanonicalPlayTransition(env.DB,
+          (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO, liveRoom.id, liveRoom.code, input);
+        if (result.kind !== "committed") return json({ error: "The response clock could not be safely confirmed." }, result.status);
+      } else {
+        if (!await isExplicitLegacyRoom(env.DB, liveRoom))
+          return json({ error: "This response clock cannot be written safely." }, 503);
+        const timedPending = { ...responsePending, deadline: nextResponseDeadline(me, true) };
+        await db.prepare("UPDATE rooms SET pending_json = ? WHERE id = ? AND phase = 'response' AND pending_json = ?").bind(serializePending(timedPending), room.id, liveRoom.pending_json).run();
+      }
     }
     return json({ room: await roomState(code, token) });
   }
