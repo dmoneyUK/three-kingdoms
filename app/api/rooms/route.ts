@@ -92,7 +92,7 @@ import { CanonicalPermitStore } from "./canonical/permit-store";
 import { executeRegisteredCanonicalOperation } from "./canonical/writer";
 import { createCanonicalPermitTransport, hasCanonicalDyingWindowOwner, hasCanonicalTriggerOriginOwner } from "../../../worker/canonical-permits";
 import type { TriggerOrigin } from "../../../game/pending";
-import { readCanonicalDyingWindowEvidence } from "./canonical/operations/dying";
+import { readCanonicalDyingWindowEvidence, readCanonicalDyingWindow, isCanonicalGanglieDying } from "./canonical/operations/dying";
 import { bindCanonicalLossOrigin, readCanonicalLossOriginEvidence } from "./canonical/operations/loss-origin";
 import { executeCanonicalWindowSubmission } from "./canonical/operations/window-submission";
 import { readCanonicalSnapshot } from "./canonical/room-snapshot";
@@ -8562,7 +8562,7 @@ export function buildCanonicalDying(snapshot: CanonicalSnapshot, command: DyingC
     const skill = parse<KingSkillState>(room.skill_state_json, {});
     const amount = resolveDamageModifiers({ sourceId: target.id, sourceHero: target.hero, cause: "other", baseAmount: 1, turnState: skill });
     const hp = applyDamage(source.hp ?? 1, amount);
-    if (amount !== 1 || source.hp === null || isDying(hp)) return null;
+    if (amount !== 1 || source.hp === null) return null;
     const updated = rows.map(p => p.id === source.id ? { ...p, hp } : p);
     const post = damageSufferedTriggerOptions(target as PlayerRow, { ...source, hp } as PlayerRow, amount, undefined, [], [], [], "other", undefined, skill, true, []);
     // Do not skip an actual secondary damage reaction without a protected consumer.
@@ -8578,10 +8578,26 @@ export function buildCanonicalDying(snapshot: CanonicalSnapshot, command: DyingC
     const resumed: DamageSufferedTriggerContinuation = { ...damage, stage: "reaction",
       resolvedEffectIds: [...(damage.resolvedEffectIds ?? []), "xiahou_dun_ganglie"],
       secondaryEffectId: undefined, judgementCard: undefined };
-    const next = afterCanonicalPaidDamage(r, resumed, updated, parse<Card[]>(deckJson, []), parse<Card[]>(discardJson, []), log, () => id(10));
-    if (!next) return null;
-    phase = next.phase; pendingJson = next.pending ? serializePending(next.pending) : null; log = next.log;
-    causalJson = next.keepCausal ? room.causal_envelope_json : null;
+    if (isDying(hp)) {
+      const dying: DyingPending = { kind: "dying", sourceId: target.id, targetId: source.id, actorId: source.id,
+        remainingIds: [], deadline: 0, resumePlayerId: source.id, resumePhase: damage.resumePhase,
+        rootEventId: damage.rootEventId, resumeTrigger: resumed, causal: damage.causal,
+        reason: `Decide whether to give Peach to ${source.name}` };
+      const window = createSharedResponseWindow(updated, source.id, source.id, { mode: "DYING_PEACH", dying }, command.now, turnSeat);
+      const envelope = causalEnvelopeAtStage(r, damage.causal, "DYING", { currentSourceId: target.id,
+        currentEffect: "damage", currentTargetIds: [source.id], resolvingPlayerId: null }, id(15));
+      if (!window || !envelope) return null;
+      window.windowId = id(14);
+      phase = "dying"; pendingJson = serializePending(window); causalJson = JSON.stringify(envelope);
+      const projected: CanonicalSnapshot = { ...snapshot, players: updated, room: { ...room, phase, pending_json: pendingJson,
+        log_json: JSON.stringify(log), causal_envelope_json: causalJson } };
+      if (!readCanonicalDyingWindow(projected)) return null;
+    } else {
+      const next = afterCanonicalPaidDamage(r, resumed, updated, parse<Card[]>(deckJson, []), parse<Card[]>(discardJson, []), log, () => id(10));
+      if (!next) return null;
+      phase = next.phase; pendingJson = next.pending ? serializePending(next.pending) : null; log = next.log;
+      causalJson = next.keepCausal ? room.causal_envelope_json : null;
+    }
     change(source as PlayerRow, { hp });
   } else if (command.kind === "w11_ordinary_damage" && command.stage === "damage") {
     if (room.phase !== "response" || pending?.kind !== "response" || pending.delegation
@@ -8703,6 +8719,13 @@ export function buildCanonicalDying(snapshot: CanonicalSnapshot, command: DyingC
     const outcome = determineMatchOutcome(rows);
     if (outcome) { status = "finished"; phase = "finished"; log = canonicalVictoryLog(log, outcome, id(15)); }
     else {
+      if (isCanonicalGanglieDying(snapshot, dying)) {
+        const next = afterCanonicalPaidDamage({ ...r, causal_envelope_json: causalJson }, dying.resumeTrigger!, rows,
+          parse<Card[]>(deckJson, []), parse<Card[]>(discardJson, []), log, () => id(10));
+        if (!next || next.pending || next.keepCausal || !["play", "play-struck"].includes(next.phase)) return false;
+        phase = next.phase; log = next.log; pendingJson = null; causalJson = null;
+        return true;
+      }
       if (dying.resumeTrigger?.resumeTurnEnd) {
         const next = afterCanonicalPaidDamage({ ...r, causal_envelope_json: causalJson }, dying.resumeTrigger, rows,
           parse<Card[]>(deckJson, []), parse<Card[]>(discardJson, []), log, () => id(10));
