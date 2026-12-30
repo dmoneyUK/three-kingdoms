@@ -101,7 +101,7 @@ export function readCanonicalFrostSword(snapshot: CanonicalSnapshot, stage: "ope
   const targetHand = cards(target.hand_json);
   if (!targetHand || new Set([...targetHand, ...Object.values(targetEquipment).filter((card): card is Card => Boolean(card))]
     .map(card => card.id)).size !== targetHand.length + Object.values(targetEquipment).filter(Boolean).length
-    || stage !== "resume" && targetHand.length < 2) return null;
+    || stage !== "resume" && targetHand.length + Object.values(targetEquipment).filter(Boolean).length < 2) return null;
   if (stage === "resume" && checkpoint) {
     const paid = log.filter(entry => entry.value.id === checkpoint.paidEventId);
     if (paid.length !== 1 || !["@event:", "@cards:"].includes(paid[0].prefix)) return null;
@@ -134,25 +134,25 @@ export async function classifyCanonicalFrostSwordResume(snapshot: CanonicalSnaps
 
 export const FROST_SWORD_PROVIDER = "frost_sword_damage_about_to_apply";
 
-/** Resolve only the two anonymous Hand positions offered by the live Frost Sword trigger.
- * The caller must fence the same hand snapshot in the canonical write. */
-export function selectCanonicalFrostSwordHandCards(input: {
-  sourceId: string;
-  sourceEquipment: readonly Card[];
-  targetId: string;
-  targetHand: readonly Card[];
-  cardKeys: unknown;
-}): { discarded: Card[]; nextHand: Card[] } | null {
-  const { sourceId, sourceEquipment, targetId, targetHand, cardKeys } = input;
+/** Resolve the exact two live Hand positions or public Equipment identities offered by Frost Sword.
+ * The caller fences both zones in the canonical write. */
+export function selectCanonicalFrostSwordCards(input: {
+  sourceId: string; sourceEquipment: readonly Card[]; targetId: string;
+  targetHand: readonly Card[]; targetEquipment: EquipmentZone; cardKeys: unknown;
+}): { discarded: Card[]; nextHand: Card[]; nextEquipment: EquipmentZone } | null {
+  const { sourceId, sourceEquipment, targetId, targetHand, targetEquipment, cardKeys } = input;
+  const equipmentCards = Object.values(targetEquipment).filter((card): card is Card => Boolean(card));
+  const available = [...targetHand, ...equipmentCards];
   if (!sourceId || !targetId || sourceId === targetId || !Array.isArray(cardKeys) || cardKeys.length !== 2
-    || !cardKeys.every((key): key is string => typeof key === "string" && /^hand:(0|[1-9]\d*)$/.test(key))
-    || new Set(cardKeys).size !== 2 || new Set(targetHand.map(card => card.id)).size !== targetHand.length) return null;
-  const context = { event: "damage_about_to_apply" as const, sourceId, sourceEquipment: [...sourceEquipment],
-    targetId, targetHand: [...targetHand], targetEquipment: [] };
-  const resolved = resolveTriggeredEffect(FROST_SWORD_PROVIDER, context, { cardKeys });
+    || !cardKeys.every((key): key is string => typeof key === "string")
+    || new Set(cardKeys).size !== 2 || new Set(available.map(card => card.id)).size !== available.length
+    || cardKeys.some(key => !/^hand:(0|[1-9]\d*)$/.test(key) && !equipmentCards.some(card => card.id === key))) return null;
+  const resolved = resolveTriggeredEffect(FROST_SWORD_PROVIDER, { event: "damage_about_to_apply",
+    sourceId, sourceEquipment: [...sourceEquipment], targetId, targetHand: [...targetHand], targetEquipment: equipmentCards }, { cardKeys });
   if (resolved?.outcome.kind !== "prevent_damage" || resolved.outcome.targetCardIds.length !== 2) return null;
-  const discarded = resolved.outcome.targetCardIds.map(id => targetHand.find(card => card.id === id));
+  const discarded = resolved.outcome.targetCardIds.map(id => available.find(card => card.id === id));
   if (!discarded.every((card): card is Card => Boolean(card)) || new Set(discarded.map(card => card.id)).size !== 2) return null;
   const ids = new Set(discarded.map(card => card.id));
-  return { discarded, nextHand: targetHand.filter(card => !ids.has(card.id)) };
+  const nextEquipment = Object.fromEntries(Object.entries(targetEquipment).filter(([, card]) => !card || !ids.has(card.id))) as EquipmentZone;
+  return { discarded, nextHand: targetHand.filter(card => !ids.has(card.id)), nextEquipment };
 }
