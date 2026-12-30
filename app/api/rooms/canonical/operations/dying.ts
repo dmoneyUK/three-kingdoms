@@ -1,7 +1,9 @@
 import { readPaidCheckpoint } from "../paid-checkpoint";
 import type { CanonicalSnapshot } from "../contracts";
 import type { DyingPending, SharedResponseWindowPending } from "../../../../../game/pending";
-import { judgementRosterIsHumanOrControlledTest } from "./judgement-checkpoint";
+import { judgementRosterIsHumanOrControlledTest, judgementCardLocations, judgementLogRecords, sameJudgementCard } from "./judgement-checkpoint";
+import { judgementResolutionFor, resolveJudgement } from "../../../../../game/decisions/judgement";
+import type { Card } from "../../../../../game/model";
 import { sharedResponsePriority } from "../../../../../game/shared-response-strategies";
 import { SHARED_RESPONSE_WINDOW_MS } from "../../../../../game/shared-response-window";
 import { parseCausalEnvelope } from "../../../../../game/presentation-causality";
@@ -77,6 +79,7 @@ function provenFanjianDamage(snapshot: Pick<CanonicalSnapshot, "room" | "players
 
 function directPending(snapshot: Pick<CanonicalSnapshot, "room" | "players">, pending: DyingPending, shared = false) {
   if (pending.resumeTrigger?.resumeTurnEnd) return dauntlessPending(snapshot, pending, shared);
+  if (pending.resumeTrigger?.resolvedEffectIds?.includes("xiahou_dun_ganglie")) return shared && isCanonicalGanglieDying(snapshot, pending);
   const borrowed = pending.origin === "borrowed_sword" ? pending.borrowedSwordOrigin : null;
   const fanjian = shared && pending.origin === undefined && provenFanjianDamage(snapshot, pending);
   if (pending.kind !== "dying" || !shared && pending.sharedRescue || pending.resumePending || pending.resumeTrigger || pending.resumeEffect
@@ -127,6 +130,68 @@ function directPending(snapshot: Pick<CanonicalSnapshot, "room" | "players">, pe
 
 function object(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+/** The committed Stauchness damage suspends the original, physical Attack. */
+export function isCanonicalGanglieDying(snapshot: Pick<CanonicalSnapshot, "room" | "players">, pending: DyingPending) {
+  const damage = pending.resumeTrigger;
+  const { room, players } = snapshot;
+  const source = players.find(p => p.id === pending.targetId && p.alive === 1 && p.seat === room.turn_seat);
+  const target = players.find(p => p.id === pending.sourceId && p.alive === 1 && p.hero === "xiahou-dun");
+  if (!source || !target || source.id === target.id || pending.kind !== "dying" || pending.actorId !== source.id
+    || pending.remainingIds.length || pending.resumePlayerId !== source.id || !["play", "play-struck"].includes(pending.resumePhase ?? "")
+    || pending.origin !== undefined || pending.borrowedSwordOrigin || pending.resumePending || pending.resumeEffect
+    || !damage || damage.kind !== "damage_suffered_event" || damage.sourceId !== source.id || damage.targetId !== target.id
+    || damage.amount !== 1 || damage.damagePointIndex !== 0 || damage.damagePointCount !== 1 || damage.damageCause !== "attack"
+    || damage.origin !== "card" || damage.stage !== "reaction" || damage.resumePlayerId !== source.id
+    || damage.resumePhase !== pending.resumePhase || damage.rootEventId !== pending.rootEventId || !damage.resolutionId
+    || damage.resumeGroup || damage.resumeDamageSuffered || damage.resumeTurnEnd || damage.secondaryEffectId || damage.judgementCard
+    || damage.resolvedEffectIds?.length !== 1 || damage.resolvedEffectIds[0] !== "xiahou_dun_ganglie"
+    || damage.resolvedDamagePointEffectIds?.length || damage.damageCards?.length !== 1
+    || damage.damageCards[0]?.kind !== "Attack" || damage.sequenceStartCardId !== damage.damageCards[0]?.id
+    || !pending.causal || !damage.causal || JSON.stringify(pending.causal) !== JSON.stringify(damage.causal)) return false;
+  const envelope = parseCausalEnvelope(room.causal_envelope_json), frame = envelope?.frames[0];
+  if (!envelope || !frame || envelope.frames.length !== 1 || frame.parentFrameId != null
+    || envelope.interactionId !== pending.causal.interactionId || envelope.activeFrameId !== pending.causal.frameId
+    || envelope.checkpoint.frameId !== frame.frameId || envelope.checkpoint.stage !== "DYING"
+    || frame.origin.originSourceId !== source.id || frame.origin.originEffect !== "card"
+    || JSON.stringify(frame.origin.originalTargetIds) !== JSON.stringify([target.id])
+    || frame.current.currentSourceId !== target.id || frame.current.currentEffect !== "damage"
+    || JSON.stringify(frame.current.currentTargetIds) !== JSON.stringify([source.id]) || frame.current.resolvingPlayerId !== null) return false;
+  const events = judgementLogRecords(room.log_json), locations = judgementCardLocations(snapshot);
+  if (!events || !locations) return false;
+  const root = events.find(e => e.id === pending.rootEventId);
+  const card = damage.damageCards[0]!;
+  const judgements = events.filter(e => {
+    const j = object(e.publicJudgementPresentation);
+    return j?.purpose === "ganglie" && j.stage === "FINAL" && object(j.originatingAction)?.eventId === pending.rootEventId;
+  });
+  const judgement = object(judgements[0]?.publicJudgementPresentation);
+  const final = events.find(e => e.id === (judgement?.replacementEventId ?? judgements[0]?.id));
+  const finalCard = object(final?.card) as Card | null;
+  const facts = (actorId: string, victimId: string, label: string) => events.filter(e => {
+    const f = object(e.publicFact), outcome = object(f?.committedOutcome), origin = object(outcome?.source);
+    const changes = outcome?.changes;
+    return f?.semantics === "PROVEN" && f.visibility === "PUBLIC" && f.category === "DAMAGE_APPLIED"
+      && f.rootEventId === pending.rootEventId && f.actorId === actorId && f.amount === 1
+      && f.interactionId === pending.causal!.interactionId && f.frameId === pending.causal!.frameId
+      && e.resolutionId === damage.resolutionId && origin?.label === label
+      && JSON.stringify(f.affectedPlayerIds) === JSON.stringify([victimId]) && Array.isArray(changes)
+      && changes.length === 1 && object(changes[0])?.kind === "DAMAGE_APPLIED"
+      && object(changes[0])?.playerId === victimId && object(changes[0])?.amount === 1;
+  });
+  return Boolean(root?.action === "play" && root.presentation !== false && !root.privateToPlayerId
+    && root.player === source.name && root.target === target.name && root.resolutionId === damage.resolutionId
+    && object(root.card) && sameJudgementCard(root.card as Card, card)
+    && locations.filter(l => l.zone === "DISCARD" && sameJudgementCard(l.card, card)).length === 1
+    && judgements.length === 1 && judgement?.semantics === "PROVEN" && judgement.visibility === "PUBLIC"
+    && judgement.targetId === target.id && judgement.finalStatus === "satisfied" && judgement.resolutionId === damage.resolutionId
+    && object(judgement.causal)?.interactionId === pending.causal.interactionId && object(judgement.causal)?.frameId === pending.causal.frameId
+    && final?.action === "reveal" && final.judgement === true && final.presentation !== false && !final.privateToPlayerId
+    && final.resolutionId === damage.resolutionId && finalCard
+    && locations.filter(l => l.zone === "DISCARD" && sameJudgementCard(l.card, finalCard)).length === 1
+    && resolveJudgement(finalCard, judgementResolutionFor("ganglie")).status === "satisfied"
+    && facts(source.id, target.id, "Attack").length === 1 && facts(target.id, source.id, "Stauchness").length === 1);
 }
 
 /** A paid Dauntless consequence is the only turn-end Dying path admitted here.
