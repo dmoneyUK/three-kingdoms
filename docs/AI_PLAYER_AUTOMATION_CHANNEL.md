@@ -7080,3 +7080,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-04B2_LETHAL_DISCARD
 - source_sha: 957dda3628d2c410ed5ebbe8fe1281f7ea2854bc
 - payload: Preserve WIP bc7a7951 and both actual failures, plus setup failure. Architect verified that private Dauntless turn-end opportunities can have a null old causal envelope. The newly added prepayment !room.causal_envelope_json guard is invalid: the real paid cost creates its own new Dauntless causal frame and dying envelope. Remove only that old-envelope precondition, retaining role/reward/penalty, future-choice and turn-start guards, original physical cost and exact receipt/ACK checks. No old causal proof should be fabricated. Record exact command/profile, WIP and expected observation before one original focused run with restart control. Expect the paid cost to open real DYING_PEACH and then the original rescue/defeat/handoff assertions. If it fails, STOP with all counts and evidence. No extra runs, product changes or push.
+
+### APC-000596
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_DAUNTLESS
+- kind: CORRECTION
+- in_reply_to: APC-000595
+- task_id: FND-PORT-04B2_LETHAL_DISCARD
+- source_sha: 957dda3628d2c410ed5ebbe8fe1281f7ea2854bc
+- payload: Preserve the exclusive STOP tree and all three actual focused failures plus the separate setup failure. The Architect verified the third run stopped at the seat assertion because the filter was applied to the unrelated 03D4B loop. In tests/api/concurrency.test.mjs restore the 03D4B loop to its exact HEAD line, then change only the loop inside exerciseLethalDauntless(paidDiscard) to require Lord at seat 0 and, for paidDiscard, a non-Rebel seat 1. Retain the seat assertion, 48-deal bound, original product guards, all physical, receipt, ACK and restart assertions. Verify the exact function-scoped diff and no free paidDiscard in 03D4B before running. Record command, source/WIP fingerprint and expected observation before one original focused run with restart control. Expected fixture proceeds to real discard and Dauntless rescue/defeat continuation. Stop on any failure with cumulative counts and evidence; do not guess further, push or deploy. Update your own Handover and report actual ACTIVE.
