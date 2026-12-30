@@ -10,6 +10,8 @@ import { isLocalStargazingPostHint, isLocalStargazingSuccessor } from "../app/ro
 import { isLocalYinYangPostHint, isLocalYinYangSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalTargetHandPostHint, isLocalTargetHandSuccessor, isLocalTargetPublicRead, isLocalTargetPublicPostHint, isLocalTargetPublicSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalBorrowedSwordRead, isLocalBorrowedSwordPostHint, isLocalBorrowedSwordSuccessor } from "../app/room-session/local-room-read-capability.ts";
+import { isLocalDeflectionRead, localDeflectionPostIntent, isLocalDeflectionSuccessor } from "../app/room-session/local-room-read-capability.ts";
+import { provenDeflectionActions } from "../game/presentation-snapshot.ts";
 import { isLocalAxePending, isLocalAxePostHint, isLocalAxeSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalDyingPostHint, isLocalDyingWindowRead, ownsCanonicalDyingExpiry } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalCommittedLossWindow, isLocalCommittedLossSuccessor, localCommittedLossPostIntent } from "../app/room-session/local-room-read-capability.ts";
@@ -1088,7 +1090,7 @@ function v1Response({ status = 200, value = room(), headers = {}, onJson } = {})
   return response;
 }
 
-function v1Harness({ validateLocalCommittedLossResult, canRefreshLocalCommittedLossFromPost, onSessionChange, readCapability = "v1", retainLocalCoherentResult, retainLocalAxeResult, retainLocalBorrowedSwordResult, canRefreshLocalAxeFromPost, canWaitForLocalAxeRead, allowLegacyDrawTwoRead, allowLegacyDyingRead, allowLegacyTargetPublicRead, allowLegacyBorrowedSwordRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalDyingFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalEquipmentFromPost, canRefreshLocalTargetHandFromPost, canRefreshLocalTargetPublicFromPost, canRefreshLocalBorrowedSwordFromPost, retainLocalTargetPublicResult, canRefreshLocalYinYangFromPost, canRefreshLocalGreenDragonFromPost, canRefreshLocalGuoJiaLegacyFromPost, canRefreshLocalRetaliationFromPost, canRefreshLocalStargazingFromPost, canWaitForLocalEquipmentRead } = {}) {
+function v1Harness({ localDeflectionPostIntent: deflectionIntent, retainLocalDeflectionResult, validateLocalCommittedLossResult, canRefreshLocalCommittedLossFromPost, onSessionChange, readCapability = "v1", retainLocalCoherentResult, retainLocalAxeResult, retainLocalBorrowedSwordResult, canRefreshLocalAxeFromPost, canWaitForLocalAxeRead, allowLegacyDrawTwoRead, allowLegacyDyingRead, allowLegacyTargetPublicRead, allowLegacyBorrowedSwordRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalDyingFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalEquipmentFromPost, canRefreshLocalTargetHandFromPost, canRefreshLocalTargetPublicFromPost, canRefreshLocalBorrowedSwordFromPost, retainLocalTargetPublicResult, canRefreshLocalYinYangFromPost, canRefreshLocalGreenDragonFromPost, canRefreshLocalGuoJiaLegacyFromPost, canRefreshLocalRetaliationFromPost, canRefreshLocalStargazingFromPost, canWaitForLocalEquipmentRead } = {}) {
   const steps = [];
   const requests = [];
   const roomCalls = [];
@@ -1112,6 +1114,8 @@ function v1Harness({ validateLocalCommittedLossResult, canRefreshLocalCommittedL
     retainLocalCoherentResult,
     retainLocalAxeResult,
     retainLocalBorrowedSwordResult,
+    localDeflectionPostIntent: deflectionIntent,
+    retainLocalDeflectionResult,
     canRefreshLocalAxeFromPost,
     canWaitForLocalAxeRead,
     allowLegacyDrawTwoRead,
@@ -3343,6 +3347,92 @@ test("local committed loss publishes only a scoped clocked successor", async () 
       assert.equal(h.store.getSnapshot().actionRevision, "revision-2");
       assert.ok(h.store.getClockSnapshot());
     }
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else delete globalThis.document;
+  }
+});
+
+test("Da Qiao Deflection publishes the exact hand payment and redirect only from a clocked read", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { body: { dataset: { wtkLocalRoomRead: "v1" } } } });
+  try {
+    const attack = { id: "attack", kind: "Attack", suit: "♠", rank: "A" };
+    const payment = { id: "payment", kind: "Peach", suit: "♥", rank: "3" };
+    const other = { id: "other", kind: "Dodge", suit: "♣", rank: "7" };
+    const identity = { interactionId: "interaction", checkpointId: "checkpoint", presentationRevision: 2 };
+    const scene = { ...identity, semantics: "PROVEN", rootFrameId: "frame", activeFrameId: "frame",
+      stage: "ATTACK_RESPONSE", effect: "card", continuity: { relation: "ROOT_FRAME" },
+      sourceId: "player-2", activeSourceId: "player-2", targetIds: ["player-1"], activeTargetIds: ["player-1"],
+      decisionActorId: "player-1", activeResolverId: "player-1" };
+    const root = { ...identity, semantics: "PROVEN", action: "ATTACK", cardKind: "Attack", physicalCardKind: "Attack",
+      rootFrameId: "frame", activeFrameId: "frame", rootEventId: "root", sourceId: "player-2", targetId: "player-1" };
+    const players = [
+      { id: "player-1", name: "Da Qiao", seat: 0, hero: "daqiao", alive: true, equipmentCards: [] },
+      { id: "player-2", name: "Attacker", seat: 1, alive: true, equipmentCards: [] },
+      { id: "player-3", name: "Recipient", seat: 2, alive: true, equipmentCards: [] },
+    ];
+    const rootEvent = { type: "card", id: "root", action: "play", card: attack, resolutionId: "resolution" };
+    const before = room("ABCDE", "player-1", { phase: "response", turnSeat: 1, isMyAction: true, players,
+      publicPresentationTurn: { epoch: 4, startPublicSequence: null }, myHand: [payment, other], timeline: [rootEvent],
+      currentAction: { version: 3, kind: "trigger", actorId: "player-1", triggerEvent: "attack_targeted",
+        legalActions: ["trigger", "decline_trigger"], presentation: { resolutionId: "resolution", readyAfterEventId: "notice" },
+        triggerOptions: [{ effectId: "daqiao_deflection", label: "Deflection",
+          selection: { type: "cards", min: 1, max: 1, eligibleCardIds: ["payment", "other"], targetIds: ["player-3"] } }] },
+      presentationSnapshot: { identity, interaction: scene, rootAction: root, deflectionActions: [] } });
+    const nextIdentity = { ...identity, checkpointId: "next", presentationRevision: 3 };
+    const proof = { semantics: "PROVEN", effectId: "daqiao_deflection", eventId: "cost-event", costCardId: payment.id,
+      costCard: payment, actorId: "player-1", rootEventId: "root", rootResolutionId: "resolution", rootCardId: attack.id,
+      interactionId: "interaction", rootFrameId: "frame", sourceId: "player-2", originalTargetId: "player-1", replacementTargetId: "player-3" };
+    const costEvent = { type: "cards", id: "cost-event", action: "discard", cards: [payment], resolutionId: "resolution" };
+    const after = { ...before, actionRevision: "revision-2", isMyAction: false, myHand: [other], timeline: [rootEvent, costEvent],
+      currentAction: { version: 3, kind: "response", actorId: "player-3", legalActions: [] },
+      presentationSnapshot: { identity: nextIdentity, interaction: { ...scene, ...nextIdentity, activeTargetIds: ["player-3"],
+        decisionActorId: "player-3", activeResolverId: "player-3" },
+        rootAction: { ...root, ...nextIdentity, targetId: "player-3" }, deflectionActions: provenDeflectionActions([proof]) } };
+    const current = normalizeRoomData(before), successor = normalizeRoomData(after);
+    const extra = { providerId: "daqiao_deflection", cardIds: [payment.id], targetId: "player-3" };
+    assert.equal(isLocalDeflectionRead(current), true);
+    const intent = localDeflectionPostIntent(current, "trigger", extra);
+    assert.deepEqual(intent, { cardId: payment.id, targetId: "player-3" });
+    assert.equal(localDeflectionPostIntent(current, "trigger", { ...extra, cardIds: ["equipment"] }), null);
+    assert.equal(localDeflectionPostIntent(current, "trigger", { ...extra, targetId: "player-2" }), null);
+    assert.equal(isLocalDeflectionRead({ ...current, isMyAction: false }), false);
+    assert.equal(isLocalDeflectionSuccessor(current, successor, intent, current.actionRevision), true);
+    assert.equal(isLocalDeflectionSuccessor(current, { ...successor, meId: "player-2" }, intent, current.actionRevision), false);
+    assert.equal(isLocalDeflectionSuccessor(current, { ...successor, timeline: [rootEvent] }, intent, current.actionRevision), false);
+    assert.equal(isLocalDeflectionSuccessor(current, { ...successor, myHand: [payment, other] }, intent, current.actionRevision), false);
+    assert.equal(isLocalDeflectionSuccessor(current, { ...successor, presentationSnapshot: { ...successor.presentationSnapshot,
+      deflectionActions: [proof, proof] } }, intent, current.actionRevision), false);
+    assert.equal(isLocalDeflectionSuccessor(current, { ...successor, presentationSnapshot: { ...successor.presentationSnapshot,
+      deflectionActions: [null] } }, intent, current.actionRevision), false);
+    assert.equal(isLocalDeflectionSuccessor(current, successor, { ...intent, cardId: other.id }, current.actionRevision), false);
+    const h = v1Harness({
+      readCapability: (candidate) => localRoomReadCapability(candidate ?? h.store.getSnapshot()),
+      localDeflectionPostIntent: (value, _view, action, submission) => localDeflectionPostIntent(value, action, submission),
+      retainLocalDeflectionResult: (value, _view, selected, revision) => isLocalDeflectionSuccessor(h.store.getSnapshot(), value, selected, revision),
+    });
+    h.queue(json(before));
+    assert.ok(await h.gateway.restoreSavedSession());
+    assert.equal(h.gateway.view.instance, null);
+    h.queue(v1Response({ value: before }));
+    const unbound = h.store.getSnapshot();
+    assert.equal(await h.gateway.command({ action: "trigger", name: "Da Qiao", code: "ABCDE", room: unbound, extra }), false);
+    assert.equal(h.requests.at(-1).method, "GET");
+    assert.ok(h.gateway.view.instance);
+    const saved = h.store.getSnapshot(), calls = h.roomCalls.length, fresh = deferred();
+    h.queue(json({ room: { ...after, actionRevision: "untrusted-post", presentationSnapshot: { ...after.presentationSnapshot, deflectionActions: [] } } }), () => fresh.promise);
+    const command = h.gateway.command({ action: "trigger", name: "Da Qiao", code: "ABCDE", room: saved, extra });
+    await nextTurn();
+    try {
+      assert.strictEqual(h.store.getSnapshot(), saved);
+      assert.equal(h.roomCalls.length, calls);
+      assert.deepEqual([h.requests.at(-1).mode, h.requests.at(-1).tag], ["v1", null]);
+    } finally { fresh.resolve(v1Response({ value: after })); }
+    assert.equal(await command, true);
+    assert.equal(h.roomCalls.length, calls + 1);
+    assert.equal(h.store.getSnapshot().actionRevision, "revision-2");
+    assert.ok(h.store.getClockSnapshot());
   } finally {
     if (previous) Object.defineProperty(globalThis, "document", previous);
     else delete globalThis.document;
