@@ -16438,7 +16438,6 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
   if (!room || !botDemoEnabled()) return null;
   const players = (playersRead?.results ?? []) as PlayerRow[];
   if (room.test_room && !allBotTestRoom(room, players)) return null;
-  const botIds = players.filter((player) => player.controller_type === "bot" && !player.is_test_player).map(({ id }) => id);
   let invariantError: string | undefined;
   if (advanceExpiredWindows && room.status === "playing") {
     const before = room;
@@ -16500,6 +16499,16 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
     }
   }
 
+  return readBotControllerSnapshotFromRows(room, players, roleBotId, invariantError);
+}
+
+// Read-only derivation for callers that already hold the room and roster.
+// Window submission reads remain unfiltered for the controller's authority.
+async function readBotControllerSnapshotFromRows(
+  room: RoomRow, players: PlayerRow[], roleBotId?: string, invariantError?: string,
+): Promise<Awaited<ReturnType<typeof botControllerSnapshot>>> {
+  if (!botDemoEnabled() || (room.test_room && !allBotTestRoom(room, players))) return null;
+  const botIds = players.filter((player) => player.controller_type === "bot" && !player.is_test_player).map(({ id }) => id);
   const pending = parsePersistedPending(room.pending_json);
   const window = botResponseWindow(pending);
   const responseWindowTable: ResponseSubmissionTable | null = window
@@ -22561,20 +22570,29 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
 
 async function botRuntimeObserverView(code: string, token: string, expectedRoomId?: string) {
   if (!/^[A-Z0-9]{1,5}$/.test(code) || !token) return json({ error: "An authenticated Test Mode controller is required." }, 403);
-  const room = await env.DB.prepare("SELECT * FROM rooms WHERE code = ? AND (? IS NULL OR id = ?)")
-    .bind(code, expectedRoomId ?? null, expectedRoomId ?? null).first<RoomRow>();
-  if (!room) return json({ error: "Room not found." }, 404);
-  const players = (await env.DB.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>()).results ?? [];
   const tokenHash = await hash(token);
+  const readInput = { code, expectedRoomId, credentialHash: tokenHash };
+  let read = await loadRoomReadSnapshot<RoomRow, PlayerRow>(env.DB, readInput);
+  if (!read) return json({ error: "Room not found." }, 404);
+  // Borrowed Sword projection needs canonical evidence from the same room UUID.
+  if (read.room.write_protocol === 1 && read.room.log_json?.includes("canonicalBorrowedSwordFollowUp")) {
+    read = await loadRoomReadSnapshot<RoomRow, PlayerRow>(env.DB, {
+      ...readInput, expectedRoomId: read.room.id, canonicalEvidence: true,
+    });
+    if (!read) return json({ error: "The Test Mode room could not be projected." }, 409);
+  }
+  const { room, players } = read;
+  // Revalidate the real controller against the final snapshot, including after a reload.
   const controller = players.find((player) => player.id === room.host_player_id && player.controller_type === "test"
     && player.is_test_player === 1 && player.seat < 0 && player.token_hash === tokenHash);
   if (!controller || !room.test_room || !allBotTestRoom(room, players)) return json({ error: "Observer access is limited to the authenticated all-Bot Test Mode controller." }, 403);
-  const snapshot = await botControllerSnapshot(code, false, undefined, room.id);
+  const snapshot = await readBotControllerSnapshotFromRows(room, players);
   if (!snapshot) return json({ error: "The Test Mode room is not available to the Bot runtime." }, 409);
   const progressNamespace = (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
   if (!progressNamespace) return json({ error: "The Bot runtime observer is unavailable." }, 503);
   const progress = await createBotProgressRecovery(progressNamespace).status({ roomId: room.id, roomCode: room.code });
-  const projection = await roomState(code, token, false, undefined, { credentialHash: tokenHash, expectedRoomId: room.id });
+  // The observer discards players[].botStatus, so it needs no latest-status overlay.
+  const projection = await buildRoomProjection(read, { credentialHash: tokenHash, latestBotWorkStatus: new Map() }, Date.now());
   if (!projection) return json({ error: "The Test Mode room could not be projected." }, 409);
   const botSeats = players.filter((player) => player.seat >= 0
     && player.controller_type === "bot" && player.is_test_player === 0);
