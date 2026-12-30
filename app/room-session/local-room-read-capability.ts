@@ -64,6 +64,137 @@ export type LocalRetaliationReadIntent = { kind: "apply"; key: string } | { kind
 
 type LocalCommittedLossIntent = { effectId: "sun_shangxiang_daredevil" | "lu_xun_second_wind"; origin: NonNullable<NonNullable<Room["currentAction"]>["triggerOrigin"]> };
 
+type LocalSelfSacrificeIntent = {
+  rootId: string; interactionId: string; frameId: string; hp: number; handIds: readonly string[]; phase: string; turnSeat: number;
+};
+
+/** The active skill is authorized by CurrentAction, not by the public presentation. */
+export function isLocalSelfSacrificeRead(room: Room | null): boolean {
+  if (!localReadEnabled() || room?.status !== "playing" || !["play", "play-struck"].includes(room.phase ?? "")
+    || !room.isMyTurn || !room.isMyAction || !room.actionRevision || room.turnSeat === null
+    || room.players.some(player => player.isBot || player.isTestPlayer && !room.isTestRoom)) return false;
+  const actor = room.players.find(player => player.id === room.meId && player.alive && player.hero === "huang-gai"
+    && player.seat === room.turnSeat && typeof player.hp === "number" && player.hp > 1);
+  const action = room.currentAction;
+  return Boolean(actor && action?.kind === "turn" && action.actorId === actor.id && action.legalActions.includes("trigger")
+    && action.triggerOptions?.filter(option => option.effectId === "huang_gai_kurou" && option.selection === null).length === 1);
+}
+
+function selfSacrificeFacts(room: Room) {
+  const snapshot = room.presentationSnapshot;
+  if (!snapshot) return null;
+  const facts = [...snapshot.publicEventFacts, ...(snapshot.retainedPublicEventFacts ?? [])];
+  const unique = new Map<string, typeof facts[number]>();
+  for (const fact of facts) {
+    if (!fact.eventId) return null;
+    const prior = unique.get(fact.eventId);
+    if (prior) {
+      const scope = (item: typeof fact) => JSON.stringify([item.category, item.rootEventId, item.frameId,
+        item.parentFrameId, item.actorId, item.affectedPlayerIds, item.label, item.effect,
+        item.committedOutcome?.identity, item.committedOutcome?.source, item.committedOutcome?.changes]);
+      if (scope(prior) !== scope(fact)) return null;
+    } else unique.set(fact.eventId, fact);
+  }
+  return [...unique.values()];
+}
+
+function selfSacrificeRoot(room: Room) {
+  const facts = selfSacrificeFacts(room);
+  if (!facts) return null;
+  const roots = facts.filter(fact => fact.semantics === "PROVEN" && fact.visibility === "PUBLIC"
+    && Boolean(fact.eventId) && fact.category === "SKILL_USED" && fact.label === "Self Sacrifice" && fact.rootEventId === fact.eventId
+    && fact.actorId === room.meId && fact.affectedPlayerIds?.length === 1 && fact.affectedPlayerIds[0] === room.meId
+    && fact.effect?.kind === "skill_use" && !fact.parentFrameId
+    && fact.committedOutcome?.semantics === "PROVEN" && fact.committedOutcome.visibility === "PUBLIC"
+    && fact.committedOutcome.eventId === fact.eventId && fact.committedOutcome.rootEventId === fact.eventId
+    && fact.committedOutcome.actorId === room.meId
+    && fact.committedOutcome.frameId === fact.frameId && !fact.committedOutcome.parentFrameId
+    && fact.frameId === fact.committedOutcome.identity.rootFrameId
+    && fact.committedOutcome.source.kind === "skill" && fact.committedOutcome.source.label === "Self Sacrifice"
+    && fact.committedOutcome.changes.length === 1 && fact.committedOutcome.changes[0].kind === "HP_COST_LOST"
+    && fact.committedOutcome.changes[0].playerId === room.meId && fact.committedOutcome.changes[0].amount === 1);
+  if (roots.length !== 1) return null;
+  const root = roots[0];
+  const events = (room.timelineHistory ?? room.timeline).filter(event => event.id === root.eventId);
+  const event = events[0], fact = event?.publicFact;
+  if (events.length !== 1 || event.type !== "message" || event.presentation === false || event.privateToPlayerId
+    || fact?.semantics !== "PROVEN" || fact.visibility !== "PUBLIC" || fact.category !== "SKILL_USED"
+    || fact.label !== "Self Sacrifice" || fact.rootEventId !== root.eventId || fact.actorId !== room.meId
+    || fact.interactionId !== root.committedOutcome?.identity.interactionId || fact.frameId !== root.committedOutcome?.identity.rootFrameId) return null;
+  const identity = root.committedOutcome!.identity;
+  return { rootId: root.eventId!, interactionId: identity.interactionId, frameId: identity.rootFrameId };
+}
+
+export function localSelfSacrificePostIntent(current: Room, candidate: Room, action: string, provider: unknown): LocalSelfSacrificeIntent | null {
+  if (!isLocalSelfSacrificeRead(current) || action !== "trigger" || provider !== "huang_gai_kurou"
+    || candidate.code !== current.code || candidate.meId !== current.meId || candidate.status !== "playing"
+    || !candidate.actionRevision || candidate.actionRevision === current.actionRevision) return null;
+  const root = selfSacrificeRoot(candidate), actor = current.players.find(player => player.id === current.meId);
+  if (!root || typeof actor?.hp !== "number" || current.turnSeat === null || candidate.turnSeat !== current.turnSeat
+    || candidate.players.find(player => player.id === current.meId)?.hp !== actor.hp - 1
+    || (current.timelineHistory ?? current.timeline).some(event => event.id === root.rootId)) return null;
+  return { ...root, hp: actor.hp, handIds: current.myHand.map(card => card.id), phase: current.phase!, turnSeat: current.turnSeat };
+}
+
+export function isLocalSelfSacrificePending(current: Room, candidate: Room, intent: LocalSelfSacrificeIntent): boolean {
+  const root = selfSacrificeRoot(candidate);
+  return candidate.code === current.code && candidate.meId === current.meId && candidate.status === "playing"
+    && candidate.phase === "resolving" && candidate.turnSeat === intent.turnSeat
+    && root?.rootId === intent.rootId && root.interactionId === intent.interactionId && root.frameId === intent.frameId
+    && candidate.players.find(player => player.id === current.meId)?.hp === intent.hp - 1
+    && candidate.myHand.length === intent.handIds.length
+    && candidate.myHand.every((card, index) => card.id === intent.handIds[index]);
+}
+
+export function isLocalSelfSacrificeSuccessor(current: Room, candidate: Room, intent: LocalSelfSacrificeIntent): boolean {
+  const root = selfSacrificeRoot(candidate), snapshot = candidate.presentationSnapshot;
+  if (!root || !snapshot || candidate.code !== current.code || candidate.meId !== current.meId || candidate.status !== "playing"
+    || candidate.phase !== intent.phase || !candidate.isMyTurn || !candidate.isMyAction || candidate.turnSeat !== intent.turnSeat
+    || candidate.currentAction?.kind !== "turn" || candidate.currentAction.actorId !== current.meId
+    || !candidate.actionRevision || candidate.actionRevision === current.actionRevision
+    || root.rootId !== intent.rootId || root.interactionId !== intent.interactionId || root.frameId !== intent.frameId
+    || candidate.players.find(player => player.id === current.meId)?.hp !== intent.hp - 1) return false;
+  const facts = selfSacrificeFacts(candidate);
+  if (!facts) return false;
+  const outcomes = facts.filter(fact => {
+    const result = fact.committedOutcome, changes = result?.changes;
+    return fact.eventId !== intent.rootId && fact.semantics === "PROVEN" && fact.visibility === "PUBLIC"
+      && fact.category === "SKILL_USED" && fact.label === "Self Sacrifice" && fact.rootEventId === intent.rootId
+      && fact.actorId === current.meId && fact.affectedPlayerIds?.length === 1 && fact.affectedPlayerIds[0] === current.meId
+      && result?.semantics === "PROVEN" && result.visibility === "PUBLIC" && result.eventId === fact.eventId
+      && result.rootEventId === intent.rootId && result.frameId === intent.frameId && result.actorId === current.meId && !result.parentFrameId
+      && result.identity.interactionId === intent.interactionId && result.identity.rootFrameId === intent.frameId
+      && fact.frameId === intent.frameId && !fact.parentFrameId && result?.source.kind === "skill"
+      && result.source.label === "Self Sacrifice" && changes?.length === 2
+      && changes[0].kind === "HP_COST_LOST" && changes[0].playerId === current.meId && changes[0].amount === 1
+      && changes[1].kind === "CARD_DRAWN" && changes[1].playerId === current.meId && (changes[1].amount === 1 || changes[1].amount === 2)
+      && changes[1].fromZone === "DECK" && changes[1].toZone === "HAND";
+  });
+  if (outcomes.length !== 1) return false;
+  const outcome = outcomes[0];
+  const drawnCount = outcome.committedOutcome!.changes[1].amount;
+  const publicEvents = (candidate.timelineHistory ?? candidate.timeline).filter(event => event.id === outcome.eventId
+    && event.type === "message" && event.presentation !== false && !event.privateToPlayerId
+    && event.publicFact?.rootEventId === intent.rootId && event.publicFact.interactionId === intent.interactionId
+    && event.publicFact.frameId === intent.frameId);
+  if (publicEvents.length !== 1) return false;
+  const arrivals = (candidate.timelineHistory ?? candidate.timeline).filter(event => event.type === "card" && event.action === "draw"
+    && event.presentation === false && event.privateToPlayerId === current.meId && event.privateHandTransfer?.rootEventId === intent.rootId
+    && event.privateHandTransfer.interactionId === intent.interactionId && event.privateHandTransfer.frameId === intent.frameId);
+  if (arrivals.length !== drawnCount) return false;
+  const ids = new Set(arrivals.flatMap(event => {
+    if (event.type !== "card") return [];
+    const proof = event.privateHandTransfer;
+    return proof?.semantics === "PRIVATE_PROVEN" && proof.transferId === event.id && proof.cardId === event.card.id
+      && proof.recipientId === current.meId && proof.sourceZone === "deck" && proof.destinationZone === "hand"
+      && Number.isSafeInteger(proof.committedAt) && proof.revealUntil === proof.committedAt + PRIVATE_HAND_REVEAL_DURATION_MS
+      ? [event.card.id] : [];
+  }));
+  const handIds = new Set(candidate.myHand.map(card => card.id));
+  return ids.size === drawnCount && handIds.size === candidate.myHand.length && handIds.size === intent.handIds.length + drawnCount
+    && intent.handIds.every(id => handIds.has(id)) && [...ids].every(id => !intent.handIds.includes(id) && handIds.has(id));
+}
+
 function uniquePublicFacts(room: Room) {
   const snapshot = room.presentationSnapshot;
   if (!snapshot) return null;
@@ -2266,7 +2397,7 @@ export function localRoomReadCapability(room: Room | null): "v1" | "local-cohere
   if (!localReadEnabled()) return undefined;
   if (room?.status === "lobby" && !room.isTestRoom && !room.isTestController) return "v1";
   if (room?.status !== "playing") return undefined;
-  if (isLocalComposureTurnRead(room) || isLocalComposureRead(room) || isLocalGanglieRead(room) || isLocalOrdinaryDiscardRead(room) || isLocalRetaliationRead(room) || isLocalCommittedLossWindow(room) || isLocalTriumphantRead(room)
+  if (isLocalComposureTurnRead(room) || isLocalComposureRead(room) || isLocalGanglieRead(room) || isLocalOrdinaryDiscardRead(room) || isLocalRetaliationRead(room) || isLocalCommittedLossWindow(room) || isLocalTriumphantRead(room) || isLocalSelfSacrificeRead(room)
     || isLocalOathNegation(room) || isLocalOathRecoveryRead(room) || isLocalBumperHarvestFinalHold(room) || isLocalDyingWindowRead(room)
     || isLocalBorrowedSwordRead(room)) return "local-coherent";
   if (localZhugeStargazing(room) || localGuoJiaJudgement(room) || localGuoJiaArrival(room) || localGuoJiaLegacyWindow(room) || localGuoJiaLegacyArrival(room) || localLightningJudgement(room) || isLocalEightTrigramsWindow(room)
