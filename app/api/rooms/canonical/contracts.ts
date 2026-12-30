@@ -390,7 +390,7 @@ export type CanonicalDyingInput = {
 export type CanonicalTurnReactionInput = Omit<CanonicalDyingInput,
   "kind" | "stage" | "providerId" | "cardId" | "expectedPendingJson"> & {
   kind: "w13_turn_reaction";
-  stage: "open" | "advance" | "apply" | "decline";
+  stage: "open" | "advance" | "apply" | "decline" | "arm_composure";
   effectId: string | null;
   cardId: string | null;
   expectedPendingJson: string | null;
@@ -580,6 +580,7 @@ export type CanonicalW09WindowSettleInput = {
 export type CanonicalPrivateChoiceInput = {
   kind: "w09_private_choice";
   step: "attack_damage" | "legacy_open" | "legacy_decline" | "legacy_assign" | "stargazing_open" | "stargazing_decline" | "stargazing_order"
+    | "triumphant_recover" | "triumphant_draw" | "triumphant_decline"
     | "daredevil_apply" | "daredevil_decline" | "retaliation_apply" | "retaliation_decline"
     | "retaliation_hand_loss_apply" | "retaliation_hand_loss_decline"
     | "divine_apply" | "divine_decline" | "fanjian_combined" | "fanjian_suit" | "fanjian_card";

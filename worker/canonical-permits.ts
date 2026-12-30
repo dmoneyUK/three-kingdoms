@@ -1148,7 +1148,7 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || !json(operation.expectedPendingJson)
       || !["playing","finished"].includes(String(operation.status))
       || !["play","play-struck","dying","response","resolving","discard","finished","draw","draw-skip-play","draw-skip-draw","draw-skip-play-skip-draw"].includes(String(operation.phase))
-      || !["open","advance","apply","decline"].includes(String(operation.stage))
+      || !["open","advance","apply","decline","arm_composure"].includes(String(operation.stage))
       || (operation.stage === "apply" ? typeof operation.effectId !== "string"
         || !["yue_jin_dauntless","diao_chan_beauty_outshining_moon","lu_meng_keji","lady_gan_divine_wisdom","zhuge_liang_stargazing","zhen_ji_luoshen"].includes(operation.effectId)
         || operation.cardId !== null && !uuid(operation.cardId)
@@ -1297,6 +1297,7 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       ...(stargazing ? ["topIds", "bottomIds"] : []), ...(retaliation || fanjianKey ? ["targetCardKey"] : []), ...(fanjianGuess ? ["guess"] : []), "expectedTurnSeat", "expectedTurnEpoch", "expectedPhase",
       "expectedPendingJson", "phase", "pendingJson", "deckJson", "discardJson", "logJson", "causalEnvelopeJson", "playerChanges"])
       || !["attack_damage", "legacy_open", "legacy_decline", "legacy_assign", "stargazing_open", "stargazing_decline", "stargazing_order",
+        "triumphant_recover", "triumphant_draw", "triumphant_decline",
         "daredevil_apply", "daredevil_decline", "retaliation_apply", "retaliation_decline", "retaliation_hand_loss_apply", "retaliation_hand_loss_decline", "divine_apply", "divine_decline", "fanjian_combined", "fanjian_suit", "fanjian_card"].includes(String(operation.step))
       || !uuid(operation.actorId) || !uuid(operation.seed) || !validCredentialHash(operation.tokenHash)
       || !safeCounter(operation.now) || !safeCounter(operation.expectedTurnSeat) || !safeCounter(operation.expectedTurnEpoch)

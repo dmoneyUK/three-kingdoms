@@ -3171,7 +3171,11 @@ async function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPe
     return expected && canonicalJson(expected) === canonicalJson(input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
   }
   if (input.kind === "w13_turn_reaction") {
-    const { buildCanonicalTurnReaction } = await import("../route");
+    const { buildCanonicalTurnReaction, actionRevisionFor } = await import("../route");
+    if (input.stage === "arm_composure"
+      && await actionRevisionFor(snapshot.room, snapshot.players, input.actorId) !== input.actionRevision) {
+      return { ok: false, reason: "stale_snapshot" };
+    }
     const expected = buildCanonicalTurnReaction(snapshot, input);
     return expected && canonicalJson(expected) === canonicalJson(input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
   }
