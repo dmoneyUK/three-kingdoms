@@ -16,6 +16,7 @@ import { isCanonicalControl, type CanonicalPlayerRow, type CanonicalSnapshot } f
 import { buildCanonicalDefeatPlan, deriveCanonicalDefeatId, type CanonicalDefeatPlan,
   type CanonicalDefeatPlayerChange } from "./defeat";
 import { judgementRosterIsHumanOrControlledTest } from "./judgement-checkpoint";
+import { borrowedSwordOriginProven } from "./borrowed-sword";
 
 export type CanonicalRescuePlanInput = {
   windowId: string;
@@ -38,6 +39,7 @@ export type CanonicalRescuePlan = RescuePlanBase & (
     actorId: string;
     targetId: string;
     card: Card;
+    firstAid: boolean;
     deliverance: boolean;
     recovery: RecoveryRecord;
     resume: Extract<RecoveryResume, { kind: "dying" }>;
@@ -122,8 +124,13 @@ export function buildCanonicalRescuePlan(snapshot: CanonicalSnapshot, input: Can
     || !Number.isSafeInteger(window.round) || window.round < 1 || window.round !== (dying.sharedRescue?.round ?? 0) + 1
     || dying.sharedRescue && (!Number.isSafeInteger(dying.sharedRescue.round) || dying.sharedRescue.round < 1)
     || dying.resumePending || dying.resumeTrigger || dying.resumeEffect
-    || dying.origin !== undefined && dying.origin !== "card"
+    || dying.origin !== undefined && dying.origin !== "card" && dying.origin !== "borrowed_sword"
     || !["play", "play-struck", "draw", "draw-skip-play", "draw-skip-draw", "draw-skip-play-skip-draw", "discard"].includes(dying.resumePhase ?? "")) return null;
+  if (dying.origin === "borrowed_sword" && (!dying.borrowedSwordOrigin || dying.borrowedSwordOrigin.holderId !== dying.sourceId
+    || dying.borrowedSwordOrigin.borrowerId !== dying.resumePlayerId || dying.borrowedSwordOrigin.targetId !== dying.targetId
+    || dying.borrowedSwordOrigin.attackEventId !== dying.rootEventId
+    || !borrowedSwordOriginProven(snapshot, dying.borrowedSwordOrigin, dying.causal, "dying"))
+    || dying.origin !== "borrowed_sword" && dying.borrowedSwordOrigin) return null;
 
   const claimedAt = (settlement.leaseUntil as number) - SHARED_RESPONSE_SETTLEMENT_LEASE_MS;
   if (!Number.isSafeInteger(claimedAt) || claimedAt < window.openedAt || claimedAt > input.now) return null;
@@ -205,17 +212,20 @@ export function buildCanonicalRescuePlan(snapshot: CanonicalSnapshot, input: Can
     if (execution?.status !== "satisfied" || execution.satisfies !== decision?.requirement
       || !execution.consumeCardIds?.length || !same(execution.consumeCardIds, cardIds)) continue;
 
-    // A valid higher-priority conversion cannot be skipped in favor of a
-    // lower-priority physical Peach. This slice only lowers the physical card.
-    if (providerId !== "card" || execution.providerId !== "card" || execution.satisfies !== "peach"
+    // Only the physical Peach and Hua Tuo's actual red-card conversion can
+    // settle here. Never skip a valid higher-priority unsupported provider.
+    if ((providerId !== "card" && providerId !== "hua_tuo_first_aid") || execution.providerId !== providerId || execution.satisfies !== "peach"
       || execution.playedAs !== "peach" || cardIds.length !== 1) return null;
     const beforeHand = hands.get(actor.id)!;
-    const card = beforeHand.find(candidate => candidate.id === cardIds[0] && candidate.kind === "Peach");
+    const firstAid = providerId === "hua_tuo_first_aid";
+    const card = beforeHand.find(candidate => candidate.id === cardIds[0] && (firstAid
+      ? actor.hero === "hua-tuo" && actor.seat !== room.turn_seat && candidate.kind !== "Peach" && (candidate.suit === "♥" || candidate.suit === "♦")
+      : candidate.kind === "Peach"));
     if (!card) return null;
     const ids = { peach: deriveCanonicalDefeatId(input.seed, 1)!, recovery: deriveCanonicalDefeatId(input.seed, 2)!,
       checkpoint: deriveCanonicalDefeatId(input.seed, 3)! };
     if (Object.values(ids).some(id => id === input.windowId || id === input.claimId)) return null;
-    const deliverance = target.hero === "sun-quan" && target.role === "Lord" && target.id !== actor.id
+    const deliverance = !firstAid && target.hero === "sun-quan" && target.role === "Lord" && target.id !== actor.id
       && STANDARD_HEROES.some(hero => hero.id === actor.hero && hero.faction === "Wu");
     const amount = deliverance ? 2 : 1;
     const nextHp = applyRecovery(target.hp, amount, target.max_hp);
@@ -225,9 +235,9 @@ export function buildCanonicalRescuePlan(snapshot: CanonicalSnapshot, input: Can
     const changes = actor.id === target.id
       ? [playerChange(target, { hp: nextHp, alive: 1, handJson })]
       : [playerChange(actor, { handJson }), playerChange(target, { hp: nextHp, alive: 1 })];
-    const resumePending: DyingPending = { ...response, deadline: 0,
+    const resumePending: DyingPending = { ...(dying.origin === "borrowed_sword" ? dying : response), deadline: 0,
       sharedRescue: { round: window.round, responseEventId: ids.peach } };
-    return { ...base, kind: "peach", actorId: actor.id, targetId: target.id, card, deliverance, ids,
+    return { ...base, kind: "peach", actorId: actor.id, targetId: target.id, card, firstAid, deliverance, ids,
       recovery: { playerId: target.id, amountRecovered: recovered, sourceId: actor.id, reason: "peach_rescue",
         ...(dying.causal ? { causal: dying.causal } : {}) },
       resume: { kind: "dying", pending: resumePending, handLoss: { playerId: actor.id, beforeHand: [...beforeHand] } },

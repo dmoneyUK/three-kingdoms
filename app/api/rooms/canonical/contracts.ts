@@ -522,6 +522,11 @@ export type CanonicalW05InfluencingAttackInput = {
   causalEnvelopeJson: string;
 };
 
+export type CanonicalFanjianOpenInput = Omit<CanonicalW05InfluencingAttackInput, "kind"> & {
+  kind: "w05_fanjian";
+  seed: string;
+};
+
 export type CanonicalW08WindowClaimInput = {
   kind: "w08_window_claim";
   windowId: string;
@@ -552,7 +557,8 @@ export type CanonicalPrivateChoiceInput = {
   kind: "w09_private_choice";
   step: "attack_damage" | "legacy_open" | "legacy_decline" | "legacy_assign" | "stargazing_open" | "stargazing_decline" | "stargazing_order"
     | "daredevil_apply" | "daredevil_decline" | "retaliation_apply" | "retaliation_decline"
-    | "retaliation_hand_loss_apply" | "retaliation_hand_loss_decline";
+    | "retaliation_hand_loss_apply" | "retaliation_hand_loss_decline"
+    | "divine_apply" | "divine_decline" | "fanjian_combined" | "fanjian_suit" | "fanjian_card";
   actorId: string;
   tokenHash: string;
   seed: string;
@@ -561,6 +567,7 @@ export type CanonicalPrivateChoiceInput = {
   topIds?: readonly string[];
   bottomIds?: readonly string[];
   targetCardKey?: string;
+  guess?: "♥" | "♦" | "♣" | "♠";
   expectedTurnSeat: number;
   expectedTurnEpoch: number;
   expectedPhase: string;
@@ -736,6 +743,7 @@ export type CanonicalOperationInput =
   | CanonicalYinYangInput
   | CanonicalGreenDragonInput
   | CanonicalW05InfluencingAttackInput
+  | CanonicalFanjianOpenInput
   | CanonicalW08WindowClaimInput
   | CanonicalW09WindowSettleInput
   | CanonicalHarvestStepInput
