@@ -17,7 +17,7 @@ import { buildCanonicalDefeatPlan, deriveCanonicalDefeatId, type CanonicalDefeat
   type CanonicalDefeatPlayerChange } from "./defeat";
 import { judgementRosterIsHumanOrControlledTest } from "./judgement-checkpoint";
 import { borrowedSwordOriginProven } from "./borrowed-sword";
-import { isCanonicalTurnEndDying } from "./dying";
+import { isCanonicalTurnEndDying, isCanonicalGanglieDying } from "./dying";
 
 export type CanonicalRescuePlanInput = {
   windowId: string;
@@ -115,6 +115,7 @@ export function buildCanonicalRescuePlan(snapshot: CanonicalSnapshot, input: Can
   const settlement = record(raw.settlement);
   const dying = window.continuation?.mode === "DYING_PEACH" ? window.continuation.dying : null;
   const turnEndDying = Boolean(dying && isCanonicalTurnEndDying(snapshot, dying));
+  const ganglieDying = Boolean(dying && isCanonicalGanglieDying(snapshot, dying));
   if (window.version !== 1 || window.windowId !== input.windowId || !settlement
     || Object.keys(settlement).sort().join(",") !== "claimId,leaseUntil,state"
     || settlement.state !== "CLAIMED" || settlement.claimId !== input.claimId
@@ -125,7 +126,7 @@ export function buildCanonicalRescuePlan(snapshot: CanonicalSnapshot, input: Can
     || !same(window.causal ?? null, dying.causal ?? null)
     || !Number.isSafeInteger(window.round) || window.round < 1 || window.round !== (dying.sharedRescue?.round ?? 0) + 1
     || dying.sharedRescue && (!Number.isSafeInteger(dying.sharedRescue.round) || dying.sharedRescue.round < 1)
-    || dying.resumePending || dying.resumeTrigger && !turnEndDying || dying.resumeEffect
+    || dying.resumePending || dying.resumeTrigger && !turnEndDying && !ganglieDying || dying.resumeEffect
     || dying.origin !== undefined && dying.origin !== "card" && dying.origin !== "borrowed_sword"
     || !(turnEndDying && dying.resumePhase === "resolving")
       && !["play", "play-struck", "draw", "draw-skip-play", "draw-skip-draw", "draw-skip-play-skip-draw", "discard"].includes(dying.resumePhase ?? "")) return null;
@@ -238,7 +239,7 @@ export function buildCanonicalRescuePlan(snapshot: CanonicalSnapshot, input: Can
     const changes = actor.id === target.id
       ? [playerChange(target, { hp: nextHp, alive: 1, handJson })]
       : [playerChange(actor, { handJson }), playerChange(target, { hp: nextHp, alive: 1 })];
-    const resumePending: DyingPending = { ...(dying.origin === "borrowed_sword" ? dying : response), deadline: 0,
+    const resumePending: DyingPending = { ...(dying.origin === "borrowed_sword" || ganglieDying ? dying : response), deadline: 0,
       sharedRescue: { round: window.round, responseEventId: ids.peach } };
     return { ...base, kind: "peach", actorId: actor.id, targetId: target.id, card, firstAid, deliverance, ids,
       recovery: { playerId: target.id, amountRecovered: recovered, sourceId: actor.id, reason: "peach_rescue",
