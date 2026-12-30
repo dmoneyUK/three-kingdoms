@@ -5373,6 +5373,21 @@ function afterCanonicalPaidEquipment(room: RoomRow, losses: EquipmentLostRecord[
     next = { phase: resume.phase, pending: null, log, keepCausal: false };
   } else if (resume.kind === "damage_suffered") {
     next = afterCanonicalPaidDamage(room, resume.continuation, players, deck, discard, log, eventId);
+  } else if (resume.kind === "attack_targeted") {
+    const continuation = resume.continuation, attack = continuation.declaration;
+    const source = players.find(p => p.id === attack.sourceId && p.alive === 1 && p.seat === room.turn_seat);
+    const target = players.find(p => p.id === attack.targetId && p.alive === 1);
+    if (!source || !target || source.id === target.id || continuation.group || resume.handLoss
+      || continuation.resolvedEffectIds?.length !== 1 || continuation.resolvedEffectIds[0] !== DEFLECTION_PROVIDER
+      || attack.origin !== "card" || attack.physicalCards.length !== 1 || attack.physicalCards[0]?.kind !== "Attack"
+      || attack.resumePlayerId !== source.id || !["play", "play-struck"].includes(attack.resumePhase)
+      || attackTargetedOptions(source, target, continuation.resolvedEffectIds, players).length
+      || passiveAttackPrevention(target, attackPhysicalCard(attack), source)
+      || damageTriggerOptions(source, target).length) return null;
+    const presentation = addLogWithId(log, `${source.name}'s Attack target decision is complete. The Attack continues.`,
+      undefined, undefined, eventId());
+    next = { phase: "response", pending: withPresentationBarrier(attackResponseDecision(attack, target),
+      presentation.log, presentation.eventId), log: presentation.log, keepCausal: true };
   } else if (resume.kind === "turn_end") {
     const turn = resume.continuation;
     const ending = players.find(p => p.id === turn.endingPlayerId && p.alive === 1 && p.seat === room.turn_seat);
@@ -5536,6 +5551,7 @@ export function buildCanonicalPrivateChoice(snapshot: CanonicalSnapshot, step: C
       || trigger.continuation.loss.playerId !== actor.id || actor.hero !== "sun-shangxiang"
       || trigger.continuation.loss.lostCards.length !== 1) return null;
     if (trigger.continuation.resume.kind === "turn_end" && !isCanonicalPaidReactionWait(snapshot)) return null;
+    if (trigger.continuation.resume.kind === "attack_targeted" && !isCanonicalDeflectionEquipmentWait(snapshot)) return null;
     const context = triggerContextFor(trigger, players, { ...room, last_activity_at: null });
     const options = triggerOptionsFor(trigger, players, { ...room, last_activity_at: null });
     if (!context || options.length !== 1 || options[0]?.effectId !== "sun_shangxiang_daredevil"
@@ -7716,8 +7732,27 @@ async function commitCanonicalFrostSword(room: RoomRow, actor: PlayerRow, stage:
 
 /** Rebuild the selected physical Kirin transition from its exact protected snapshot.
  * The IDs are allocated once by the caller and are part of the registered intent. */
-/** A direct physical Attack may be redirected only after its real target pays a
- * Hand card. Unsupported nested target, loss and damage reactions stay closed. */
+/** Validate the real paid equipment wait against the original Attack and cost proof.
+ * A projected response is used only to check the continuation, never persisted. */
+function isCanonicalDeflectionEquipmentWait(snapshot: CanonicalSnapshot): boolean {
+  const pending = asTriggerPending(parse<Pending | null>(snapshot.room.pending_json, null));
+  if (!pending || pending.event !== "equipment_lost" || pending.continuation.kind !== "equipment_lost_event") return false;
+  const { loss, remaining, resume } = pending.continuation;
+  if (loss.reason !== "deflection" || loss.playerId !== pending.actorId || loss.lostCards.length !== 1
+    || remaining.length || resume.kind !== "attack_targeted" || resume.handLoss || resume.continuation.group
+    || resume.continuation.resolvedEffectIds?.length !== 1 || resume.continuation.resolvedEffectIds[0] !== DEFLECTION_PROVIDER) return false;
+  const attack = resume.continuation.declaration;
+  const target = snapshot.players.find(p => p.id === attack.targetId);
+  if (!target) return false;
+  const response = attackResponseDecision(attack, target as PlayerRow);
+  const bound = readCanonicalDeflectedAttack({ ...snapshot, room: { ...snapshot.room, pending_json: serializePending(response) } });
+  const cost = loss.lostCards[0];
+  return Boolean(bound && cost && bound.original.id === loss.playerId && bound.proof.costCardId === cost.id
+    && bound.discard.some(c => sameOrderedCards([c], [cost])));
+}
+
+/** A direct physical Attack may be redirected after its real target pays one
+ * owned Hand or Equipment card. Unsupported nested reactions stay closed. */
 export function buildCanonicalDeflection(snapshot: CanonicalSnapshot,
   command: Pick<CanonicalDeflectionInput, "actorId" | "tokenHash" | "actionRevision" | "observedAtMs"
     | "choice" | "cardId" | "replacementId" | "ids">): CanonicalDeflectionInput | null {
@@ -7738,9 +7773,13 @@ export function buildCanonicalDeflection(snapshot: CanonicalSnapshot,
   let log = parse<string[]>(room.log_json, []);
   const nextDiscard = [...discard];
   const hand = parse<Card[]>(target.hand_json, []);
+  const nextEquipment = { ...equipmentZone(targetRow) };
   let nextHand = [...hand], nextTarget = targetRow, nextAttack = attack, nextEnvelope = envelope;
+  let costZone: "hand" | "equipment" | null = null, paidEquipment: Card | null = null;
   if (command.choice === "redirect") {
-    const cost = hand.filter(c => c.id === command.cardId);
+    const handCost = hand.filter(c => c.id === command.cardId);
+    const equipmentCost = Object.entries(nextEquipment).filter(([, c]) => c?.id === command.cardId);
+    const cost = [...handCost, ...equipmentCost.map(([, c]) => c!)];
     const replacement = players.find(p => p.id === command.replacementId && p.alive);
     if (cost.length !== 1 || !replacement || replacement.id === source.id || replacement.id === target.id
       || replacement.hp === null || replacement.hp <= 1 || equipmentCards(replacement).length) return null;
@@ -7754,10 +7793,18 @@ export function buildCanonicalDeflection(snapshot: CanonicalSnapshot,
     const hp = applyDamage(replacement.hp, amount), card = attack.physicalCards[0]!;
     if (amount !== 1 || isDying(hp) || damageSufferedTriggerOptions(sourceRow, { ...replacement, hp }, amount,
       undefined, [], [card], [], "attack", attackPhysicalSuit(attack), skill, true, [card.id]).length) return null;
-    nextHand = hand.filter(c => c.id !== cost[0].id);
-    const handLoss = handLossTriggerTransition({ ...targetRow, hand_json: JSON.stringify(nextHand) }, hand, nextHand,
-      { phase: "response", turnSeat: room.turn_seat, pending: null, log });
-    if (handLoss) return null;
+    costZone = handCost.length ? "hand" : "equipment";
+    if (costZone === "hand") {
+      nextHand = hand.filter(c => c.id !== cost[0].id);
+      const handLoss = handLossTriggerTransition({ ...targetRow, hand_json: JSON.stringify(nextHand) }, hand, nextHand,
+        { phase: "response", turnSeat: room.turn_seat, pending: null, log });
+      if (handLoss) return null;
+    } else {
+      const slot = equipmentCost[0]?.[0] as keyof EquipmentZone | undefined;
+      if (!slot || cardDefinition(cost[0].kind).equipmentSlot !== slot) return null;
+      paidEquipment = cost[0];
+      delete nextEquipment[slot];
+    }
     const proof = daQiaoDeflectionActionProofFor({ ...room, last_activity_at: null }, attack, sourceRow, targetRow,
       replacement, cost[0], command.ids.event, log);
     if (!proof) return null;
@@ -7777,19 +7824,37 @@ export function buildCanonicalDeflection(snapshot: CanonicalSnapshot,
     const notice = addLogWithId(log, `${target.name} declines Deflection. The Attack continues.`, undefined, undefined, command.ids.notice);
     log = notice.log;
   }
-  const pendingNext = withPresentationBarrier(attackResponseDecision(nextAttack, nextTarget), log, command.ids.notice);
-  const pendingJson = serializePending(pendingNext), causalEnvelopeJson = JSON.stringify(nextEnvelope);
+  const causalEnvelopeJson = JSON.stringify(nextEnvelope);
+  let pendingNext: Pending | TurnEndCheckpoint = withPresentationBarrier(attackResponseDecision(nextAttack, nextTarget), log, command.ids.notice);
+  if (costZone === "equipment") {
+    if (!harvestStepIdsAvailable(log, command.ids.checkpoint, 1)) return null;
+    const projectedTarget = { ...targetRow, equipment_json: JSON.stringify(nextEquipment) };
+    const updated = players.map(p => p.id === target.id ? projectedTarget : p);
+    if (!paidEquipment) return null;
+    const loss = equipmentLostRecords(target.id, [paidEquipment], "deflection")[0];
+    if (!loss) return null;
+    const next = afterCanonicalPaidEquipment({ ...room, last_activity_at: null, causal_envelope_json: causalEnvelopeJson }, [loss],
+      { kind: "attack_targeted", continuation: { kind: "attack_targeted_event", declaration: nextAttack,
+        resolvedEffectIds: [DEFLECTION_PROVIDER], causal: nextAttack.causal } },
+      updated, parse<Card[]>(room.deck_json, []), nextDiscard, log, () => harvestStepId(command.ids.checkpoint, 1));
+    if (!next || next.phase !== "response" || !next.pending) return null;
+    pendingNext = next.pending; log = next.log;
+  }
+  const pendingJson = serializePending(pendingNext);
   if (command.choice === "redirect") {
-    const projected = { ...snapshot, players: players.map(p => p.id === target.id ? { ...p, hand_json: JSON.stringify(nextHand) } : p),
+    const projected = { ...snapshot, players: players.map(p => p.id === target.id ? { ...p, hand_json: JSON.stringify(nextHand),
+      ...(costZone === "equipment" ? { equipment_json: JSON.stringify(nextEquipment) } : {}) } : p),
       room: { ...room, pending_json: pendingJson, discard_json: JSON.stringify(nextDiscard), log_json: JSON.stringify(log),
         causal_envelope_json: causalEnvelopeJson } };
-    if (!readCanonicalDeflectedAttack(projected)) return null;
+    if (!(costZone === "equipment" && pendingNext.kind === "trigger" ? isCanonicalDeflectionEquipmentWait(projected)
+      : readCanonicalDeflectedAttack(projected))) return null;
   }
   return { kind: "w05_deflection_choice", actorId: target.id, tokenHash: command.tokenHash, actionRevision: command.actionRevision,
     expectedTurnSeat: room.turn_seat, expectedTurnEpoch: room.turn_epoch, expectedPendingJson: room.pending_json,
     observedAtMs: command.observedAtMs, sourceId: source.id, choice: command.choice, cardId: command.cardId,
     replacementId: command.replacementId, phase: "response", pendingJson, discardJson: JSON.stringify(nextDiscard),
-    targetHandJson: JSON.stringify(nextHand), logJson: JSON.stringify(log), causalEnvelopeJson, ids: command.ids };
+    targetHandJson: JSON.stringify(nextHand), targetEquipmentJson: JSON.stringify(nextEquipment), costZone,
+    logJson: JSON.stringify(log), causalEnvelopeJson, ids: command.ids };
 }
 
 export function buildCanonicalYinYang(snapshot: CanonicalSnapshot,

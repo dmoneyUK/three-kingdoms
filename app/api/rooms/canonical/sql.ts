@@ -1673,10 +1673,12 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
         room.log_json, room.causal_envelope_json, input.phase, permit.sequence]));
     statements.push(guardChanges(room.id, permit.sequence, 30, 1));
     if (input.choice === "redirect") {
-      statements.push(spec(`UPDATE players SET hand_json = ?1 WHERE room_id = ?2 AND id = ?3 AND hand_json IS ?4
+      const column = input.costZone === "equipment" ? "equipment_json" : "hand_json";
+      const value = input.costZone === "equipment" ? input.targetEquipmentJson : input.targetHandJson;
+      statements.push(spec(`UPDATE players SET ${column} = ?1 WHERE room_id = ?2 AND id = ?3 AND ${column} IS ?4
         AND EXISTS(SELECT 1 FROM canonical_tx_step s WHERE s.room_uuid = ?2 AND s.sequence = ?5 AND s.step_id = ${10 + index} AND s.ok = 1)
         AND EXISTS(SELECT 1 FROM canonical_tx_step s WHERE s.room_uuid = ?2 AND s.sequence = ?5 AND s.step_id = 30 AND s.value = 1 AND s.ok = 1)`,
-      [input.targetHandJson, room.id, actor.id, actor.hand_json, permit.sequence]));
+      [value, room.id, actor.id, input.costZone === "equipment" ? actor.equipment_json : actor.hand_json, permit.sequence]));
       statements.push(guardChanges(room.id, permit.sequence, 40, 1));
     }
   } else if (input.kind === "w05_yin_yang_choice") {
