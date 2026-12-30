@@ -9,6 +9,7 @@ import { SHARED_RESPONSE_WINDOW_MS } from "../../../../../game/shared-response-w
 import { parseCausalEnvelope } from "../../../../../game/presentation-causality";
 import { borrowedSwordOriginProven } from "./borrowed-sword";
 import { cardDefinition } from "../../../../../game/cards";
+import { isCanonicalSelfSacrificeDying, readCanonicalSelfSacrificeDraw } from "./self-sacrifice";
 
 function ordinary(snapshot: CanonicalSnapshot) {
   const { room, protocol } = snapshot;
@@ -78,6 +79,7 @@ function provenFanjianDamage(snapshot: Pick<CanonicalSnapshot, "room" | "players
 }
 
 function directPending(snapshot: Pick<CanonicalSnapshot, "room" | "players">, pending: DyingPending, shared = false) {
+  if (pending.resumeEffect) return shared && isCanonicalSelfSacrificeDying(snapshot, pending);
   if (pending.resumeTrigger?.resumeTurnEnd) return dauntlessPending(snapshot, pending, shared);
   if (pending.resumeTrigger?.resolvedEffectIds?.includes("xiahou_dun_ganglie")) return shared && isCanonicalGanglieDying(snapshot, pending);
   const borrowed = pending.origin === "borrowed_sword" ? pending.borrowedSwordOrigin : null;
@@ -333,10 +335,11 @@ export async function classifyCanonicalDying(snapshot: CanonicalSnapshot): Promi
   const { room, players, protocol } = snapshot;
   const checkpoint = readPaidCheckpoint(room)?.checkpoint;
   if (!checkpoint?.paidEventId || !checkpoint.rootEventId) return null;
+  const draw = checkpoint.stage === "dying_draw" ? readCanonicalSelfSacrificeDraw(snapshot) : null;
   const pending = checkpoint.stage === "dying_resume" ? checkpoint.task.pending
     : checkpoint.stage === "recovery" && checkpoint.task.resume.kind === "dying" ? checkpoint.task.resume.pending : null;
-  if (!pending || !directPending(snapshot, pending, true) || pending.rootEventId !== checkpoint.rootEventId) return null;
-  const actorId = checkpoint.stage === "recovery" ? checkpoint.task.records[0]?.playerId : pending.targetId;
+  if (!draw && (!pending || !directPending(snapshot, pending, true) || pending.rootEventId !== checkpoint.rootEventId)) return null;
+  const actorId = draw ? draw.actor.id : checkpoint.stage === "recovery" ? checkpoint.task.records[0]?.playerId : pending?.targetId;
   const actor = players.find(p => p.id === actorId);
   if (!actor || actor.alive !== 1) return null;
   try {
