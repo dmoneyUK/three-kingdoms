@@ -87,11 +87,11 @@ export function summarizeLocalC07FailureTimings(events, trace) {
   const end = Number.isSafeInteger(trace.lastProgressAt) && Number.isSafeInteger(trace.lastProgressAgeMs)
     ? trace.lastProgressAt + trace.lastProgressAgeMs : null;
   const start = Number.isSafeInteger(end) && Number.isSafeInteger(trace.elapsedMs) ? end - trace.elapsedMs : null;
-  if (!Number.isSafeInteger(start) || start < 0 || end < start) {
+  if (!Number.isSafeInteger(end) || !Number.isSafeInteger(start) || start < 0 || end < start) {
     return { availability: "unavailable", reason: "c07_trace_window_unavailable" };
   }
-  const scoped = events.filter((event) => event.roomId === roomId.toLowerCase()
-    && Number.isSafeInteger(event.atMs) && event.atMs >= start && event.atMs <= end);
+  const roomEvents = events.filter((event) => event.roomId === roomId.toLowerCase());
+  const scoped = roomEvents.filter((event) => Number.isSafeInteger(event.atMs) && event.atMs >= start && event.atMs <= end);
   const unique = [...new Map(scoped.map((event) => [JSON.stringify(event), event])).values()];
   if (unique.length === 0) return { availability: "unavailable", reason: "no_exact_room_events_in_trace_window" };
 
@@ -138,9 +138,30 @@ export function summarizeLocalC07FailureTimings(events, trace) {
   }
   const links = linkCandidates.filter(([before, , after]) => linkUses.get(before) === 1 && linkUses.get(after) === 1);
   const d1Keys = ["d1RoundTrips", "d1ReadRoundTrips", "d1WriteRoundTrips", "d1BatchRoundTrips", "d1Statements"];
-  const d1 = dispatch.flatMap(([a, b]) => d1Keys.every((key) => Number.isSafeInteger(a[key])
+  const d1Delta = (a, b) => d1Keys.every((key) => Number.isSafeInteger(a[key])
     && Number.isSafeInteger(b[key]) && a[key] >= 0 && b[key] >= a[key] && b[key] < (key === "d1Statements" ? 4096 : 2048))
-    ? [Object.fromEntries(d1Keys.map((key) => [key, b[key] - a[key]]))] : []);
+    ? Object.fromEntries(d1Keys.map((key) => [key, b[key] - a[key]])) : null;
+  const d1 = dispatch.flatMap(([a, b]) => {
+    const counts = d1Delta(a, b);
+    return counts ? [counts] : [];
+  });
+  // Only a uniquely linked predecessor and schedule can describe this dispatch's
+  // preceding gap. A missing link or counter stays null, never zero.
+  const linkByStart = new Map(links.map(([before, schedule, after]) => [after, { before, schedule }]));
+  const orderedDispatch = [...dispatch].sort(([a], [b]) => a.atMs - b.atMs);
+  const linkLimit = 64;
+  const dispatchLinks = orderedDispatch.slice(-linkLimit).map(([a, b], index) => {
+    const link = linkByStart.get(a);
+    return {
+      ordinal: orderedDispatch.length - Math.min(orderedDispatch.length, linkLimit) + index + 1,
+      startOffsetMs: a.atMs - start, endOffsetMs: b.atMs - start, dispatchElapsedMs: b.elapsedMs,
+      predecessorConsumedOffsetMs: link ? link.before.atMs - start : null,
+      successorScheduleOffsetMs: link ? link.schedule.atMs - start : null,
+      consumedToDispatchMs: link ? interval(link.before, a) : null,
+      successorScheduleToDispatchMs: link ? interval(link.schedule, a) : null,
+      coveredD1Counts: d1Delta(a, b),
+    };
+  });
   const countStats = (values) => ({
     samples: values.length, total: values.length ? values.reduce((sum, value) => sum + value, 0) : null,
     p50: percentile(values, 0.50), p95: percentile(values, 0.95), max: values.length ? Math.max(...values) : null,
@@ -164,6 +185,17 @@ export function summarizeLocalC07FailureTimings(events, trace) {
       unpairedSuccessorSchedules: successors.length - schedules.length, missingOrAmbiguousLinks: schedules.length - links.length,
       dispatchesWithD1Counters: d1.length, dispatchEndsWithoutUsableD1: ends.length - d1.length,
       unwrappedD1Coverage: "unavailable", d1ElapsedMs: "unavailable" },
+    dispatchLinkEvidence: { selection: "last_64_by_dispatch_start", limit: linkLimit,
+      totalPairedDispatches: orderedDispatch.length, omitted: Math.max(0, orderedDispatch.length - linkLimit),
+      pairedDispatchesWithoutPredecessor: orderedDispatch.filter(([a]) => !linkByStart.has(a)).length,
+      predecessorLinksWithoutPairedDispatch: links.filter(([, , a]) => !orderedDispatch.some(([s]) => s === a)).length,
+      invalidRoomTimestamps: roomEvents.filter((event) => !Number.isSafeInteger(event.atMs)).length,
+      outsideTraceWindow: roomEvents.filter((event) => Number.isSafeInteger(event.atMs)
+        && (event.atMs < start || event.atMs > end)).length,
+      dispatchEndsWithoutConsistentClockPair: ends.filter((b) => starts.some((a) => sameDecision(a, b))
+        && !starts.some((a) => sameDecision(a, b) && interval(a, b) === b.elapsedMs)).length,
+      clock: "wall_clock_offsets; dispatch_pairs_require_elapsed_agreement; cross_process_skew_unverified",
+      entries: dispatchLinks },
     d1CounterDeltas: Object.fromEntries(d1Keys.map((key) => [key, countStats(d1.map((sample) => sample[key]))])),
   };
 }
