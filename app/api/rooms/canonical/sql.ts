@@ -1618,11 +1618,11 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
         room.log_json, room.causal_envelope_json, permit.sequence]));
     statements.push(guardChanges(room.id, permit.sequence, 30, 1));
     if (input.stage === "apply" || input.stage === "resume") {
-      statements.push(spec(`UPDATE players SET hand_json = ?1, hp = ?2 WHERE room_id = ?3 AND id = ?4
-        AND hand_json IS ?5 AND hp IS ?6
+      statements.push(spec(`UPDATE players SET hand_json = ?1, hp = ?2, equipment_json = ?8 WHERE room_id = ?3 AND id = ?4
+        AND hand_json IS ?5 AND hp IS ?6 AND equipment_json IS ?9
         AND EXISTS(SELECT 1 FROM canonical_tx_step s WHERE s.room_uuid = ?3 AND s.sequence = ?7 AND s.step_id = ${10 + targetIndex} AND s.ok = 1)
         AND EXISTS(SELECT 1 FROM canonical_tx_step s WHERE s.room_uuid = ?3 AND s.sequence = ?7 AND s.step_id = 30 AND s.value = 1 AND s.ok = 1)`,
-        [input.handJson ?? target.hand_json, input.hp ?? target.hp, room.id, target.id, target.hand_json, target.hp, permit.sequence]));
+        [input.handJson ?? target.hand_json, input.hp ?? target.hp, room.id, target.id, target.hand_json, target.hp, permit.sequence, input.equipmentJson ?? target.equipment_json, target.equipment_json]));
       statements.push(guardChanges(room.id, permit.sequence, 40, 1));
     }
   } else if (input.kind === "w05_borrowed_sword") {
@@ -1664,7 +1664,7 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
     const ai = snapshot.players.findIndex(p => p.id === input.actorId);
     const si = snapshot.players.findIndex(p => p.id === input.sourceId);
     if (!actor || !source || ai < 0 || si < 0) throw new TypeError("The Yin-Yang participants are unavailable.");
-    statements.push(spec(`UPDATE rooms SET phase = 'response', pending_json = ?1, deck_json = ?2, discard_json = ?3,
+    statements.push(spec(`UPDATE rooms SET phase = ?16, pending_json = ?1, deck_json = ?2, discard_json = ?3,
       log_json = ?4, causal_envelope_json = ?5 WHERE id = ?6 AND code = ?7 AND write_protocol = 1 AND status = 'playing'
       AND turn_seat IS ?8 AND turn_epoch = ?9 AND phase = 'response' AND pending_json IS ?10
       AND deck_json IS ?11 AND discard_json IS ?12 AND log_json IS ?13 AND causal_envelope_json IS ?14
@@ -1672,7 +1672,7 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
       AND EXISTS(SELECT 1 FROM canonical_tx_step s WHERE s.room_uuid = ?6 AND s.sequence = ?15 AND s.step_id = 2 AND s.ok = 1)`,
       [input.pendingJson, input.deckJson, input.discardJson, input.logJson, input.causalEnvelopeJson, room.id, room.code,
         input.expectedTurnSeat, input.expectedTurnEpoch, input.expectedPendingJson, room.deck_json, room.discard_json,
-        room.log_json, room.causal_envelope_json, permit.sequence]));
+        room.log_json, room.causal_envelope_json, permit.sequence, input.phase]));
     statements.push(guardChanges(room.id, permit.sequence, 30, 1));
     const affected = input.choice === "discard" ? actor : source;
     const index = input.choice === "discard" ? ai : si;

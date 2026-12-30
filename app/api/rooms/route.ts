@@ -67,7 +67,7 @@ import { executeCanonicalPlayTransition } from "./canonical/play";
 import { readCanonicalRecovery, readCanonicalRecoveryChoice, planCanonicalRecoveryTraversal, canonicalRecoveryAuthority, suspendCanonicalRecovery } from "./canonical/operations/recovery";
 import { readCanonicalKirin } from "./canonical/operations/attack-reactions";
 import { isCanonicalPaidReactionWait, selectCanonicalRetaliationCard } from "./canonical/operations/paid-reactions";
-import { readCanonicalFrostSword, selectCanonicalFrostSwordHandCards, FROST_SWORD_PROVIDER } from "./canonical/operations/frost-sword";
+import { readCanonicalFrostSword, selectCanonicalFrostSwordCards, FROST_SWORD_PROVIDER } from "./canonical/operations/frost-sword";
 import { YIN_YANG_PROVIDER, readCanonicalYinYang } from "./canonical/operations/yin-yang-swords";
 import { GREEN_DRAGON_PROVIDER, readCanonicalGreenDragon } from "./canonical/operations/green-dragon-blade";
 import type { CanonicalYinYangInput, CanonicalFrostSwordInput, CanonicalAxeInput, CanonicalGreenDragonInput } from "./canonical/contracts";
@@ -7296,7 +7296,13 @@ export function buildCanonicalGreenDragon(snapshot: CanonicalSnapshot,
       const players = snapshot.players as PlayerRow[];
       const eligibility = evaluatePlayTarget(playTargetPlayers(players), source.id, target.id,
         { mode: "card", cardId: attack.id, effectiveKind: "Attack" });
-      if (!eligibility.eligible || attackTargetedOptions(sourceRow, targetRow, [], players).length) return null;
+      // A follow-up is a new real Attack. Its target decisions belong to that
+      // new root, and must be opened before asking for Dodge. Only dispatch
+      // the existing protected single-provider consumers here.
+      const projectedSource = { ...sourceRow, hand_json: JSON.stringify(nextHand) };
+      const projectedPlayers = players.map(player => player.id === source.id ? projectedSource : player);
+      const targetedOptions = attackTargetedOptions(projectedSource, targetRow, [], projectedPlayers);
+      if (!eligibility.eligible || targetedOptions.length > 1 || targetedOptions.some(option => option.effectId !== "ma_chao_cavalry")) return null;
       const root = publicRootLink(log, continuation.rootEventId);
       const materials = publicCardMaterials([attack], [{ playerId: source.id, hand: sourceHand, equipment: sourceEquipmentCards }], "DISCARD");
       if (!root || !materials) return null;
@@ -7313,14 +7319,29 @@ export function buildCanonicalGreenDragon(snapshot: CanonicalSnapshot,
         effectId: GREEN_DRAGON_PROVIDER, effectClass: "EFFECT", activationOwnerId: source.id, materials,
         targetId: target.id, outcome: "FOLLOW_UP_ATTACK_PLAYED", ...root,
       }, { actorId: source.id, resolutionId: root.rootResolutionId }, command.ids.event).log;
-      const prevention = addPassiveAttackPreventionNotice(log, sourceRow, targetRow, attack, declaration.value.causal,
-        command.ids.event, nextEnvelope);
-      if (prevention) return null;
-      const presentation = addLogWithId(log, `${source.name} plays a follow-up Attack on ${target.name}. Action passes to ${target.name} for Dodge response.`,
-        undefined, undefined, command.ids.finish);
-      log = presentation.log;
-      pendingJson = JSON.stringify(withPresentationBarrier(attackResponseDecision(declaration.value, targetRow), log, command.ids.event));
-      causalEnvelopeJson = JSON.stringify(nextEnvelope);
+      if (targetedOptions.length) {
+        const owner = attackTargetedActor(projectedSource, targetRow, [], projectedPlayers);
+        if (!owner || owner.id !== source.id || targetedOptions[0]?.effectId !== "ma_chao_cavalry") return null;
+        const presentation = addLogWithId(log, `${source.name}'s follow-up Attack-targeted abilities open for ${target.name}.`,
+          undefined, undefined, command.ids.finish);
+        log = presentation.log;
+        pendingJson = JSON.stringify(attackTargetedPending(declaration.value, owner, log, presentation.eventId));
+        causalEnvelopeJson = JSON.stringify(nextEnvelope);
+      } else {
+        const prevention = addPassiveAttackPreventionNotice(log, projectedSource, targetRow, attack, declaration.value.causal,
+          command.ids.event, nextEnvelope);
+        if (prevention) {
+          log = prevention.log;
+          phase = continuation.resumePhase as "play" | "play-struck";
+          causalEnvelopeJson = null;
+        } else {
+          const presentation = addLogWithId(log, `${source.name} plays a follow-up Attack on ${target.name}. Action passes to ${target.name} for Dodge response.`,
+            undefined, undefined, command.ids.finish);
+          log = presentation.log;
+          pendingJson = JSON.stringify(withPresentationBarrier(attackResponseDecision(declaration.value, targetRow), log, command.ids.event));
+          causalEnvelopeJson = JSON.stringify(nextEnvelope);
+        }
+      }
       handJson = JSON.stringify(nextHand);
       nextDiscard.push(attack);
     }
@@ -7551,7 +7572,7 @@ export function buildCanonicalFrostSword(snapshot: CanonicalSnapshot,
   const originalLog = parse<string[]>(room.log_json, []);
   let log = originalLog, pendingJson: string | null = null, causalEnvelopeJson = room.causal_envelope_json;
   let phase: CanonicalFrostSwordInput["phase"] = "response";
-  let handJson: string | null = null, nextHp: number | null = null;
+  let handJson: string | null = null, equipmentJson: string | null = null, nextHp: number | null = null;
   const nextDiscard = [...discard];
   if (command.stage === "open") {
     if (command.cardKeys !== null || !attackHitSettlementProofFor({ ...room, last_activity_at: null }, sourceRow, targetRow,
@@ -7570,21 +7591,31 @@ export function buildCanonicalFrostSword(snapshot: CanonicalSnapshot,
   } else if (command.stage === "apply" || command.stage === "decline") {
     let paidEventId = command.ids.finish;
     if (command.stage === "apply") {
-      const selected = selectCanonicalFrostSwordHandCards({ sourceId: source.id,
+      const selected = selectCanonicalFrostSwordCards({ sourceId: source.id,
         sourceEquipment: Object.values(bound.sourceEquipment).filter((card): card is Card => Boolean(card)),
-        targetId: target.id, targetHand, cardKeys: command.cardKeys });
+        targetId: target.id, targetHand, targetEquipment: bound.targetEquipment, cardKeys: command.cardKeys });
       if (!selected) return null;
-      const handLoss = getTriggeredEffects({ event: "hand_lost", sourceId: target.id, playerId: target.id,
-        hero: target.hero, sourceEquipment: equipmentCards(targetRow), sourceHand: selected.nextHand, lostCards: targetHand });
-      if (handLoss.length) return null;
+      const nextEquipment = Object.values(selected.nextEquipment).filter((card): card is Card => Boolean(card));
+      const lostEquipment = Object.values(bound.targetEquipment).filter((card): card is Card => Boolean(card)
+        && selected.discarded.some(lost => lost.id === card!.id));
+      // Only the already protected Daredevil consumer can receive an equipment-loss continuation.
+      if (lostEquipment.some(card => getTriggeredEffects({ event: "equipment_lost", sourceId: target.id, playerId: target.id,
+        hero: target.hero, sourceEquipment: nextEquipment, sourceHand: selected.nextHand, lostCards: [card] })
+        .some(option => option.effectId !== "sun_shangxiang_daredevil"))
+        || targetHand.length && !selected.nextHand.length && getTriggeredEffects({ event: "hand_lost", sourceId: target.id,
+          playerId: target.id, hero: target.hero, sourceEquipment: nextEquipment,
+          sourceHand: selected.nextHand, lostCards: targetHand }).length) return null;
       const root = publicRootLink(log, continuation.rootEventId);
-      const materials = publicCardMaterials(selected.discarded, [{ playerId: target.id, hand: targetHand, equipment: [] }], "DISCARD");
+      const materials = publicCardMaterials(selected.discarded, [{ playerId: target.id, hand: targetHand, equipment: Object.values(bound.targetEquipment).filter((card): card is Card => Boolean(card)) }], "DISCARD");
       if (!root || !materials) return null;
       const label = cardDefinition("FrostSword").name;
+      const changes = committedDiscardChangesFromZones(target.id, selected.discarded, targetHand,
+        Object.values(bound.targetEquipment).filter((card): card is Card => Boolean(card)));
+      if (!changes) return null;
       const fact = publicFactFor(continuation.causal, "EFFECT_APPLIED", { rootEventId: root.rootEventId, actorId: source.id,
         affectedPlayerIds: [target.id], label, outcomeLabel: "discarded 2 target cards",
         committedOutcome: { source: { kind: "equipment", label },
-          changes: [{ kind: "CARD_DISCARDED", playerId: target.id, amount: 2, fromZone: "HAND", toZone: "DISCARD" }] },
+          changes },
       }, envelope, publicIdentityFromCommittedRoot(log, continuation.rootEventId, continuation.causal));
       if (!fact?.committedIdentity || !fact.committedOutcome) return null;
       log = addCardGroupEventWithPublicEffect(log, target.name, selected.discarded, "discard", target.name, {
@@ -7595,6 +7626,7 @@ export function buildCanonicalFrostSword(snapshot: CanonicalSnapshot,
         publicZoneTransitions: publicDiscardTransitions(command.ids.event, targetRow, selected.discarded, root.rootEventId) }, command.ids.event).log;
       log = addLogWithId(log, `${source.name} used Frost Sword to prevent the Attack damage.`, undefined, undefined, command.ids.finish).log;
       handJson = JSON.stringify(selected.nextHand);
+      equipmentJson = JSON.stringify(selected.nextEquipment);
       nextDiscard.push(...selected.discarded);
       paidEventId = command.ids.event;
     } else {
@@ -7613,12 +7645,38 @@ export function buildCanonicalFrostSword(snapshot: CanonicalSnapshot,
     const root = publicRootLink(log, continuation.rootEventId);
     if (!root) return null;
     if (paid.prefix === "@cards:") {
-      const effects = paid.value.publicCardEffects as Array<{ effectId?: string; rootEventId?: string; activationOwnerId?: string; targetId?: string; outcome?: string }> | undefined;
-      if (!Array.isArray(effects) || !effects.some(effect => effect.effectId === FROST_SWORD_PROVIDER
+      const effects = paid.value.publicCardEffects as Array<{ effectId?: string; rootEventId?: string; activationOwnerId?: string; targetId?: string; outcome?: string;
+        materials?: { cardId: string; ownerId: string; fromZone: string; toZone: string }[] }> | undefined;
+      const proof = Array.isArray(effects) ? effects.find(effect => effect.effectId === FROST_SWORD_PROVIDER
         && effect.rootEventId === root.rootEventId && effect.activationOwnerId === source.id
-        && effect.targetId === target.id && effect.outcome === "DAMAGE_PREVENTED")) return null;
+        && effect.targetId === target.id && effect.outcome === "DAMAGE_PREVENTED") : null;
+      const paidCards = paid.value.cards as Card[] | undefined;
+      if (!proof || !Array.isArray(proof.materials) || proof.materials.length !== 2
+        || !Array.isArray(paidCards) || paidCards.length !== 2 || new Set(paidCards.map(card => card.id)).size !== 2
+        || proof.materials.some(material => material.ownerId !== target.id || material.toZone !== "DISCARD"
+          || !["HAND", "EQUIPMENT"].includes(material.fromZone)
+          || paidCards.filter(card => card.id === material.cardId).length !== 1
+          || discard.filter(card => JSON.stringify(card) === JSON.stringify(paidCards.find(c => c.id === material.cardId))).length !== 1)) return null;
       log = addLogWithId(log, `${source.name} prevents the Attack damage with Frost Sword.`, undefined,
         { resolutionId: root.rootResolutionId, actorId: source.id }, command.ids.event).log;
+      const lostEquipment = proof.materials.filter(material => material.fromZone === "EQUIPMENT")
+        .map(material => paidCards.find(card => card.id === material.cardId)!);
+      if (lostEquipment.length) {
+        const next = afterCanonicalPaidEquipment({ ...room, last_activity_at: null },
+          equipmentLostRecords(target.id, lostEquipment, "frost_sword"),
+          { kind: "phase", phase: continuation.resumePhase, playerId: continuation.resumePlayerId },
+          snapshot.players as PlayerRow[], parse<Card[]>(room.deck_json, []), discard, log, () => command.ids.notice);
+        if (!next) return null;
+        phase = next.phase as CanonicalFrostSwordInput["phase"];
+        pendingJson = next.pending ? serializePending(next.pending) : null;
+        causalEnvelopeJson = next.keepCausal ? room.causal_envelope_json : null;
+        log = next.log;
+        return { kind: "w11_frost", stage: command.stage, actorId: command.actorId, tokenHash: command.tokenHash,
+          actionRevision: command.actionRevision, expectedTurnSeat: room.turn_seat, expectedTurnEpoch: room.turn_epoch,
+          expectedPendingJson: room.pending_json, observedAtMs: command.observedAtMs, cardKeys: null, targetId: target.id,
+          ids: command.ids, phase, pendingJson, discardJson: JSON.stringify(nextDiscard), handJson, equipmentJson,
+          hp: nextHp, logJson: JSON.stringify(log), causalEnvelopeJson };
+      }
     } else {
       if (paid.prefix !== "@event:" || paid.value.message !== `${source.name}'s optional reactions finish. Original damage resumes.`) return null;
       const fact = publicFactFor(continuation.causal, "DAMAGE_APPLIED", { rootEventId: continuation.rootEventId,
@@ -7640,7 +7698,7 @@ export function buildCanonicalFrostSword(snapshot: CanonicalSnapshot,
     actionRevision: command.actionRevision, expectedTurnSeat: room.turn_seat, expectedTurnEpoch: room.turn_epoch,
     expectedPendingJson: room.pending_json, observedAtMs: command.observedAtMs, cardKeys: command.cardKeys,
     targetId: target.id, ids: command.ids, phase, pendingJson, discardJson: JSON.stringify(nextDiscard),
-    handJson, hp: nextHp, logJson: JSON.stringify(log), causalEnvelopeJson };
+    handJson, equipmentJson, hp: nextHp, logJson: JSON.stringify(log), causalEnvelopeJson };
 }
 
 async function commitCanonicalFrostSword(room: RoomRow, actor: PlayerRow, stage: CanonicalFrostSwordInput["stage"], cardKeys: string[] | null) {
@@ -7713,16 +7771,28 @@ export function buildCanonicalYinYang(snapshot: CanonicalSnapshot,
       changes: [{ kind: "CARD_DRAWN", playerId: source.id, amount: 1, fromZone: "DECK", toZone: "HAND" }] });
     log = addTriggeredEffectNotice(log, target.name, "Yin-Yang Swords", fact, command.ids.notice).log;
   }
-  const notice = addLogWithId(log, `${source.name} plays Attack on ${target.name}. Action passes to ${target.name} for Dodge response.`,
-    undefined, undefined, command.ids.finish);
-  log = notice.log;
-  const nextPending = withPresentationBarrier(attackResponseDecision(attack, targetRow), log, notice.eventId);
+  const prevention = addPassiveAttackPreventionNotice(log, sourceRow, targetRow, attackPhysicalCard(attack),
+    attack.causal, attack.rootEventId, bound.envelope, command.ids.finish);
+  let phase: CanonicalYinYangInput["phase"] = "response";
+  let pendingJson: string | null, causalEnvelopeJson: string | null;
+  if (prevention) {
+    log = prevention.log;
+    phase = attack.resumePhase as "play" | "play-struck";
+    pendingJson = null;
+    causalEnvelopeJson = null;
+  } else {
+    const notice = addLogWithId(log, `${source.name} plays Attack on ${target.name}. Action passes to ${target.name} for Dodge response.`,
+      undefined, undefined, command.ids.finish);
+    log = notice.log;
+    pendingJson = serializePending(withPresentationBarrier(attackResponseDecision(attack, targetRow), log, notice.eventId));
+    causalEnvelopeJson = room.causal_envelope_json;
+  }
   return { kind: "w05_yin_yang_choice", actorId: target.id, tokenHash: command.tokenHash,
     actionRevision: command.actionRevision, expectedTurnSeat: room.turn_seat, expectedTurnEpoch: room.turn_epoch,
     expectedPendingJson: room.pending_json, observedAtMs: command.observedAtMs, sourceId: source.id,
-    choice: command.choice, cardId: command.cardId, phase: "response", pendingJson: serializePending(nextPending),
+    choice: command.choice, cardId: command.cardId, phase, pendingJson,
     deckJson: JSON.stringify(nextDeck), discardJson: JSON.stringify(nextDiscard), sourceHandJson: JSON.stringify(nextSource),
-    targetHandJson: JSON.stringify(nextTarget), logJson: JSON.stringify(log), causalEnvelopeJson: room.causal_envelope_json,
+    targetHandJson: JSON.stringify(nextTarget), logJson: JSON.stringify(log), causalEnvelopeJson,
     ids: command.ids };
 }
 

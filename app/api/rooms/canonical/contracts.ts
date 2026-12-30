@@ -458,6 +458,7 @@ export type CanonicalFrostSwordInput = {
   pendingJson: string | null;
   discardJson: string;
   handJson: string | null;
+  equipmentJson: string | null;
   hp: number | null;
   logJson: string;
   causalEnvelopeJson: string | null;
@@ -501,8 +502,8 @@ export type CanonicalYinYangInput = {
   actorId: string; tokenHash: string; actionRevision: string;
   expectedTurnSeat: number; expectedTurnEpoch: number; expectedPendingJson: string; observedAtMs: number;
   sourceId: string; choice: "discard" | "draw"; cardId: string | null;
-  phase: "response"; pendingJson: string; deckJson: string; discardJson: string;
-  sourceHandJson: string; targetHandJson: string; logJson: string; causalEnvelopeJson: string;
+  phase: "response" | "play" | "play-struck"; pendingJson: string | null; deckJson: string; discardJson: string;
+  sourceHandJson: string; targetHandJson: string; logJson: string; causalEnvelopeJson: string | null;
   ids: { event: string; notice: string; finish: string };
 };
 

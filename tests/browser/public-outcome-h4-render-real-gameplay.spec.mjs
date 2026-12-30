@@ -161,8 +161,14 @@ const card = (kind, id, suit = "♠", rank = "7") => ({ id, kind, suit, rank });
 
 async function installPublicDrawJourneyObservation(page, privateCardIds = [], { positionForegroundOnPath = false } = {}) {
   await page.addInitScript(({ privateCardIds: hiddenIds, protectedGeometrySelector, positionForegroundOnPath: positionForeground }) => {
-    const capture = { samples: [] };
+    const capture = { samples: [], cancellations: [] };
     Object.defineProperty(window, "__ux3PublicDrawJourneyCapture", { configurable: true, value: capture });
+    Object.defineProperty(window, "__ux3PublicDrawCancellationProbe", {
+      configurable: true,
+      value: (sample) => {
+        if (capture.cancellations.length < 20) capture.cancellations.push(sample);
+      },
+    });
     let wasMounted = false;
     let mountCycle = 0;
     let activeCycle = 0;
@@ -418,6 +424,7 @@ async function assertObservedPublicDrawJourney({ observerPage, actorPage, eventI
       const table = document.querySelector(".play-table");
       return {
         matchingSamples: window.__ux3PublicDrawJourneyCapture?.samples?.filter((sample) => sample.eventId === expectedEventId).slice(-30) ?? [],
+        cancellations: window.__ux3PublicDrawJourneyCapture?.cancellations?.filter((sample) => sample.eventId === expectedEventId) ?? [],
         draw: table?.querySelector(`.public-draw-journey[data-public-draw-journey-event-id="${CSS.escape(expectedEventId)}"]`)?.outerHTML.slice(0, 500) ?? null,
         h4: table?.querySelector(`[data-public-h4-event-id="${CSS.escape(expectedEventId)}"]`)?.getAttribute("style") ?? null,
         activity: table?.querySelector("[data-public-activity-chip='true']")?.getAttribute("style") ?? null,
