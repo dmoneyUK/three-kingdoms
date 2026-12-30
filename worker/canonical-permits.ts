@@ -149,7 +149,7 @@ export function validServerTransport(value: unknown, roomUuid: string): value is
       } else if (d.operation === "judgement_checkpoint") {
         if (!exactKeys(d, [...common, "observedP", "checkpointId", "stage"])
           || !uuid(d.checkpointId) || !safeCounter(d.observedP) || d.phase !== "resolving"
-          || !["choice_recorded", "destination_committed", "resume_draw", "cavalry_final", "purpose"].includes(String(d.stage))) return false;
+          || !["choice_recorded", "destination_committed", "resume_draw", "cavalry_final", "purpose", "ganglie_final"].includes(String(d.stage))) return false;
       } else if (d.operation !== "normal_automatic_draw" || !exactKeys(d, common)
         || !["draw","draw-skip-play","draw-skip-draw","draw-skip-play-skip-draw"].includes(String(d.phase))) return false;
     }
@@ -393,6 +393,7 @@ export function canonicalPermitOperationKind(operation: CanonicalOperationInput)
     w11_green_dragon: "f1.w11.green_dragon",
     w05_influencing_attack: "f1.w05.play",
     w05_fanjian: "f1.w05.play",
+    w05_self_sacrifice: "f1.w05.play",
     w08_window_claim: "f1.w08.window_claim",
     w09_window_settle: "f1.w09.window_settle",
     w09_harvest_step: "f1.w09.harvest_step",
@@ -937,7 +938,7 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       if (typeof operation.checkpointJson !== "string" || !nullableText(operation.handJson)) return null;
       return operation as unknown as Extract<CanonicalOperationInput, { kind: "w10_judgement_destination" }>;
     }
-    if (!["delayed", "resume_draw", "cavalry_final", "purpose"].includes(String(operation.step)) || typeof operation.phase !== "string"
+    if (!["delayed", "resume_draw", "cavalry_final", "purpose", "ganglie_final"].includes(String(operation.step)) || typeof operation.phase !== "string"
       || operation.step === "purpose" && !safeCounter(operation.purposeNow)
       || !nullableText(operation.pendingJson) || !nullableText(operation.deckJson) || !nullableText(operation.causalEnvelopeJson)
       || !Array.isArray(operation.playerChanges) || operation.playerChanges.length > 1
@@ -1148,7 +1149,7 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || !json(operation.expectedPendingJson)
       || !["playing","finished"].includes(String(operation.status))
       || !["play","play-struck","dying","response","resolving","discard","finished","draw","draw-skip-play","draw-skip-draw","draw-skip-play-skip-draw"].includes(String(operation.phase))
-      || !["open","advance","apply","decline"].includes(String(operation.stage))
+      || !["open","advance","apply","decline","arm_composure"].includes(String(operation.stage))
       || (operation.stage === "apply" ? typeof operation.effectId !== "string"
         || !["yue_jin_dauntless","diao_chan_beauty_outshining_moon","lu_meng_keji","lady_gan_divine_wisdom","zhuge_liang_stargazing","zhen_ji_luoshen"].includes(operation.effectId)
         || operation.cardId !== null && !uuid(operation.cardId)
@@ -1225,6 +1226,27 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
   }
   if (operation.kind === "w05_play") return parseCanonicalW05Play(operation);
   if (operation.kind === "w05_influencing_attack") return parseCanonicalW05InfluencingAttack(operation);
+  if (operation.kind === "w05_self_sacrifice") {
+    const fields = ["kind", "actorId", "tokenHash", "actionRevision", "expectedTurnSeat", "expectedTurnEpoch",
+      "expectedPhase", "expectedPendingJson", "observedAtMs", "targetId", "phase", "pendingJson", "logJson",
+      "skillStateJson", "causalEnvelopeJson", "seed", "hp"];
+    const text = (v: unknown) => typeof v === "string" && v.length > 0 && v.length <= 100_000;
+    if (!exactRecord(operation, fields) || typeof operation.actorId !== "string"
+      || !/^[0-9a-f-]{36}$/i.test(operation.actorId) || operation.targetId !== operation.actorId
+      || !validCredentialHash(operation.tokenHash) || typeof operation.actionRevision !== "string"
+      || !operation.actionRevision.length || operation.actionRevision.length > 512
+      || !Number.isSafeInteger(operation.expectedTurnSeat) || (operation.expectedTurnSeat as number) < 0
+      || (operation.expectedTurnSeat as number) >= 6 || !Number.isSafeInteger(operation.expectedTurnEpoch)
+      || (operation.expectedTurnEpoch as number) < 0 || typeof operation.expectedPhase !== "string"
+      || !["play", "play-struck"].includes(operation.expectedPhase) || operation.expectedPendingJson !== null
+      || !Number.isSafeInteger(operation.observedAtMs) || (operation.observedAtMs as number) < 0
+      || !["resolving", "dying"].includes(String(operation.phase)) || !text(operation.pendingJson)
+      || !text(operation.logJson) || operation.skillStateJson !== null && !text(operation.skillStateJson)
+      || !text(operation.causalEnvelopeJson) || typeof operation.seed !== "string"
+      || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(operation.seed)
+      || !Number.isSafeInteger(operation.hp) || (operation.hp as number) < 0 || (operation.hp as number) > 19) return null;
+    return operation as unknown as Extract<CanonicalOperationInput, { kind: "w05_self_sacrifice" }>;
+  }
   if (operation.kind === "w05_fanjian") {
     const { seed, ...fields } = operation;
     if (typeof seed !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(seed)) return null;
@@ -1297,7 +1319,8 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       ...(stargazing ? ["topIds", "bottomIds"] : []), ...(retaliation || fanjianKey ? ["targetCardKey"] : []), ...(fanjianGuess ? ["guess"] : []), "expectedTurnSeat", "expectedTurnEpoch", "expectedPhase",
       "expectedPendingJson", "phase", "pendingJson", "deckJson", "discardJson", "logJson", "causalEnvelopeJson", "playerChanges"])
       || !["attack_damage", "legacy_open", "legacy_decline", "legacy_assign", "stargazing_open", "stargazing_decline", "stargazing_order",
-        "daredevil_apply", "daredevil_decline", "retaliation_apply", "retaliation_decline", "retaliation_hand_loss_apply", "retaliation_hand_loss_decline", "divine_apply", "divine_decline", "fanjian_combined", "fanjian_suit", "fanjian_card"].includes(String(operation.step))
+        "triumphant_recover", "triumphant_draw", "triumphant_decline",
+        "daredevil_apply", "daredevil_decline", "retaliation_apply", "retaliation_decline", "retaliation_hand_loss_apply", "retaliation_hand_loss_decline", "oath_hand_loss_apply", "oath_hand_loss_decline", "ganglie_discard", "divine_apply", "divine_decline", "fanjian_combined", "fanjian_suit", "fanjian_card"].includes(String(operation.step))
       || !uuid(operation.actorId) || !uuid(operation.seed) || !validCredentialHash(operation.tokenHash)
       || !safeCounter(operation.now) || !safeCounter(operation.expectedTurnSeat) || !safeCounter(operation.expectedTurnEpoch)
       || operation.expectedPhase !== "response"

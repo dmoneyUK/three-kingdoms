@@ -5044,6 +5044,237 @@ registerProtectedRuntimeTest("FND-PORT-03D3 protected delayed Judgement resumes 
   }
 });
 
+registerProtectedRuntimeTest("FND-PORT-03D4B protected Stauchness settles real Judgement and source choices", {
+  timeout: 120_000,
+}, async () => {
+  for (const outcome of ["heart", "discard", "damage"]) {
+    const created = await protectedRoomPost("create-protected-lobby", { hostName: "FND-PORT-03D4B" }, { localCanonical: true });
+    assert.equal(created.status, 201);
+    const room = { code: created.data.room.code, token: created.data.token,
+      roomUuid: query(`SELECT id FROM rooms WHERE code=${quote(created.data.room.code)}`) };
+    assert.equal((await protectedRoomPost("add_test_players", { code: room.code, token: room.token, count: 3, name: "Stauchness" })).status, 200);
+    assert.equal((await protectedRoomPost("enable_test_room", { code: room.code, token: room.token })).status, 200);
+    const handsBySeat = Object.fromEntries([0, 1, 2, 3].map(seat => [seat, ["Attack", "DrawTwo", "Steal", "Dodge"]]));
+    assert.equal((await protectedRoomPost("configure_test_hands", { code: room.code, token: room.token,
+      presetId: "custom", handsBySeat, expectedRevision: 0 })).status, 200);
+    assert.equal((await protectedRoomPost("start", { code: room.code, token: room.token })).status, 200);
+    const roster = JSON.parse(query(`SELECT json_group_array(json_object('id',id,'seat',seat,'role',role))
+      FROM (SELECT * FROM players WHERE room_id=${quote(room.roomUuid)} AND seat >= 0 ORDER BY seat)`));
+    const source = roster.find(p => p.role === "Lord");
+    const target = roster.find(p => p.seat === (source.seat + 1) % 4);
+    const sima = roster.find(p => p.id !== source.id && p.id !== target.id);
+    const other = roster.find(p => ![source.id, target.id, sima.id].includes(p.id));
+    const heroes = new Map([[source.id, "zhao-yun"], [target.id, "xiahou-dun"], [sima.id, "simayi"], [other.id, "cao-cao"]]);
+    while (query(`SELECT status FROM rooms WHERE id=${quote(room.roomUuid)}`) === "heroes") {
+      const next = JSON.parse(query(`SELECT json_object('id',id) FROM players WHERE room_id=${quote(room.roomUuid)}
+        AND seat >= 0 AND hero IS NULL ORDER BY CASE WHEN role='Lord' THEN 0 ELSE 1 END,seat LIMIT 1`));
+      assert.equal((await protectedRoomActAs("choose_hero", room, next.id, { heroId: heroes.get(next.id) })).status, 200);
+    }
+    const roomState = () => JSON.parse(query(`SELECT json_object('phase',phase,'seat',turn_seat,'pending',pending_json)
+      FROM rooms WHERE id=${quote(room.roomUuid)}`));
+    const player = id => JSON.parse(query(`SELECT json_object('hp',hp,'hand',json(hand_json)) FROM players WHERE id=${quote(id)}`));
+    const control = () => JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+      'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through)
+      FROM canonical_room_control WHERE room_uuid=${quote(room.roomUuid)}`));
+    const waitFor = async (id, predicate) => {
+      for (let n = 0; n < 400; n++) {
+        const view = await state(room.code, room.token, false, id);
+        if (view.status === 200 && predicate(view.data)) return view.data;
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      const actual = roomState(), counts = control();
+      assert.fail(`Stauchness did not reach its expected boundary: ${actual.phase}/${JSON.parse(actual.pending ?? "null")?.kind ?? "none"}; ${JSON.stringify(counts)}`);
+    };
+    assert.equal(roomState().seat, source.seat);
+    assert.equal((await protectedRoomActAs("draw", room, source.id)).status, 200);
+    const attack = player(source.id).hand.find(c => c.kind === "Attack");
+    const replacement = player(sima.id).hand.find(c => outcome === "heart" ? c.suit === "♥" : c.suit !== "♥");
+    assert.ok(attack && replacement);
+    const sourceHpBefore = player(source.id).hp;
+    assert.equal((await protectedRoomActAs("play_card", room, source.id, { cardId: attack.id, targetId: target.id })).status, 200);
+    assert.equal((await protectedRoomActAs("decline_response", room, target.id)).status, 200);
+    await waitFor(target.id, view => view.currentAction?.triggerOptions?.some(o => o.effectId === "xiahou_dun_ganglie"));
+    assert.equal(player(target.id).hp, 3);
+    const before = control();
+    assert.equal((await protectedRoomActAs("trigger", room, target.id, { providerId: "xiahou_dun_ganglie" })).status, 200);
+    await waitFor(sima.id, view => view.currentAction?.triggerOptions?.some(o => o.effectId === "sima_yi_guicai"));
+    assert.equal((await protectedRoomActAs("trigger", room, sima.id, { providerId: "sima_yi_guicai", cardId: replacement.id })).status, 200);
+    if (outcome === "heart") {
+      await waitFor(source.id, view => view.phase === "play-struck" && !view.pending);
+      assert.equal(player(source.id).hp, sourceHpBefore);
+    } else {
+      const sourceView = await waitFor(source.id, view => view.currentAction?.triggerOptions?.some(o => o.effectId === "xiahou_dun_ganglie"));
+      const option = sourceView.currentAction.triggerOptions.find(o => o.effectId === "xiahou_dun_ganglie");
+      assert.deepEqual(option.selection.choices.map(c => c.id), ["discard_two", "take_damage"]);
+      const observer = await state(room.code, room.token, false, target.id);
+      assert.equal(observer.data.currentAction?.triggerOptions?.length ?? 0, 0);
+      const oldHand = player(source.id).hand;
+      const selection = outcome === "discard" ? { choice: "discard_two", cardKeys: ["hand:0", "hand:1"] } : { choice: "take_damage" };
+      const beforeChoice = control();
+      const result = await protectedRoomActAs("trigger", room, source.id, { providerId: "xiahou_dun_ganglie", ...selection });
+      let diagnostic;
+      if (result.status !== 200) {
+        const errors = new Map([
+          ["That action is stale. The table has advanced to the next actor.", "context"],
+          ["That trigger provider is no longer available.", "provider"],
+          ["That trigger option is no longer available.", "option"],
+          ["That Stauchness consequence is no longer available.", "consequence"],
+          ["That protected Stauchness consequence is unavailable.", "protected_unavailable"],
+          ["That protected Stauchness consequence could not be committed.", "damage_commit"],
+          ["That protected choice is no longer available.", "choice_unavailable"],
+          ["That protected choice could not be committed.", "choice_commit"],
+        ]);
+        const last = JSON.parse(query(`SELECT json_object('kind',operation_kind,'state',state)
+          FROM canonical_write_permit WHERE room_uuid=${quote(room.roomUuid)} ORDER BY sequence DESC LIMIT 1`) || "null");
+        const permit = last ? {
+          kind: ["f1.w09.private_choice", "f1.w11.ordinary_damage", "f1.w10.judgement_step",
+            "f1.w10.judgement_resume", "f1.w10.judgement_record"].includes(last.kind) ? last.kind : "other",
+          state: ["registered", "committed", "no_effect", "sealed_uncommitted"].includes(last.state) ? last.state : "other",
+        } : null;
+        diagnostic = JSON.stringify({ outcome, status: result.status, error: errors.get(result.data?.error) ?? "other",
+          stale: typeof result.data?.stale === "boolean" ? result.data.stale : null, before: beforeChoice, after: control(), permit });
+      }
+      assert.equal(result.status, 200, diagnostic);
+      await waitFor(source.id, view => view.phase === "play-struck" && !view.pending);
+      assert.equal(player(source.id).hp, sourceHpBefore - (outcome === "damage" ? 1 : 0));
+      assert.deepEqual(player(source.id).hand.map(c => c.id), oldHand.slice(outcome === "discard" ? 2 : 0).map(c => c.id));
+      assert.equal((await protectedRoomActAs("trigger", room, source.id, { providerId: "xiahou_dun_ganglie", ...selection })).status, 409);
+    }
+    assert.equal(player(target.id).hp, 3);
+    for (const c of [attack, replacement]) assert.equal(roomCardCount(room.code, c.id), 1);
+    const after = control();
+    assert.ok(after.s > before.s && after.p > before.p);
+    assert.equal(after.reserved, after.sealed);
+    assert.equal(after.sealed, after.acked);
+    assert.equal(Number(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(room.roomUuid)}`)), 0);
+  }
+});
+
+registerProtectedRuntimeTest("FND-PORT-03D4B protected lethal Stauchness rescues or defeats the actual Attack source", {
+  timeout: 120_000,
+}, async () => {
+  for (const choice of ["rescue", "defeat"]) {
+    let room, roster;
+    // Roles are dealt only at start. Select a real deal in which the Lord is
+    // seat zero, so the next seat owns the physical Attack and Crossbow.
+    for (let attempt = 0; attempt < 48; attempt++) {
+      const created = await protectedRoomPost("create-protected-lobby", { hostName: "Protected Stauchness" }, { localCanonical: true });
+      assert.equal(created.status, 201);
+      room = { code: created.data.room.code, token: created.data.token,
+        roomUuid: query(`SELECT id FROM rooms WHERE code=${quote(created.data.room.code)}`) };
+      assert.equal((await protectedRoomPost("add_test_players", { code: room.code, token: room.token, count: 3, name: "Stauchness" })).status, 200);
+      assert.equal((await protectedRoomPost("enable_test_room", { code: room.code, token: room.token })).status, 200);
+      const handsBySeat = { 0: ["ZhugeCrossbow"], 1: ["ZhugeCrossbow", "Attack", "Attack", "Attack"],
+        2: ["Steal", "Steal", "Steal", "Steal"], 3: ["Peach", "Peach", "Peach", "Peach"] };
+      assert.equal((await protectedRoomPost("configure_test_hands", { code: room.code, token: room.token,
+        presetId: "custom", handsBySeat, expectedRevision: 0 })).status, 200);
+      assert.equal((await protectedRoomPost("start", { code: room.code, token: room.token })).status, 200);
+      roster = JSON.parse(query(`SELECT json_group_array(json_object('id',id,'seat',seat,'role',role))
+        FROM (SELECT * FROM players WHERE room_id=${quote(room.roomUuid)} AND seat >= 0 ORDER BY seat)`));
+      if (roster[0].role === "Lord") break;
+    }
+    assert.equal(roster[0].role, "Lord", "the physical opening hands match the dealt seats");
+    const target = roster.find(p => p.role === "Lord");
+    const source = roster.find(p => p.seat === (target.seat + 1) % 4);
+    const sima = roster.find(p => p.seat === (source.seat + 1) % 4);
+    const helper = roster.find(p => ![target.id, source.id, sima.id].includes(p.id));
+    const heroes = new Map([[target.id, "xiahou-dun"], [source.id, "sun-shangxiang"], [sima.id, "simayi"], [helper.id, "zhao-yun"]]);
+    while (query(`SELECT status FROM rooms WHERE id=${quote(room.roomUuid)}`) === "heroes") {
+      const next = JSON.parse(query(`SELECT json_object('id',id,'options',hero_options_json) FROM players
+        WHERE room_id=${quote(room.roomUuid)} AND seat >= 0 AND hero IS NULL
+        ORDER BY CASE WHEN role='Lord' THEN 0 ELSE 1 END,seat LIMIT 1`));
+      assert.ok(JSON.parse(next.options).some(hero => hero.id === heroes.get(next.id)), "the selected hero is offered");
+      assert.equal((await protectedRoomActAs("choose_hero", room, next.id, { heroId: heroes.get(next.id) })).status, 200);
+    }
+    const roomState = () => JSON.parse(query(`SELECT json_object('phase',phase,'seat',turn_seat,'epoch',turn_epoch,'pending',pending_json,'status',status)
+      FROM rooms WHERE id=${quote(room.roomUuid)}`));
+    const player = id => JSON.parse(query(`SELECT json_object('hp',hp,'alive',alive,'hand',json(hand_json))
+      FROM players WHERE id=${quote(id)}`));
+    const control = () => JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+      'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through)
+      FROM canonical_room_control WHERE room_uuid=${quote(room.roomUuid)}`));
+    const physical = () => {
+      const row = roomState();
+      assert.equal(row.phase !== "judgement", true);
+      const piles = JSON.parse(query(`SELECT json_object('deck',json(deck_json),'discard',json(discard_json))
+        FROM rooms WHERE id=${quote(room.roomUuid)}`));
+      const zones = JSON.parse(query(`SELECT json_group_array(json_object('hand',json(hand_json),
+        'judgement',json(judgement_json),'equipment',json(equipment_json))) FROM players WHERE room_id=${quote(room.roomUuid)}`));
+      const cards = [...piles.deck, ...piles.discard, ...zones.flatMap(p => [...p.hand, ...p.judgement, ...Object.values(p.equipment).filter(Boolean)])];
+      const ids = cards.map(card => card.id).sort();
+      assert.equal(new Set(ids).size, ids.length, "each physical card occupies exactly one zone");
+      return ids;
+    };
+    const waitFor = async (id, predicate) => {
+      for (let n = 0; n < 400; n++) {
+        const view = await state(room.code, room.token, false, id);
+        if (view.status === 200 && predicate(view.data)) return view.data;
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      const r = roomState();
+      assert.fail(`Stauchness continuation timed out: ${r.phase}/${JSON.parse(r.pending ?? "null")?.kind ?? "none"}; ${JSON.stringify(control())}`);
+    };
+    const act = async (action, id, values = {}) => {
+      const result = await protectedRoomActAs(action, room, id, values);
+      assert.equal(result.status, 200, `protected ${action} succeeds`);
+    };
+    assert.equal(roomState().seat, target.seat);
+    await act("draw", target.id);
+    const firstBow = player(target.id).hand.find(c => c.kind === "ZhugeCrossbow");
+    assert.ok(firstBow);
+    await act("play_card", target.id, { cardId: firstBow.id });
+    await act("end_turn", target.id);
+    await waitFor(source.id, view => view.phase === "draw" && view.actionPlayerId === source.id);
+    await act("draw", source.id);
+    const bow = player(source.id).hand.find(c => c.kind === "ZhugeCrossbow");
+    const attacks = player(source.id).hand.filter(c => c.kind === "Attack").slice(0, 3);
+    assert.ok(bow && attacks.length === 3);
+    assert.equal(player(source.id).hp, 3);
+    await act("play_card", source.id, { cardId: bow.id });
+    for (const [index, attack] of attacks.entries()) {
+      await act("play_card", source.id, { cardId: attack.id, targetId: target.id });
+      const identities = index === 2 ? physical() : null;
+      await act("decline_response", target.id);
+      await waitFor(target.id, view => view.currentAction?.triggerOptions?.some(o => o.effectId === "xiahou_dun_ganglie"));
+      await act("trigger", target.id, { providerId: "xiahou_dun_ganglie" });
+      await waitFor(sima.id, view => view.currentAction?.triggerOptions?.some(o => o.effectId === "sima_yi_guicai"));
+      const replacement = player(sima.id).hand.find(c => c.kind === "Steal");
+      assert.ok(replacement && replacement.suit !== "♥");
+      await act("trigger", sima.id, { providerId: "sima_yi_guicai", cardId: replacement.id });
+      await waitFor(source.id, view => view.currentAction?.triggerOptions?.some(o => o.effectId === "xiahou_dun_ganglie"));
+      const before = control();
+      await act("trigger", source.id, { providerId: "xiahou_dun_ganglie", choice: "take_damage" });
+      if (index < 2) {
+        await waitFor(source.id, view => view.phase === "play" && !view.pending);
+        assert.equal(player(source.id).hp, 2 - index);
+        continue;
+      }
+      await waitFor(source.id, view => view.pending?.kind === "dying");
+      assert.equal(player(source.id).hp, 0);
+      const pending = JSON.parse(roomState().pending);
+      assert.equal(pending.continuation?.mode, "DYING_PEACH");
+      for (const p of roster) {
+        if (choice === "rescue" && p.id === helper.id) {
+          const peach = player(helper.id).hand.find(c => c.kind === "Peach");
+          assert.ok(peach);
+          await act("respond", helper.id, { providerId: "card", cardId: peach.id });
+        } else await act("skip_rescue", p.id);
+      }
+      await waitFor(source.id, view => ["play", "draw", "finished"].includes(view.phase) && !view.pending);
+      const end = roomState(), result = player(source.id), after = control();
+      assert.equal(result.hp, choice === "rescue" ? 1 : 0);
+      assert.equal(result.alive, choice === "rescue" ? 1 : 0);
+      if (choice === "rescue") assert.equal(end.seat, source.seat);
+      else assert.equal(end.seat === sima.seat || end.status === "finished", true, "the next living seat owns the turn");
+      assert.equal(after.s - before.s, 8 + (choice === "rescue" ? 1 : 0));
+      assert.equal(after.p - before.p, after.s - before.s);
+      assert.equal(after.reserved === after.sealed && after.sealed === after.acked, true);
+      assert.equal(physical().join("|") === identities.join("|"), true, "the lethal continuation conserves every card");
+      assert.equal((await protectedRoomActAs("trigger", room, source.id, { providerId: "xiahou_dun_ganglie", choice: "take_damage" })).status, 409);
+    }
+  }
+});
+
 registerProtectedRuntimeTest("FND-PORT-03D4B protected Lightning hit damages and resumes the turn", {
   timeout: 120_000,
 }, async () => {
@@ -5153,22 +5384,19 @@ registerProtectedRuntimeTest("FND-PORT-03D4B protected Lightning hit damages and
 registerProtectedRuntimeTest("FND-PORT-03D4B protected Eight Trigrams resolves red and black Dodge", {
   timeout: 180_000,
 }, async () => {
-  assert.equal(process.env.GAME_TEST_BOT_DECK_SEED, "aip-d76-c07-v1", "the protected fixture uses the existing seeded deck");
   const seen = new Set();
-  for (const expectedColor of ["red", "black"]) {
+  for (let fixture = 0; fixture < 8 && seen.size < 2; fixture++) {
     const created = await protectedRoomPost("create-protected-lobby", { hostName: "FND-PORT-03D4B-armor" }, { localCanonical: true });
     assert.equal(created.status, 201);
     const room = { code: created.data.room.code, token: created.data.token,
       roomUuid: query(`SELECT id FROM rooms WHERE code=${quote(created.data.room.code)}`) };
     assert.equal((await protectedRoomPost("add_test_players", { code: room.code, token: room.token, count: 3, name: "Armor" })).status, 200);
     assert.equal((await protectedRoomPost("enable_test_room", { code: room.code, token: room.token })).status, 200);
-    // Both legal setups retain the equipment, a physical Dodge per target,
-    // and an Attack per source. The remaining cards select the seeded top suit
-    // for either possible starting Lord seat.
+    // Each seat can equip two real cards before ending its first turn.
     const handsBySeat = {
-      0: ["EightTrigrams", "YinYangSwords", "Attack", "Dodge"],
-      1: ["ZhugeCrossbow", "Shadowrunner", expectedColor === "black" ? "Steal" : "Attack", "Attack"],
-      2: ["EightTrigrams", "FrostSword", expectedColor === "red" ? "Attack" : "Dodge", "Dodge"],
+      0: ["EightTrigrams", "YinYangSwords", "Dodge", "Dodge"],
+      1: ["ZhugeCrossbow", "Shadowrunner", "Attack", "Attack"],
+      2: ["EightTrigrams", "FrostSword", "Dodge", "Dodge"],
       3: ["ZhugeCrossbow", "HexMark", "Attack", "Attack"],
     };
     assert.equal((await protectedRoomPost("configure_test_hands", { code: room.code, token: room.token,
@@ -5212,40 +5440,41 @@ registerProtectedRuntimeTest("FND-PORT-03D4B protected Eight Trigrams resolves r
         assert.equal((await protectedRoomActAs("play_card", room, actor.id, { cardId: card.id })).status, 200);
       }
       if (actor.id === source.id) {
-        const nextCard = readRoom().deck[0];
-        assert.ok(nextCard);
-        const color = nextCard.suit === "♥" || nextCard.suit === "♦" ? "red" : "black";
-        assert.equal(color, expectedColor, "the actual seeded top card has the requested Judgement color");
-        const attack = playerState(source.id).hand.find(card => card.kind === "Attack");
-        assert.ok(attack);
-        const before = control();
-        const hp = playerState(target.id).hp;
-        const dodgeCount = playerState(target.id).hand.filter(card => card.kind === "Dodge").length;
-        assert.equal((await protectedRoomActAs("play_card", room, source.id, { cardId: attack.id, targetId: target.id })).status, 200);
-        const view = await state(room.code, room.token, false, target.id);
-        assert.ok(view.data.currentAction?.options?.some(option => option.providerId === "eight_trigrams_dodge"));
-        const response = await protectedRoomActAs("respond", room, target.id, { providerId: "eight_trigrams_dodge" });
-        assert.equal(response.status, 200, "the protected judgement commits");
-        const after = control();
-        assert.ok(after.s > before.s && after.p > before.p && after.acked === after.reserved && after.sealed === after.reserved);
-        assert.equal(playerState(target.id).hp, hp);
-        assert.equal(playerState(target.id).hand.filter(card => card.kind === "Dodge").length, dodgeCount);
-        assert.equal(roomCardCount(room.code, nextCard.id), 1);
-        const resolved = readRoom();
-        if (color === "black") {
-          const pending = JSON.parse(resolved.pending ?? "null");
-          assert.equal(resolved.phase, "response");
-          assert.ok(pending?.disabledProviderIds?.includes("eight_trigrams_dodge"));
-          const dodge = playerState(target.id).hand.find(card => card.kind === "Dodge");
-          assert.ok(dodge);
-          assert.equal((await protectedRoomActAs("respond", room, target.id, { providerId: "card", cardId: dodge.id })).status, 200);
-          assert.equal(roomCardCount(room.code, dodge.id), 1);
-        } else {
-          assert.ok(resolved.phase.startsWith("play") && resolved.pending === null);
+        for (let attempt = 0; attempt < 2 && seen.size < 2; attempt++) {
+          const nextCard = readRoom().deck[0];
+          assert.ok(nextCard);
+          const color = nextCard.suit === "♥" || nextCard.suit === "♦" ? "red" : "black";
+          const attack = playerState(source.id).hand.find(card => card.kind === "Attack");
+          assert.ok(attack);
+          const before = control();
+          const hp = playerState(target.id).hp;
+          const dodgeCount = playerState(target.id).hand.filter(card => card.kind === "Dodge").length;
+          assert.equal((await protectedRoomActAs("play_card", room, source.id, { cardId: attack.id, targetId: target.id })).status, 200);
+          const view = await state(room.code, room.token, false, target.id);
+          assert.ok(view.data.currentAction?.options?.some(option => option.providerId === "eight_trigrams_dodge"));
+          const response = await protectedRoomActAs("respond", room, target.id, { providerId: "eight_trigrams_dodge" });
+          assert.equal(response.status, 200, "the protected judgement commits");
+          const after = control();
+          assert.ok(after.s > before.s && after.p > before.p && after.acked === after.reserved && after.sealed === after.reserved);
+          assert.equal(playerState(target.id).hp, hp);
+          assert.equal(playerState(target.id).hand.filter(card => card.kind === "Dodge").length, dodgeCount);
+          assert.equal(roomCardCount(room.code, nextCard.id), 1);
+          const resolved = readRoom();
+          if (color === "black") {
+            const pending = JSON.parse(resolved.pending ?? "null");
+            assert.equal(resolved.phase, "response");
+            assert.ok(pending?.disabledProviderIds?.includes("eight_trigrams_dodge"));
+            const dodge = playerState(target.id).hand.find(card => card.kind === "Dodge");
+            assert.ok(dodge);
+            assert.equal((await protectedRoomActAs("respond", room, target.id, { providerId: "card", cardId: dodge.id })).status, 200);
+            assert.equal(roomCardCount(room.code, dodge.id), 1);
+          } else {
+            assert.ok(resolved.phase.startsWith("play") && resolved.pending === null);
+          }
+          assert.ok(readRoom().phase.startsWith("play"));
+          assert.equal(roomCardCount(room.code, attack.id), 1);
+          seen.add(color);
         }
-        assert.ok(readRoom().phase.startsWith("play"));
-        assert.equal(roomCardCount(room.code, attack.id), 1);
-        seen.add(color);
         break;
       }
       assert.equal((await protectedRoomActAs("end_turn", room, actor.id)).status, 200);
@@ -5256,7 +5485,7 @@ registerProtectedRuntimeTest("FND-PORT-03D4B protected Eight Trigrams resolves r
   assert.equal(seen.size, 2, "both real Judgement colors were exercised");
 });
 
-async function openPrivateChoiceGame(lordHero, otherHero, presetHands = null) {
+async function openPrivateChoiceGame(lordHero, otherHero, presetHands = null, heroesBySeat = null) {
   const created = await protectedRoomPost("create-protected-lobby", { hostName: "Private choices" }, { localCanonical: true });
   assert.equal(created.status, 201);
   const room = { code: created.data.room.code, token: created.data.token,
@@ -5275,9 +5504,12 @@ async function openPrivateChoiceGame(lordHero, otherHero, presetHands = null) {
   const ordered = [...roster.filter(player => player.seat >= room.lord.seat), ...roster.filter(player => player.seat < room.lord.seat)];
   room.other = otherHero ? ordered[1] : null;
   const otherHeroes = ["guan-yu", "zhao-yun", "zhang-liao", "cao-cao"].filter(hero => hero !== lordHero && hero !== otherHero);
-  const heroes = new Map([[room.lord.id, lordHero]]);
-  if (room.other) heroes.set(room.other.id, otherHero);
-  for (const player of roster) if (!heroes.has(player.id)) heroes.set(player.id, otherHeroes.shift());
+  const heroes = heroesBySeat ? new Map(roster.map(player => [player.id, heroesBySeat[player.seat]]))
+    : new Map([[room.lord.id, lordHero]]);
+  if (!heroesBySeat) {
+    if (room.other) heroes.set(room.other.id, otherHero);
+    for (const player of roster) if (!heroes.has(player.id)) heroes.set(player.id, otherHeroes.shift());
+  }
   while (query(`SELECT status FROM rooms WHERE id=${quote(room.roomUuid)}`) === "heroes") {
     const selector = JSON.parse(query(`SELECT json_object('id',id) FROM players WHERE room_id=${quote(room.roomUuid)}
       AND seat >= 0 AND hero IS NULL ORDER BY CASE WHEN role='Lord' THEN 0 ELSE 1 END,seat LIMIT 1`));
@@ -5291,6 +5523,113 @@ function privateChoiceControl(room) {
     'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through)
     FROM canonical_room_control WHERE room_uuid=${quote(room.roomUuid)}`));
 }
+
+registerProtectedRuntimeTest("FND-PORT-03F2A protected Triumphant resolves the red Attack source choice", { timeout: 90_000 }, async () => {
+  // The runtime profile's fixed Standard-deck seed gives seat 2 three red Attacks.
+  const hands = Object.fromEntries(Array.from({ length: 4 }, (_, seat) => [seat, ["Attack", "Attack", "Attack", "Attack"]]));
+  const room = await openPrivateChoiceGame("liu-bei", "huaxiong", hands, ["guan-yu", "zhao-yun", "liu-bei", "huaxiong"]);
+  const readRoom = () => JSON.parse(query(`SELECT json_object('phase',phase,'seat',turn_seat,'epoch',turn_epoch,
+    'pending',json(pending_json),'deck',json(deck_json),'discard',json(discard_json))
+    FROM rooms WHERE id=${quote(room.roomUuid)}`));
+  const readPlayers = () => JSON.parse(query(`SELECT json_group_array(json_object('id',id,'seat',seat,'hp',hp,'max',max_hp,
+    'hand',json(hand_json),'judgement',json(judgement_json),'equipment',json(equipment_json)))
+    FROM (SELECT * FROM players WHERE room_id=${quote(room.roomUuid)} AND seat>=0 ORDER BY seat)`));
+  const source = readPlayers().find(p => p.seat === 2), target = readPlayers().find(p => p.seat === 3);
+  assert.ok(source && target);
+  const ids = () => {
+    const r = readRoom();
+    return [...r.deck, ...r.discard, ...readPlayers().flatMap(p => [...p.hand, ...p.judgement, ...Object.values(p.equipment).filter(Boolean)])]
+      .map(card => card.id).sort();
+  };
+  const inventory = ids();
+  assert.equal(new Set(inventory).size, inventory.length);
+  assert.equal(inventory.length, 108);
+  const act = async (action, player, values = {}) => {
+    const result = await protectedRoomActAs(action, room, player.id, values);
+    assert.equal(result.status, 200, `${action} protected Triumphant`);
+    return result;
+  };
+  const waitRoom = async (predicate, label) => {
+    const until = Date.now() + 10_000;
+    let current;
+    do {
+      current = readRoom();
+      if (predicate(current)) return current;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    } while (Date.now() < until);
+    assert.fail(`${label}: phase=${current?.phase}, pending=${current?.pending?.kind ?? "none"}`);
+  };
+  const ready = async (seat, afterEpoch = -1) => {
+    for (let i = 0; i < 8; i++) {
+      const r = await waitRoom(r => ["draw", "play", "play-struck"].includes(r.phase), "turn becomes available");
+      const player = readPlayers().find(p => p.seat === r.seat);
+      assert.ok(player);
+      if (r.phase === "draw") await act("draw", player);
+      const current = await waitRoom(r => ["play", "play-struck"].includes(r.phase), "draw finishes");
+      if (current.seat === seat && current.epoch > afterEpoch && ["play", "play-struck"].includes(current.phase)) return;
+      assert.ok(["play", "play-struck"].includes(current.phase), `end turn from ${current.phase}`);
+      await act("end_turn", player);
+      const after = await waitRoom(r => r.phase === "discard" || r.epoch > current.epoch && r.phase === "draw", "end turn settles");
+      if (after.phase === "discard") {
+        const p = readPlayers().find(row => row.id === player.id);
+        const excess = p.hand.length - p.hp;
+        assert.ok(excess > 0);
+        const ordered = [...p.hand].sort((a, b) => Number(["♥", "♦"].includes(a.suit)) - Number(["♥", "♦"].includes(b.suit)));
+        await act("discard_cards", p, { cardIds: ordered.slice(0, excess).map(card => card.id) });
+        await waitRoom(r => r.epoch > current.epoch && r.phase === "draw", "discard handoff settles");
+      }
+    }
+    assert.fail("The next living source turn was not reached.");
+  };
+  const redAttack = player => readPlayers().find(p => p.id === player.id).hand.find(c => c.kind === "Attack" && ["♥", "♦"].includes(c.suit));
+  const hit = async (afterEpoch = -1) => {
+    await ready(source.seat, afterEpoch);
+    const card = redAttack(source);
+    assert.ok(card, "a real red physical Attack is available");
+    const hp = readPlayers().find(p => p.id === target.id).hp;
+    const before = privateChoiceControl(room);
+    await act("play_card", source, { cardId: card.id, targetId: target.id });
+    await act("decline_response", target);
+    assert.equal(readPlayers().find(p => p.id === target.id).hp, hp - 1);
+    const view = (await state(room.code, room.token, false, source.id)).data;
+    assert.equal(view.currentAction.actorId, source.id);
+    assert.equal(view.currentAction.triggerOptions[0].effectId, "hua_xiong_triumphant");
+    assert.deepEqual((await state(room.code, room.token, false, target.id)).data.currentAction.triggerOptions, []);
+    return { before, view, card };
+  };
+  const first = await hit();
+  assert.deepEqual(first.view.currentAction.triggerOptions[0].selection.choices.map(c => c.id), ["draw"]);
+  const full = readPlayers().find(p => p.id === source.id);
+  const top = readRoom().deck[0];
+  await act("trigger", source, { providerId: "hua_xiong_triumphant", choice: "draw" });
+  const drawn = readPlayers().find(p => p.id === source.id);
+  assert.equal(drawn.hp, full.hp);
+  assert.equal(drawn.hand.length, full.hand.length + 1);
+  assert.ok(drawn.hand.some(c => c.id === top.id));
+  assert.equal(readRoom().phase, "play-struck");
+  assert.ok(Object.keys(first.before).every(k => privateChoiceControl(room)[k] === first.before[k] + 3));
+  assert.deepEqual(ids(), inventory);
+  const replay = await protectedRoomActAs("trigger", room, source.id, { providerId: "hua_xiong_triumphant", choice: "draw" });
+  assert.equal(replay.status, 409);
+  await ready(target.seat);
+  const counter = readPlayers().find(p => p.id === target.id).hand.find(c => c.kind === "Attack");
+  assert.ok(counter);
+  await act("play_card", target, { cardId: counter.id, targetId: source.id });
+  await act("decline_response", source);
+  assert.equal(readPlayers().find(p => p.id === source.id).hp, full.hp - 1);
+  const second = await hit();
+  assert.deepEqual(second.view.currentAction.triggerOptions[0].selection.choices.map(c => c.id), ["recover", "draw"]);
+  await act("trigger", source, { providerId: "hua_xiong_triumphant", choice: "recover" });
+  assert.equal(readPlayers().find(p => p.id === source.id).hp, full.hp);
+  assert.equal(readRoom().phase, "play-struck");
+  assert.ok(Object.keys(second.before).every(k => privateChoiceControl(room)[k] === second.before[k] + 3));
+  const third = await hit(readRoom().epoch);
+  await act("decline_trigger", source);
+  assert.equal(readRoom().phase, "play-struck");
+  assert.equal(readPlayers().find(p => p.id === source.id).hp, full.hp);
+  assert.ok(Object.keys(third.before).every(k => privateChoiceControl(room)[k] === third.before[k] + 3));
+  assert.deepEqual(ids(), inventory);
+});
 
 registerProtectedRuntimeTest("FND-PORT-04B2 protected turn reactions settle real cards and resume the next turn", {
   timeout: 90_000,
@@ -5410,6 +5749,23 @@ registerProtectedRuntimeTest("FND-PORT-04B2 protected turn reactions settle real
     assert.ok(original.hand.length > original.hp);
     await act("end_turn", composure, composure.lord.id);
     await waitFor(composure, choice("discard_phase", composure.lord.id), "Composure opportunity");
+    const unarmed = readRoom(composure), clockBefore = privateChoiceControl(composure);
+    const revisionBefore = (await state(composure.code, composure.token, false, composure.lord.id)).data.actionRevision;
+    assert.equal(unarmed.pending.deadline, 0, "Composure starts without a human response clock");
+    const clockStarted = Date.now();
+    await act("start_response_timer", composure, composure.lord.id);
+    const clockFinished = Date.now(), armed = readRoom(composure);
+    assert.ok(armed.pending.deadline >= clockStarted + 60_000 && armed.pending.deadline <= clockFinished + 60_000,
+      "the server arms the existing 60-second response clock");
+    assert.deepEqual({ ...armed.pending, deadline: 0 }, unarmed.pending, "arming changes only the deadline");
+    assert.deepEqual({ ...armed, pending: unarmed.pending }, unarmed, "arming preserves the turn and physical cards");
+    assert.equal((await state(composure.code, composure.token, false, composure.lord.id)).data.actionRevision,
+      revisionBefore, "arming does not replace the current decision");
+    await assertSettled(composure, clockBefore, 1);
+    const clockAfter = privateChoiceControl(composure);
+    await act("start_response_timer", composure, composure.lord.id);
+    assert.equal(readRoom(composure).pending.deadline, armed.pending.deadline, "repeated arming cannot extend the clock");
+    assert.deepEqual(privateChoiceControl(composure), clockAfter, "repeated arming does not commit another mutation");
     await act(apply ? "trigger" : "decline_trigger", composure, composure.lord.id,
       apply ? { providerId: "lu_meng_keji" } : {});
     if (!apply) {
@@ -5418,6 +5774,7 @@ registerProtectedRuntimeTest("FND-PORT-04B2 protected turn reactions settle real
       await act("discard_cards", composure, composure.lord.id, { cardIds: cards });
     }
     await next(composure, turn.epoch);
+    await assertSettled(composure, clockBefore, apply ? 3 : 6);
     assert.equal(readPlayer(composure.lord.id).hand.length, apply ? original.hand.length : original.hp);
   }
 });

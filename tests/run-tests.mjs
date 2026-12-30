@@ -51,6 +51,7 @@ const apiTestFiles = requestedApiTestFiles?.length ? requestedApiTestFiles : dis
 const workerRestartOptIn = process.env.GAME_TEST_ENABLE_WORKER_RESTART_CONTROL;
 const workerRestartTestNames = new Set([
   "FND-PORT-04B1 PROTECTED: excess hand discard resumes the next living turn after same-store restart",
+  "FND-PORT-02D2B PROTECTED: lethal Self Sacrifice resolves real rescue or defeat without a second cost",
   "FND-PORT-03A W07 ACK survives same-store Worker restart and deadline Alarm",
   "FND-PORT-03D1 protected Bumper Harvest resolves real Negation and choices",
   "FND-PORT-03D4B protected Luoshen repeats after real Judgement replacement",
@@ -68,7 +69,8 @@ if (workerRestartOptIn !== undefined && workerRestartOptIn !== "1") {
 if (workerRestartControlEnabled && (profile !== "bot-runtime" || ciEnvironment
   || apiTestFiles.length !== 1 || !(apiTestFiles[0] === "tests/api/concurrency.test.mjs"
     || apiTestFiles[0] === "tests/api/equipment.test.mjs"
-      && localEnv.GAME_TEST_NAME_PATTERN === "FND-PORT-04B1 PROTECTED: excess hand discard resumes the next living turn after same-store restart"
+      && ["FND-PORT-04B1 PROTECTED: excess hand discard resumes the next living turn after same-store restart",
+        "FND-PORT-02D2B PROTECTED: lethal Self Sacrifice resolves real rescue or defeat without a second cost"].includes(localEnv.GAME_TEST_NAME_PATTERN)
     || apiTestFiles[0] === "tests/api/stratagems.test.mjs"
       && [ "FND-PORT-03D1 protected Bumper Harvest resolves real Negation and choices",
         "FND-PORT-03D4B protected Luoshen repeats after real Judgement replacement" ].includes(localEnv.GAME_TEST_NAME_PATTERN))

@@ -6,14 +6,20 @@ import { RoomSessionStore } from "../app/room-session/room-session-store.ts";
 import { estimateRoomClock } from "../app/room-session/room-clock.ts";
 import { isLocalFrostPending, isLocalFrostPostHint, isLocalFrostSuccessor, isLocalDrawTwoPostHint, isLocalDrawTwoSuccessor, isLocalEightTrigramsPostHint, isLocalEightTrigramsResponsePostHint, isLocalEightTrigramsResponseSuccessor, isLocalEightTrigramsSuccessor, isLocalJijiangDamagePostHint, isLocalJijiangDamageSuccessor, isLocalJijiangDodgeSuccessor, isLocalLightningPostHint, isLocalLightningSuccessor, localRoomReadCapability, isLocalKirinPending, isLocalKirinPostHint, isLocalKirinSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalGuoJiaLegacyPostHint, isLocalGuoJiaLegacySuccessor, isLocalGreenDragonPostHint, isLocalGreenDragonSuccessor } from "../app/room-session/local-room-read-capability.ts";
-import { isLocalStargazingPostHint, isLocalStargazingSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalCavalryPending, isLocalCavalryPostHint, isLocalCavalryRead, isLocalCavalrySuccessor } from "../app/room-session/local-room-read-capability.ts";
+import { isLocalStargazingPostHint, isLocalStargazingSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalYinYangPostHint, isLocalYinYangSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalTargetHandPostHint, isLocalTargetHandSuccessor, isLocalTargetPublicRead, isLocalTargetPublicPostHint, isLocalTargetPublicSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalBorrowedSwordRead, isLocalBorrowedSwordPostHint, isLocalBorrowedSwordSuccessor } from "../app/room-session/local-room-read-capability.ts";
+import { isLocalDeflectionRead, localDeflectionPostIntent, isLocalDeflectionSuccessor } from "../app/room-session/local-room-read-capability.ts";
+import { provenDeflectionActions } from "../game/presentation-snapshot.ts";
 import { isLocalAxePending, isLocalAxePostHint, isLocalAxeSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalDyingPostHint, isLocalDyingWindowRead, ownsCanonicalDyingExpiry } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalCommittedLossWindow, isLocalCommittedLossSuccessor, localCommittedLossPostIntent } from "../app/room-session/local-room-read-capability.ts";
+import { isLocalTriumphantRead, isLocalTriumphantPostHint, isLocalTriumphantSuccessor } from "../app/room-session/local-room-read-capability.ts";
+import { isLocalSelfSacrificeRead, localSelfSacrificePostIntent, isLocalSelfSacrificePending, isLocalSelfSacrificeSuccessor } from "../app/room-session/local-room-read-capability.ts";
+import { isLocalComposureRead, isLocalComposureSuccessor, isLocalComposureTurnRead, localComposurePostIntent } from "../app/room-session/local-room-read-capability.ts";
+import { isLocalGanglieRead, isLocalGanglieSuccessor, localGangliePostIntent } from "../app/room-session/local-room-read-capability.ts";
 import { normalizeRoomData } from "../game/room-safety.js";
 import { isLocalRetaliationRead, isLocalRetaliationSuccessor, localRetaliationPostIntent } from "../app/room-session/local-room-read-capability.ts";
 import { runSharedResponseExpiryAttempt } from "../game/shared-response-expiry.ts";
@@ -1089,7 +1095,7 @@ function v1Response({ status = 200, value = room(), headers = {}, onJson } = {})
   return response;
 }
 
-function v1Harness({ validateLocalCommittedLossResult, canRefreshLocalCommittedLossFromPost, onSessionChange, readCapability = "v1", retainLocalCoherentResult, retainLocalAxeResult, retainLocalBorrowedSwordResult, canRefreshLocalAxeFromPost, canWaitForLocalAxeRead, allowLegacyDrawTwoRead, allowLegacyDyingRead, allowLegacyTargetPublicRead, allowLegacyBorrowedSwordRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalDyingFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalCavalryFromPost, canWaitForLocalCavalryRead, canRefreshLocalEquipmentFromPost, canRefreshLocalTargetHandFromPost, canRefreshLocalTargetPublicFromPost, canRefreshLocalBorrowedSwordFromPost, retainLocalTargetPublicResult, canRefreshLocalYinYangFromPost, canRefreshLocalGreenDragonFromPost, canRefreshLocalGuoJiaLegacyFromPost, canRefreshLocalRetaliationFromPost, canRefreshLocalStargazingFromPost, canWaitForLocalEquipmentRead } = {}) {
+function v1Harness({ localComposurePostIntent: composurePostIntent, isLocalComposureClockReady, retainLocalComposureResult, allowLegacyComposureRead, localGangliePostIntent: gangliePostIntent, isLocalGanglieClockReady, retainLocalGanglieResult, allowLegacyGanglieRead, validateLocalTriumphantResult, canRefreshLocalTriumphantFromPost, localDeflectionPostIntent: deflectionIntent, retainLocalDeflectionResult, validateLocalCommittedLossResult, canRefreshLocalCommittedLossFromPost, validateLocalSelfSacrificeResult, canWaitForLocalSelfSacrificeRead, canRefreshLocalSelfSacrificeFromPost, onSessionChange, readCapability = "v1", retainLocalCoherentResult, retainLocalAxeResult, retainLocalBorrowedSwordResult, canRefreshLocalAxeFromPost, canWaitForLocalAxeRead, allowLegacyDrawTwoRead, allowLegacyDyingRead, allowLegacyTargetPublicRead, allowLegacyBorrowedSwordRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalDyingFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalCavalryFromPost, canWaitForLocalCavalryRead, canRefreshLocalEquipmentFromPost, canRefreshLocalTargetHandFromPost, canRefreshLocalTargetPublicFromPost, canRefreshLocalBorrowedSwordFromPost, retainLocalTargetPublicResult, canRefreshLocalYinYangFromPost, canRefreshLocalGreenDragonFromPost, canRefreshLocalGuoJiaLegacyFromPost, canRefreshLocalRetaliationFromPost, canRefreshLocalStargazingFromPost, canWaitForLocalEquipmentRead } = {}) {
   const steps = [];
   const requests = [];
   const roomCalls = [];
@@ -1108,11 +1114,18 @@ function v1Harness({ validateLocalCommittedLossResult, canRefreshLocalCommittedL
   let traceId = null;
   const gateway = new RoomCommandGateway({
     readCapability,
+    validateLocalTriumphantResult,
+    canRefreshLocalTriumphantFromPost,
+    validateLocalSelfSacrificeResult,
+    canWaitForLocalSelfSacrificeRead,
+    canRefreshLocalSelfSacrificeFromPost,
     validateLocalCommittedLossResult,
     canRefreshLocalCommittedLossFromPost,
     retainLocalCoherentResult,
     retainLocalAxeResult,
     retainLocalBorrowedSwordResult,
+    localDeflectionPostIntent: deflectionIntent,
+    retainLocalDeflectionResult,
     canRefreshLocalAxeFromPost,
     canWaitForLocalAxeRead,
     allowLegacyDrawTwoRead,
@@ -1137,6 +1150,14 @@ function v1Harness({ validateLocalCommittedLossResult, canRefreshLocalCommittedL
     canRefreshLocalRetaliationFromPost,
     canRefreshLocalStargazingFromPost,
     canWaitForLocalEquipmentRead,
+    localComposurePostIntent: composurePostIntent,
+    isLocalComposureClockReady,
+    retainLocalComposureResult,
+    allowLegacyComposureRead,
+    localGangliePostIntent: gangliePostIntent,
+    isLocalGanglieClockReady,
+    retainLocalGanglieResult,
+    allowLegacyGanglieRead,
     storage: () => storage,
     now: () => wall,
     monotonicNow: () => monotonic,
@@ -2758,6 +2779,104 @@ test("local target hand choices publish only the authorized public discard or pr
   }
 });
 
+test("Lv Meng Composure preserves the hand and advances only from the bound clocked read", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { body: { dataset: { wtkLocalRoomRead: "v1" } } } });
+  try {
+    const hand = [{ id: "hand-1", kind: "Peach", suit: "♥", rank: "7" }, { id: "hand-2", kind: "Dodge", suit: "♠", rank: "8" },
+      { id: "hand-3", kind: "Peach", suit: "♦", rank: "9" }];
+    const players = [{ id: "player-1", name: "Lv Meng", seat: 0, hero: "lü-meng", hp: 2, alive: true },
+      { id: "player-2", name: "Next", seat: 1, hero: "liu-bei", hp: 4, alive: true }];
+    const turn = room("ABCDE", "player-1", { players, myHand: hand, turnSeat: 0, pending: null, isMyTurn: true, isMyAction: true,
+      actionPlayerId: "player-1", publicPresentationTurn: { epoch: 4, startPublicSequence: null },
+      currentAction: { version: 3, kind: "turn", actorId: "player-1", legalActions: ["end_turn"] } });
+    const offered = { ...turn, phase: "response", actionRevision: "offered", pending: { kind: "trigger" },
+      currentAction: { version: 3, kind: "trigger", actorId: "player-1", triggerEvent: "discard_phase", deadline: 0,
+        legalActions: ["trigger", "decline_trigger"], declineAction: "decline_trigger",
+        triggerOptions: [{ effectId: "lu_meng_keji", label: "Composure", selection: null, allowDecline: true }],
+        presentation: { resolutionId: null, readyAfterEventId: "notice" } } };
+    const armed = { ...offered, currentAction: { ...offered.currentAction, deadline: 1_700_000_030_000 } };
+    const resolving = { ...turn, phase: "resolving", actionRevision: "resolving", isMyTurn: false, isMyAction: false,
+      actionPlayerId: null, currentAction: { version: 3, kind: "none", actorId: null, legalActions: [] } };
+    const next = { ...resolving, phase: "draw", turnSeat: 1, actionRevision: "next", actionPlayerId: "player-2",
+      publicPresentationTurn: { epoch: 5, startPublicSequence: null },
+      currentAction: { version: 3, kind: "turn", actorId: "player-2", legalActions: [] } };
+    const discard = { ...turn, phase: "discard", actionRevision: "discard",
+      currentAction: { version: 3, kind: "turn", actorId: "player-1", legalActions: ["discard_cards"] } };
+    const normalized = (value) => normalizeRoomData(value);
+    const before = normalized(turn), offer = normalized(offered);
+    assert.equal(isLocalComposureTurnRead(before), true);
+    assert.equal(isLocalComposureRead(offer), true);
+    assert.equal(localComposurePostIntent(offer, "trigger", { providerId: "lu_meng_keji" }), "apply");
+    assert.equal(localComposurePostIntent(offer, "trigger", { providerId: "other" }), null);
+    assert.equal(localComposurePostIntent(offer, "start_response_timer", {}), "arm");
+    assert.equal(localComposurePostIntent(normalized(armed), "start_response_timer", {}), null);
+    assert.equal(isLocalComposureSuccessor(offer, normalized(armed), "arm"), true);
+    assert.equal(isLocalComposureSuccessor(offer, normalized({ ...armed, actionRevision: "other" }), "arm"), false);
+    assert.equal(isLocalComposureSuccessor(offer, normalized({ ...armed, currentAction: { ...armed.currentAction,
+      presentation: { resolutionId: null, readyAfterEventId: "other" } } }), "arm"), false);
+    assert.equal(isLocalComposureSuccessor(before, normalized(discard), "open"), true);
+    assert.equal(isLocalComposureSuccessor(offer, normalized(discard), "decline"), true);
+    assert.equal(isLocalComposureSuccessor(offer, normalized({ ...next, myHand: hand.slice(1) }), "apply"), false);
+    assert.equal(isLocalComposureSuccessor(offer, normalized({ ...next, turnSeat: 0 }), "apply"), false);
+
+    const h = v1Harness({ readCapability: (candidate) => localRoomReadCapability(candidate ?? h.store.getSnapshot()),
+      allowLegacyComposureRead: (candidate) => isLocalComposureTurnRead(candidate) || isLocalComposureRead(candidate),
+      isLocalComposureClockReady: (view) => {
+        const clock = h.store.getClockSnapshot();
+        return Boolean(clock && clock.epoch === view.epoch && clock.instance === view.instance && clock.viewerId === view.viewerId);
+      },
+      localComposurePostIntent: (current, view, action, extra) => h.store.getSnapshot() === current && view.active
+        && view.viewerId === current.meId ? localComposurePostIntent(current, action, extra) : null,
+      retainLocalComposureResult: (current, candidate, view, intent) => view.active && view.instance
+        && h.store.getSnapshot()?.meId === view.viewerId && isLocalComposureSuccessor(current, candidate, intent)
+        ? intent === "apply" && candidate.publicPresentationTurn.epoch === current.publicPresentationTurn.epoch ? "continuing" : "complete" : null });
+    h.queue(json(turn), v1Response({ value: turn }));
+    assert.ok(await h.gateway.restoreSavedSession());
+    assert.ok(await h.gateway.refresh({ forceFresh: true }));
+    const bound = h.store.getPairedSnapshot(), count = h.roomCalls.length, fresh = deferred();
+    h.store.setClock(null);
+    h.queue(v1Response({ value: turn }), json({ room: offered }), () => fresh.promise);
+    const open = h.gateway.command({ action: "end_turn", name: "Player One", code: "ABCDE", room: bound.room });
+    await nextTurn();
+    try {
+      assert.equal(h.store.getSnapshot().actionRevision, bound.room.actionRevision);
+      assert.equal(h.roomCalls.length, count + 1, "only the clock recovery GET may publish before the offer");
+      assert.deepEqual([h.requests.at(-1).method, h.requests.at(-1).mode, h.requests.at(-1).tag], ["GET", "v1", null]);
+    } finally { fresh.resolve(v1Response({ value: offered })); }
+    assert.equal(await open, true);
+    assert.equal(h.store.getSnapshot().currentAction.triggerOptions[0].effectId, "lu_meng_keji");
+    const armRead = deferred(), beforeArm = h.store.getSnapshot();
+    h.queue(json({ room: resolving }), () => armRead.promise);
+    const arm = h.gateway.command({ action: "start_response_timer", name: "Player One", code: "ABCDE", room: beforeArm });
+    await nextTurn();
+    try {
+      assert.equal(h.store.getSnapshot(), beforeArm, "the timer POST is not an authoritative read");
+      assert.deepEqual([h.requests.at(-1).method, h.requests.at(-1).mode, h.requests.at(-1).tag], ["GET", "v1", null]);
+    } finally { armRead.resolve(v1Response({ value: armed })); }
+    assert.equal(await arm, true);
+    assert.equal(h.store.getSnapshot().actionRevision, beforeArm.actionRevision);
+    assert.equal(h.store.getSnapshot().currentAction.deadline, armed.currentAction.deadline);
+    assert.deepEqual(h.store.getSnapshot().myHand, hand);
+    h.queue(json({ room: resolving }), v1Response({ value: resolving }));
+    assert.equal(await h.gateway.command({ action: "trigger", name: "Player One", code: "ABCDE", room: h.store.getSnapshot(),
+      extra: { providerId: "lu_meng_keji" } }), true);
+    assert.equal(h.store.getSnapshot().phase, "resolving");
+    h.queue(v1Response({ value: next }));
+    assert.ok(await h.gateway.refresh({ forceFresh: true }));
+    const final = h.store.getPairedSnapshot();
+    assert.equal(final.room.turnSeat, 1);
+    assert.deepEqual(final.room.myHand, hand);
+    assert.equal(final.sessionView.epoch, bound.sessionView.epoch);
+    assert.equal(final.sessionView.instance, bound.sessionView.instance);
+    assert.ok(h.store.getClockSnapshot());
+    assert.equal(h.requests.filter((request) => request.method === "POST").length, 3);
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else delete globalThis.document;
+  }
+});
+
 test("local public target choices publish only the selected movement from a fresh scoped read", async () => {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
   Object.defineProperty(globalThis, "document", { configurable: true, value: { body: { dataset: { wtkLocalRoomRead: "v1" } } } });
@@ -3346,6 +3465,405 @@ test("local committed loss publishes only a scoped clocked successor", async () 
       assert.equal(h.store.getSnapshot().actionRevision, "revision-2");
       assert.ok(h.store.getClockSnapshot());
     }
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else delete globalThis.document;
+  }
+});
+
+test("Da Qiao Deflection publishes the exact hand or equipped Weapon payment and redirect only from a clocked read", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { body: { dataset: { wtkLocalRoomRead: "v1" } } } });
+  try {
+    const attack = { id: "attack", kind: "Attack", suit: "♠", rank: "A" };
+    const payment = { id: "payment", kind: "Peach", suit: "♥", rank: "3" };
+    const other = { id: "other", kind: "Dodge", suit: "♣", rank: "7" };
+    const identity = { interactionId: "interaction", checkpointId: "checkpoint", presentationRevision: 2 };
+    const scene = { ...identity, semantics: "PROVEN", rootFrameId: "frame", activeFrameId: "frame",
+      stage: "ATTACK_RESPONSE", effect: "card", continuity: { relation: "ROOT_FRAME" },
+      sourceId: "player-2", activeSourceId: "player-2", targetIds: ["player-1"], activeTargetIds: ["player-1"],
+      decisionActorId: "player-1", activeResolverId: "player-1" };
+    const root = { ...identity, semantics: "PROVEN", action: "ATTACK", cardKind: "Attack", physicalCardKind: "Attack",
+      rootFrameId: "frame", activeFrameId: "frame", rootEventId: "root", sourceId: "player-2", targetId: "player-1" };
+    const players = [
+      { id: "player-1", name: "Da Qiao", seat: 0, hero: "daqiao", alive: true, equipmentCards: [] },
+      { id: "player-2", name: "Attacker", seat: 1, alive: true, equipmentCards: [] },
+      { id: "player-3", name: "Recipient", seat: 2, alive: true, equipmentCards: [] },
+    ];
+    const rootEvent = { type: "card", id: "root", action: "play", card: attack, resolutionId: "resolution" };
+    const before = room("ABCDE", "player-1", { phase: "response", turnSeat: 1, isMyAction: true, players,
+      publicPresentationTurn: { epoch: 4, startPublicSequence: null }, myHand: [payment, other], timeline: [rootEvent],
+      currentAction: { version: 3, kind: "trigger", actorId: "player-1", triggerEvent: "attack_targeted",
+        legalActions: ["trigger", "decline_trigger"], presentation: { resolutionId: "resolution", readyAfterEventId: "notice" },
+        triggerOptions: [{ effectId: "daqiao_deflection", label: "Deflection",
+          selection: { type: "cards", min: 1, max: 1, eligibleCardIds: ["payment", "other"], targetIds: ["player-3"] } }] },
+      presentationSnapshot: { identity, interaction: scene, rootAction: root, deflectionActions: [] } });
+    const nextIdentity = { ...identity, checkpointId: "next", presentationRevision: 3 };
+    const proof = { semantics: "PROVEN", effectId: "daqiao_deflection", eventId: "cost-event", costCardId: payment.id,
+      costCard: payment, actorId: "player-1", rootEventId: "root", rootResolutionId: "resolution", rootCardId: attack.id,
+      interactionId: "interaction", rootFrameId: "frame", sourceId: "player-2", originalTargetId: "player-1", replacementTargetId: "player-3" };
+    const costEvent = { type: "cards", id: "cost-event", action: "discard", cards: [payment], resolutionId: "resolution" };
+    const after = { ...before, actionRevision: "revision-2", isMyAction: false, myHand: [other], timeline: [rootEvent, costEvent],
+      currentAction: { version: 3, kind: "response", actorId: "player-3", legalActions: [] },
+      presentationSnapshot: { identity: nextIdentity, interaction: { ...scene, ...nextIdentity, activeTargetIds: ["player-3"],
+        decisionActorId: "player-3", activeResolverId: "player-3" },
+        rootAction: { ...root, ...nextIdentity, targetId: "player-3" }, deflectionActions: provenDeflectionActions([proof]) } };
+    const current = normalizeRoomData(before), successor = normalizeRoomData(after);
+    const extra = { providerId: "daqiao_deflection", cardIds: [payment.id], targetId: "player-3" };
+    assert.equal(isLocalDeflectionRead(current), true);
+    const intent = localDeflectionPostIntent(current, "trigger", extra);
+    assert.deepEqual(intent, { cardId: payment.id, targetId: "player-3" });
+    assert.equal(localDeflectionPostIntent(current, "trigger", { ...extra, cardIds: ["equipment"] }), null);
+    assert.equal(localDeflectionPostIntent(current, "trigger", { ...extra, targetId: "player-2" }), null);
+    assert.equal(isLocalDeflectionRead({ ...current, isMyAction: false }), false);
+    assert.equal(isLocalDeflectionSuccessor(current, successor, intent, current.actionRevision), true);
+    assert.equal(isLocalDeflectionSuccessor(current, { ...successor, meId: "player-2" }, intent, current.actionRevision), false);
+    assert.equal(isLocalDeflectionSuccessor(current, { ...successor, timeline: [rootEvent] }, intent, current.actionRevision), false);
+    assert.equal(isLocalDeflectionSuccessor(current, { ...successor, myHand: [payment, other] }, intent, current.actionRevision), false);
+    assert.equal(isLocalDeflectionSuccessor(current, { ...successor, presentationSnapshot: { ...successor.presentationSnapshot,
+      deflectionActions: [proof, proof] } }, intent, current.actionRevision), false);
+    assert.equal(isLocalDeflectionSuccessor(current, { ...successor, presentationSnapshot: { ...successor.presentationSnapshot,
+      deflectionActions: [null] } }, intent, current.actionRevision), false);
+    assert.equal(isLocalDeflectionSuccessor(current, successor, { ...intent, cardId: other.id }, current.actionRevision), false);
+    const weapon = { id: "equipped-weapon", kind: "BlueSteelSword", suit: "♠", rank: "2" };
+    const equippedPlayers = [{ ...players[0], equipmentCards: [weapon] }, ...players.slice(1)];
+    const equippedBefore = { ...before, players: equippedPlayers, currentAction: { ...before.currentAction,
+      triggerOptions: [{ ...before.currentAction.triggerOptions[0], selection: {
+        ...before.currentAction.triggerOptions[0].selection, eligibleCardIds: [payment.id, other.id, weapon.id],
+      } }] } };
+    const equippedProof = { ...proof, costCardId: weapon.id, costCard: weapon };
+    const equippedAfter = { ...after, players, myHand: before.myHand,
+      timeline: [rootEvent, { ...costEvent, cards: [weapon] }], presentationSnapshot: {
+        ...after.presentationSnapshot, deflectionActions: provenDeflectionActions([equippedProof]),
+      } };
+    const equippedExtra = { ...extra, cardIds: [weapon.id] };
+    const equippedCurrent = normalizeRoomData(equippedBefore), equippedSuccessor = normalizeRoomData(equippedAfter);
+    const equippedIntent = localDeflectionPostIntent(equippedCurrent, "trigger", equippedExtra);
+    assert.deepEqual(equippedIntent, { cardId: weapon.id, targetId: "player-3" });
+    assert.equal(isLocalDeflectionSuccessor(equippedCurrent, equippedSuccessor, equippedIntent, equippedCurrent.actionRevision), true);
+    assert.equal(isLocalDeflectionSuccessor(equippedCurrent, { ...equippedSuccessor, players: equippedPlayers }, equippedIntent, equippedCurrent.actionRevision), false);
+    assert.equal(isLocalDeflectionSuccessor(equippedCurrent, { ...equippedSuccessor, timeline: [rootEvent, costEvent] }, equippedIntent, equippedCurrent.actionRevision), false);
+    assert.equal(localDeflectionPostIntent({ ...equippedCurrent, myHand: [...equippedCurrent.myHand, weapon] }, "trigger", equippedExtra), null);
+    assert.equal(localDeflectionPostIntent({ ...equippedCurrent, players: [players[0], { ...players[1], equipmentCards: [weapon] }, players[2]] }, "trigger", equippedExtra), null);
+    const armor = { ...weapon, kind: "NioShield" };
+    assert.equal(localDeflectionPostIntent({ ...equippedCurrent, players: [{ ...players[0], equipmentCards: [armor] }, ...players.slice(1)] }, "trigger", equippedExtra), null);
+    for (const [initial, result, submission] of [[before, after, extra], [equippedBefore, equippedAfter, equippedExtra]]) {
+      const h = v1Harness({
+        readCapability: (candidate) => localRoomReadCapability(candidate ?? h.store.getSnapshot()),
+        localDeflectionPostIntent: (value, _view, action, selection) => localDeflectionPostIntent(value, action, selection),
+        retainLocalDeflectionResult: (value, _view, selected, revision) => isLocalDeflectionSuccessor(h.store.getSnapshot(), value, selected, revision),
+      });
+      h.queue(json(initial));
+      assert.ok(await h.gateway.restoreSavedSession());
+      assert.equal(h.gateway.view.instance, null);
+      h.queue(v1Response({ value: initial }));
+      const unbound = h.store.getSnapshot();
+      assert.equal(await h.gateway.command({ action: "trigger", name: "Da Qiao", code: "ABCDE", room: unbound, extra: submission }), false);
+      assert.equal(h.requests.at(-1).method, "GET");
+      assert.ok(h.gateway.view.instance);
+      const saved = h.store.getSnapshot(), calls = h.roomCalls.length, fresh = deferred();
+      h.queue(json({ room: { ...result, actionRevision: "untrusted-post", presentationSnapshot: { ...result.presentationSnapshot, deflectionActions: [] } } }), () => fresh.promise);
+      const command = h.gateway.command({ action: "trigger", name: "Da Qiao", code: "ABCDE", room: saved, extra: submission });
+      await nextTurn();
+      try {
+        assert.strictEqual(h.store.getSnapshot(), saved);
+        assert.equal(h.roomCalls.length, calls);
+        assert.deepEqual([h.requests.at(-1).mode, h.requests.at(-1).tag], ["v1", null]);
+      } finally { fresh.resolve(v1Response({ value: result })); }
+      assert.equal(await command, true);
+      assert.equal(h.roomCalls.length, calls + 1);
+      assert.equal(h.store.getSnapshot().actionRevision, "revision-2");
+      assert.ok(h.store.getClockSnapshot());
+    }
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else delete globalThis.document;
+  }
+});
+
+test("local damage reactions publish only proven clocked outcomes", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { body: { dataset: { wtkLocalRoomRead: "v1" } } } });
+  try {
+    const identity = { interactionId: "interaction", rootFrameId: "frame", checkpointId: "checkpoint", presentationRevision: 2 };
+    const fact = (eventId, category, actorId, affectedPlayerIds, extra = {}) => ({
+      semantics: "PROVEN", visibility: "PUBLIC", eventId, rootEventId: "root", frameId: "frame",
+      identity, resolutionId: "resolution", category, actorId, affectedPlayerIds, ...extra,
+    });
+    const outcome = (eventId, category, actorId, affectedPlayerIds, source, changes) => ({
+      semantics: "PROVEN", visibility: "PUBLIC", eventId, rootEventId: "root", frameId: "frame",
+      identity, order: 2, category, actorId, affectedPlayerIds, source, changes,
+    });
+    const root = fact("root", "CARD_PLAYED", "player-1", ["player-2"]);
+    const damage = fact("damage", "DAMAGE_APPLIED", "player-1", ["player-2"], {
+      committedOutcome: outcome("damage", "DAMAGE_APPLIED", "player-1", ["player-2"],
+        { kind: "damage", label: "Attack", cardKind: "Attack" }, [{ kind: "DAMAGE_APPLIED", playerId: "player-2", amount: 1 }]),
+    });
+    const recovery = fact("recovery", "SKILL_USED", "player-1", ["player-1"], {
+      effect: { kind: "recover_player" },
+      committedOutcome: outcome("recovery", "SKILL_USED", "player-1", ["player-1"],
+        { kind: "other", label: "Triumphant" }, [{ kind: "HP_RECOVERED", playerId: "player-1", amount: 1 }]),
+    });
+    const timeline = [
+      { type: "card", id: "root", action: "play", player: "Source", target: "Hua Xiong",
+        card: { id: "red-attack", kind: "Attack", suit: "♥", rank: "A" }, resolutionId: "resolution" },
+      { type: "message", id: "damage", message: "Damage", resolutionId: "resolution" },
+      { type: "message", id: "notice", message: "Optional reaction", resolutionId: "resolution" },
+    ];
+    const raw = room("ABCDE", "player-1", { phase: "response", isMyAction: true, isMyTurn: true, serverNow: wireNow,
+      players: [{ id: "player-1", name: "Source", hero: "liu-bei", alive: true },
+        { id: "player-2", name: "Hua Xiong", hero: "huaxiong", alive: true }], timeline,
+      currentAction: { version: 3, kind: "trigger", actorId: "player-1", triggerEvent: "damage_suffered",
+        legalActions: ["trigger", "decline_trigger"], presentation: { resolutionId: "resolution", readyAfterEventId: "notice" },
+        triggerOptions: [{ effectId: "hua_xiong_triumphant", label: "Triumphant",
+          selection: { type: "choice", choices: [{ id: "recover", label: "Recover 1 HP" }, { id: "draw", label: "Draw 1 card" }], eligibleHandKeys: [] } }] },
+      presentationSnapshot: { publicEventFacts: [root, damage], interaction: { semantics: "PROVEN", stage: "DAMAGE",
+        interactionId: "interaction", rootFrameId: "frame", activeFrameId: "frame", parentFrameId: null,
+        activeSourceId: "player-1", activeResolverId: "player-1", decisionActorId: "player-1", activeTargetIds: ["player-2"] } },
+    });
+    const current = normalizeRoomData(raw);
+    const recoveryEvent = { type: "message", id: "recovery", message: "Triumphant resolved", effectNotice: true,
+      resolutionId: "resolution", publicFact: { semantics: "PROVEN", visibility: "PUBLIC", category: "SKILL_USED",
+        interactionId: "interaction", frameId: "frame", rootEventId: "root", actorId: "player-1",
+        affectedPlayerIds: ["player-1"], committedIdentity: identity, effect: { kind: "recover_player", effectId: "hua_xiong_triumphant" } } };
+    const successor = normalizeRoomData({ ...raw, phase: "play-struck", actionRevision: "revision-2", timeline: [...timeline, recoveryEvent],
+      currentAction: { version: 3, kind: "turn", actorId: "player-1", legalActions: ["play_card"] },
+      presentationSnapshot: { publicEventFacts: [], retainedPublicEventFacts: [root, damage, recovery] } });
+    assert.equal(isLocalTriumphantRead(current), true);
+    assert.equal(localRoomReadCapability(current), "local-coherent");
+    assert.equal(isLocalTriumphantPostHint(current, successor, "trigger", "hua_xiong_triumphant", "recover"), true);
+    assert.equal(isLocalTriumphantPostHint(current, successor, "trigger", "hua_xiong_triumphant", "draw"), false);
+    assert.equal(isLocalTriumphantSuccessor(current, successor), true);
+    assert.equal(isLocalTriumphantSuccessor(current, { ...successor, meId: "player-2" }), false);
+    assert.equal(isLocalTriumphantSuccessor(current, { ...successor, presentationSnapshot: {
+      ...successor.presentationSnapshot, retainedPublicEventFacts: [root, damage],
+    } }), false);
+    let scope = null;
+    const h = v1Harness({
+      readCapability: candidate => localRoomReadCapability(candidate ?? h.store.getSnapshot()),
+      canRefreshLocalTriumphantFromPost: (before, after, view, action, provider, choice) => {
+        if (!view.instance || !isLocalTriumphantPostHint(before, after, action, provider, choice)) return false;
+        scope = { epoch: view.epoch, instance: view.instance, viewerId: view.viewerId };
+        return true;
+      },
+      validateLocalTriumphantResult: (candidate, view) => scope ? Boolean(view.epoch === scope.epoch
+        && view.instance === scope.instance && view.viewerId === scope.viewerId
+        && isLocalTriumphantSuccessor(h.store.getSnapshot(), candidate)) : null,
+    });
+    h.queue(json(raw));
+    await h.gateway.restoreSavedSession();
+    h.queue(v1Response({ value: raw }));
+    await h.gateway.refresh();
+    assert.ok(h.gateway.view.instance);
+    const before = h.store.getSnapshot(), calls = h.roomCalls.length, fresh = deferred();
+    h.queue(json({ room: successor }), () => fresh.promise);
+    const command = h.gateway.command({ action: "trigger", name: "Source", code: "ABCDE", room: before,
+      extra: { providerId: "hua_xiong_triumphant", choice: "recover" } });
+    await nextTurn();
+    assert.equal(h.store.getSnapshot(), before);
+    fresh.resolve(v1Response({ value: successor }));
+    assert.equal(await command, true);
+    assert.equal(h.roomCalls.length, calls + 1);
+    assert.equal(h.store.getSnapshot().actionRevision, "revision-2");
+    assert.ok(h.store.getClockSnapshot());
+
+    const source = "player-1", target = "player-2";
+    const ganglieDamage = { ...damage, actorId: source, affectedPlayerIds: [target],
+      committedOutcome: outcome("damage", "DAMAGE_APPLIED", source, [target],
+        { kind: "damage", label: "Attack", cardKind: "Attack" }, [{ kind: "DAMAGE_APPLIED", playerId: target, amount: 1 }]) };
+    const judgedCard = { id: "judged", kind: "Dodge", suit: "♠", rank: "2" };
+    const reveal = { type: "card", id: "judgement", action: "reveal", judgement: true, player: "Xiahou", target: "Xiahou",
+      card: judgedCard, resolutionId: "resolution" };
+    const notice = { type: "message", id: "result", message: "Judgement", finalResult: true, actorId: target, resolutionId: "resolution" };
+    const judgement = { semantics: "PROVEN", visibility: "PUBLIC", judgementId: "judgement",
+      eventId: "judgement", phase: "ORIGINAL", status: "FINAL", targetId: target, judgingPlayerId: target,
+      purpose: "ganglie", continuationKind: "damage_suffered", originatingAction: { eventId: "root", resolutionId: "resolution" },
+      resolutionId: "resolution", causal: { interactionId: "interaction", frameId: "frame" }, judgementStatus: "satisfied",
+      originalCard: judgedCard, effectiveCard: judgedCard };
+    const gangliePlayers = [{ id: source, name: "Source", seat: 0, hero: "liu-bei", hp: 4, alive: true, isTestPlayer: true },
+      { id: target, name: "Xiahou", seat: 1, hero: "xiahou-dun", hp: 3, alive: true, isTestPlayer: true }];
+    const scene = { semantics: "PROVEN", stage: "DAMAGE", interactionId: "interaction", rootFrameId: "frame",
+      activeFrameId: "frame", parentFrameId: null, activeSourceId: source, activeResolverId: target,
+      decisionActorId: target, activeTargetIds: [target] };
+    const initialTimeline = [{ ...timeline[0], target: "Xiahou" }, timeline[1]];
+    const ganglieTimeline = [...initialTimeline, reveal, notice];
+    const offered = normalizeRoomData(room("ABCDE", target, { isTestRoom: true, isTestController: true,
+      phase: "response", isMyAction: true, isMyTurn: false, turnSeat: 0, players: gangliePlayers, serverNow: wireNow,
+      publicPresentationTurn: { epoch: 1, startPublicSequence: null }, pending: { kind: "trigger" }, actionRevision: "offer",
+      timeline: initialTimeline, currentAction: { version: 3, kind: "trigger", actorId: target, deadline: 0,
+        triggerEvent: "damage_suffered", legalActions: ["trigger", "decline_trigger"], presentation: { resolutionId: "resolution", readyAfterEventId: "damage" },
+        triggerOptions: [{ effectId: "xiahou_dun_ganglie", label: "Stauchness", selection: null }] },
+      presentationSnapshot: { publicEventFacts: [ganglieDamage], interaction: scene } }));
+    const choiceAction = { version: 3, kind: "trigger", actorId: source, deadline: wireNow + 10000,
+      triggerEvent: "damage_suffered", legalActions: ["trigger"], presentation: { resolutionId: "resolution", readyAfterEventId: "result" },
+      triggerOptions: [{ effectId: "xiahou_dun_ganglie", label: "Stauchness", allowDecline: false,
+        selection: { type: "choice", choices: [{ id: "discard_two", label: "Discard" }, { id: "take_damage", label: "Damage" }],
+          eligibleHandKeys: ["hand:0", "hand:1"], cardCountByChoice: { discard_two: 2 } } }] };
+    const choiceScene = { ...scene, activeSourceId: target, activeResolverId: source, decisionActorId: source, activeTargetIds: [source] };
+    const otherChoice = { ...offered, isMyAction: false, actionRevision: "choice", timelineHistory: ganglieTimeline, timeline: ganglieTimeline,
+      currentAction: { ...choiceAction, legalActions: [], triggerOptions: [] },
+      presentationSnapshot: { publicEventFacts: [ganglieDamage], interaction: choiceScene, publicJudgementPresentations: [judgement] } };
+    const ownChoice = { ...otherChoice, meId: source, isMyAction: true, isMyTurn: true, actionRevision: "source-choice",
+      myHand: [{ id: "private-source", kind: "Dodge", suit: "♥", rank: "A" }], currentAction: choiceAction };
+    const consequence = { ...damage, eventId: "consequence", actorId: target, affectedPlayerIds: [source],
+      committedOutcome: outcome("consequence", "DAMAGE_APPLIED", target, [source],
+        { kind: "damage", label: "Stauchness" }, [{ kind: "DAMAGE_APPLIED", playerId: source, amount: 1 }]) };
+    const resumedTimeline = [...ganglieTimeline, { type: "message", id: "consequence", message: "Damage", resolutionId: "resolution",
+      publicFact: { category: "DAMAGE_APPLIED", committedIdentity: identity } }];
+    const resumed = { ...ownChoice, phase: "play-struck", pending: null, actionRevision: "resumed",
+      players: gangliePlayers.map(p => p.id === source ? { ...p, hp: 3 } : p),
+      currentAction: { version: 3, kind: "turn", actorId: source, legalActions: ["play_card"] },
+      timeline: resumedTimeline, timelineHistory: resumedTimeline,
+      presentationSnapshot: { publicEventFacts: [], retainedPublicEventFacts: [ganglieDamage, consequence] } };
+    assert.equal(isLocalGanglieRead(offered), true);
+    assert.equal(localGangliePostIntent(offered, "trigger", { providerId: "xiahou_dun_ganglie" }), "judge");
+    assert.equal(localGangliePostIntent(offered, "start_response_timer", {}), "arm");
+    assert.equal(isLocalGanglieSuccessor(offered, { ...offered, currentAction: { ...offered.currentAction, deadline: wireNow + 10000 } }, "arm"), true);
+    assert.equal(isLocalGanglieSuccessor(offered, otherChoice, "judge"), true);
+    assert.equal(isLocalGanglieSuccessor(offered, { ...otherChoice, presentationSnapshot: {
+      ...otherChoice.presentationSnapshot, publicJudgementPresentations: [{ ...judgement, judgementStatus: "unsatisfied" }],
+    } }, "judge"), false);
+    assert.equal(isLocalGanglieRead(ownChoice), true);
+    assert.equal(localGangliePostIntent(ownChoice, "trigger", { providerId: "xiahou_dun_ganglie", choice: "take_damage" }), "take_damage");
+    assert.equal(localGangliePostIntent(ownChoice, "trigger", { providerId: "xiahou_dun_ganglie", choice: "discard_two" }), null);
+    assert.equal(isLocalGanglieSuccessor(ownChoice, resumed, "take_damage"), true);
+    assert.equal(isLocalGanglieSuccessor(ownChoice, { ...resumed, presentationSnapshot: {
+      ...resumed.presentationSnapshot, retainedPublicEventFacts: [ganglieDamage, { ...consequence, rootEventId: "other" }],
+    } }, "take_damage"), false);
+    const g = v1Harness({ readCapability: candidate => localRoomReadCapability(candidate ?? g.store.getSnapshot()),
+      allowLegacyGanglieRead: isLocalGanglieRead,
+      localGangliePostIntent: (current, view, action, extra) => g.store.getSnapshot() === current
+        && view.active && view.viewerId === current.meId ? localGangliePostIntent(current, action, extra) : null,
+      isLocalGanglieClockReady: view => Boolean(view.instance && g.store.getClockSnapshot()?.instance === view.instance),
+      retainLocalGanglieResult: (current, candidate, view, intent) => view.viewerId === current.meId
+        && g.store.getSnapshot()?.meId === view.viewerId && isLocalGanglieSuccessor(current, candidate, intent) });
+    g.queue(json(offered));
+    await g.gateway.restoreSavedSession();
+    g.queue(v1Response({ value: offered }));
+    await g.gateway.refresh();
+    const gBefore = g.store.getSnapshot(), gFresh = deferred();
+    g.queue(json({ room: ownChoice }), () => gFresh.promise);
+    const ganglieCommand = g.gateway.command({ action: "trigger", name: "Xiahou", code: "ABCDE", room: gBefore,
+      extra: { providerId: "xiahou_dun_ganglie" } });
+    await nextTurn();
+    assert.equal(g.store.getSnapshot(), gBefore);
+    gFresh.resolve(v1Response({ value: otherChoice }));
+    assert.equal(await ganglieCommand, true);
+    assert.equal(g.store.getSnapshot().meId, target);
+    assert.equal(g.requests.at(-1).url.searchParams.get("testViewerId"), target);
+    assert.ok(g.store.getClockSnapshot());
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else delete globalThis.document;
+  }
+});
+
+test("local Self Sacrifice publishes only the clocked paid draw and resumed Play", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { body: { dataset: { wtkLocalRoomRead: "v1" } } } });
+  try {
+    const identity = { interactionId: "interaction", rootFrameId: "frame", checkpointId: "checkpoint", presentationRevision: 2 };
+    const change = { kind: "HP_COST_LOST", playerId: "player-1", amount: 1 };
+    const fact = (eventId, changes) => ({ semantics: "PROVEN", visibility: "PUBLIC", eventId, rootEventId: "root",
+      frameId: "frame", identity, category: "SKILL_USED", label: "Self Sacrifice", actorId: "player-1",
+      affectedPlayerIds: ["player-1"], effect: { kind: "skill_use" }, committedOutcome: {
+        semantics: "PROVEN", visibility: "PUBLIC", eventId, rootEventId: "root", frameId: "frame", identity, actorId: "player-1",
+        source: { kind: "skill", label: "Self Sacrifice" }, changes,
+      } });
+    const root = fact("root", [change]);
+    const completed = fact("completed", [change, { kind: "CARD_DRAWN", playerId: "player-1", amount: 2, fromZone: "DECK", toZone: "HAND" }]);
+    const notice = (id) => ({ type: "message", id, message: "Self Sacrifice", publicFact: {
+      semantics: "PROVEN", visibility: "PUBLIC", category: "SKILL_USED", label: "Self Sacrifice", rootEventId: "root",
+      actorId: "player-1", interactionId: "interaction", frameId: "frame",
+    } });
+    const card = (id) => ({ id, kind: "Dodge", suit: "♠", rank: "7" });
+    const arrival = (id) => ({ type: "card", id: `transfer-${id}`, action: "draw", presentation: false,
+      privateToPlayerId: "player-1", card: card(id), privateHandTransfer: { semantics: "PRIVATE_PROVEN", transferId: `transfer-${id}`,
+        cardId: id, recipientId: "player-1", sourceZone: "deck", destinationZone: "hand", committedAt: wireNow,
+        revealUntil: wireNow + PRIVATE_HAND_REVEAL_DURATION_MS, rootEventId: "root", interactionId: "interaction", frameId: "frame" } });
+    const raw = room("ABCDE", "player-1", { phase: "play", turnSeat: 0, isMyTurn: true, isMyAction: true,
+      isTestController: true, isTestRoom: true,
+      players: [{ id: "player-1", name: "Huang Gai", hero: "huang-gai", seat: 0, alive: true, hp: 3, isTestPlayer: true },
+        { id: "player-2", name: "Other", seat: 1, alive: true, hp: 4, isHost: true }], myHand: [card("old")], timeline: [],
+      currentAction: { version: 3, kind: "turn", actorId: "player-1", legalActions: ["trigger", "end_turn"],
+        triggerOptions: [{ effectId: "huang_gai_kurou", label: "Self Sacrifice", selection: null }] } });
+    const pending = { ...raw, phase: "resolving", actionRevision: "revision-2", isMyTurn: false, isMyAction: false,
+      currentAction: { kind: "none", actorId: null, legalActions: [] }, players: [{ ...raw.players[0], hp: 2 }, raw.players[1]],
+      timeline: [notice("root")], presentationSnapshot: { publicEventFacts: [root] } };
+    const done = { ...pending, phase: "play", actionRevision: "revision-3", isMyTurn: true, isMyAction: true,
+      currentAction: raw.currentAction, myHand: [...raw.myHand, card("new-a"), card("new-b")],
+      timeline: [notice("root"), arrival("new-a"), arrival("new-b"), notice("completed")],
+      presentationSnapshot: { publicEventFacts: [], retainedPublicEventFacts: [root, completed] } };
+    const before = normalizeRoomData(raw), paid = normalizeRoomData(pending), successor = normalizeRoomData(done);
+    assert.equal(isLocalSelfSacrificeRead(before), true);
+    const intent = localSelfSacrificePostIntent(before, paid, "trigger", "huang_gai_kurou");
+    assert.ok(intent);
+    assert.equal(isLocalSelfSacrificePending(before, paid, intent), true);
+    assert.equal(isLocalSelfSacrificeSuccessor(before, successor, intent), true);
+    const short = normalizeRoomData({ ...done, myHand: done.myHand.slice(0, 2), timeline: [notice("root"), arrival("new-a"), notice("completed")],
+      presentationSnapshot: { publicEventFacts: [], retainedPublicEventFacts: [root, fact("completed", [change,
+        { kind: "CARD_DRAWN", playerId: "player-1", amount: 1, fromZone: "DECK", toZone: "HAND" }])] } });
+    assert.equal(isLocalSelfSacrificeSuccessor(before, short, intent), true);
+    assert.equal(isLocalSelfSacrificeSuccessor(before, { ...successor, meId: "player-2" }, intent), false);
+    assert.equal(isLocalSelfSacrificeSuccessor(before, { ...successor, myHand: successor.myHand.slice(0, 2) }, intent), false);
+    assert.equal(isLocalSelfSacrificeSuccessor(before, { ...successor, presentationSnapshot: {
+      ...successor.presentationSnapshot, retainedPublicEventFacts: [root],
+    } }, intent), false);
+    let scope = null;
+    const intentForRead = (candidate, view) => scope && h.store.getSnapshot() === scope.room && view.active
+      && view.epoch === scope.epoch && view.instance === scope.instance && view.viewerId === scope.viewerId
+      ? localSelfSacrificePostIntent(scope.room, candidate, "trigger", "huang_gai_kurou") : null;
+    const h = v1Harness({ readCapability: candidate => candidate === undefined && !h.store.getSnapshot()
+      && h.gateway.view.viewerId === "player-1" ? "v1" : localRoomReadCapability(candidate ?? h.store.getSnapshot()),
+      isLocalComposureClockReady: view => Boolean(view.instance),
+      canRefreshLocalSelfSacrificeFromPost: (current, view, action, provider) => {
+        if (!isLocalSelfSacrificeRead(current) || action !== "trigger" || provider !== "huang_gai_kurou") return false;
+        scope = { room: current, epoch: view.epoch, instance: view.instance, viewerId: view.viewerId };
+        return true;
+      },
+      canWaitForLocalSelfSacrificeRead: (candidate, view) => {
+        const readIntent = intentForRead(candidate, view);
+        return Boolean(readIntent && isLocalSelfSacrificePending(scope.room, candidate, readIntent));
+      },
+      validateLocalSelfSacrificeResult: (candidate, view) => {
+        if (!scope) return null;
+        const readIntent = intentForRead(candidate, view);
+        return Boolean(readIntent && isLocalSelfSacrificeSuccessor(scope.room, candidate, readIntent));
+      },
+    });
+    const host = { ...raw, meId: "player-2", myHand: [], isMyTurn: false, isMyAction: false,
+      currentAction: { kind: "none", actorId: null, legalActions: [] } };
+    h.queue(json(raw), json(host));
+    const restored = await h.gateway.restoreSavedSession();
+    assert.equal(restored && restored.meId, "player-2", "restore binds the controller host");
+    h.queue(v1Response({ value: raw }));
+    const selected = await h.gateway.refresh({ viewerId: "player-1", forceFresh: true });
+    const pair = h.store.getPairedSnapshot(), view = h.gateway.view;
+    assert.equal(selected && selected.meId, "player-1");
+    assert.equal(pair.room, selected);
+    assert.equal(pair.sessionView.epoch, view.epoch);
+    assert.equal(pair.sessionView.viewerId, "player-1");
+    assert.ok(view.instance);
+    assert.equal(pair.sessionView.instance, view.instance);
+    assert.equal(h.requests.at(-1).mode, "v1");
+    assert.equal(h.requests.at(-1).url.searchParams.get("testViewerId"), "player-1");
+    const original = h.store.getSnapshot(), calls = h.roomCalls.length;
+    // A successful POST can return the controller's host fallback. It is a
+    // refresh hint only; the selected viewer's GET supplies the paid proof.
+    const hostFallback = { ...pending, meId: "player-2", myHand: [] };
+    assert.equal(localSelfSacrificePostIntent(before, normalizeRoomData(hostFallback), "trigger", "huang_gai_kurou"), null);
+    h.queue(json({ room: hostFallback }), v1Response({ value: pending }));
+    assert.equal(await h.gateway.command({ action: "trigger", name: "Huang Gai", code: "ABCDE", room: original,
+      extra: { providerId: "huang_gai_kurou" } }), true);
+    assert.equal(h.store.getSnapshot(), original, "the host POST and paid checkpoint are not published");
+    assert.equal(h.requests.at(-1).url.searchParams.get("testViewerId"), "player-1");
+    assert.equal(h.requests.at(-1).mode, "v1");
+    h.queue(v1Response({ value: done }));
+    assert.equal(Boolean(await h.gateway.refresh({ forceFresh: true })), true);
+    assert.equal(h.roomCalls.length, calls + 1);
+    assert.equal(h.store.getSnapshot().actionRevision, "revision-3");
+    assert.equal(h.store.getSnapshot().meId, "player-1");
+    assert.ok(h.store.getClockSnapshot());
   } finally {
     if (previous) Object.defineProperty(globalThis, "document", previous);
     else delete globalThis.document;

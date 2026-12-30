@@ -36,6 +36,7 @@ async function createProtectedStratagemFixture(name, { presetId = "custom", hand
   let response = await request("start", { code, token });
   assert.equal(response.status, 200, "the protected API starts normal hero selection");
   let view = response.data.room;
+  const selectedHeroBySeat = typeof heroBySeat === "function" ? heroBySeat(view) : heroBySeat;
   if (requiredLordSeat !== undefined && view.players.find(player => player.seat === requiredLordSeat)?.role !== "Lord") return null;
   const chosenHeroes = new Set();
   const preferredBySeat = ["cao-cao", "xiahou-dun", "zhang-liao", "simayi"];
@@ -45,8 +46,8 @@ async function createProtectedStratagemFixture(name, { presetId = "custom", hand
     const selectorView = exactHeroByRole || exactHeroBySeat ? await state(code, token, false, actor.id) : null;
     if (selectorView) assert.ok(selectorView.status === 200 && selectorView.data.meId === actor.id,
       "the test controller can view the actual current selector");
-    const preferred = exactHeroBySeat ? heroBySeat[actor.seat] : exactHeroByRole ? heroByRole[selectorView.data.myRole]
-      : heroBySeat[actor.seat] ?? heroByRole[actor.role] ?? preferredBySeat[actor.seat];
+    const preferred = exactHeroBySeat ? selectedHeroBySeat[actor.seat] : exactHeroByRole ? heroByRole[selectorView.data.myRole]
+      : selectedHeroBySeat[actor.seat] ?? heroByRole[actor.role] ?? preferredBySeat[actor.seat];
     const options = selectorView?.data.myHeroOptions ?? view.myHeroOptions;
     const hero = options.find((option) => option.id === preferred && !chosenHeroes.has(option.id))
       ?? (exactHeroByRole || exactHeroBySeat ? null : options.find((option) => option.id !== "huang-yueying" && !chosenHeroes.has(option.id)));
@@ -1027,21 +1028,30 @@ registerProtectedStratagemTest("FND-PORT-03C2A protected Borrowed Sword settles 
 });
 
 registerProtectedStratagemTest("FND-PORT-04A2B protected Borrowed Sword lethal Attack accepts real First Aid and resumes the borrower", { timeout: 120_000 }, async () => {
-  let game;
-  for (let attempt = 0; attempt < 16; attempt++) {
-    const candidate = await createProtectedStratagemFixture("Borrowed rescue", {
-      heroBySeat: { 0: "cao-cao", 1: "sun-shangxiang", 2: "sun-quan", 3: "hua-tuo" },
-      handsBySeat: { 0: ["ZhugeCrossbow", "Attack", "Attack", "Attack"],
-        1: ["BorrowedSword", "Dodge", "Peach", "Dodge"], 2: ["Attack", "Dodge"], 3: ["Attack", "Dodge", "Attack", "Dodge"] },
-    });
-    const roster = JSON.parse(query(`SELECT json_group_array(json_object('seat',seat,'role',role,'hero',hero,'hand',hand_json))
-      FROM (SELECT seat,role,hero,hand_json FROM players WHERE room_id=${quote(candidate.roomId)} ORDER BY seat)`));
-    if (roster[0]?.role !== "Lord" || roster.map(p => p.hero).join(",") !== "cao-cao,sun-shangxiang,sun-quan,hua-tuo"
-      || !JSON.parse(roster[3].hand).some(c => c.kind !== "Peach" && ["♥", "♦"].includes(c.suit))) continue;
-    game = candidate; break;
-  }
-  assert.ok(game, "a legal protected fixture has the exact heroes and a red First Aid material");
-  const [holder, borrower, , doctor] = [...game.view.players].sort((a, b) => a.seat - b.seat);
+  const seatsFor = view => {
+    const lord = view.players.find(p => p.role === "Lord");
+    assert.ok(lord && [0, 1, 2, 3].includes(lord.seat), "the real Lord seat is public");
+    const holderSeat = lord.seat % 2 === 0 ? lord.seat : (lord.seat + 1) % 4;
+    return { lordSeat: lord.seat, holderSeat, borrowerSeat: (holderSeat + 1) % 4,
+      doctorSeat: (holderSeat + 3) % 4, otherSeat: (holderSeat + 2) % 4 };
+  };
+  const game = await createProtectedStratagemFixture("Borrowed rescue", {
+    heroBySeat: view => {
+      const { holderSeat, borrowerSeat, doctorSeat, otherSeat } = seatsFor(view);
+      return { [holderSeat]: "cao-cao", [borrowerSeat]: "sun-shangxiang", [doctorSeat]: "hua-tuo", [otherSeat]: "sun-quan" };
+    },
+    exactHeroBySeat: true,
+    handsBySeat: { 0: ["ZhugeCrossbow", "Attack", "Attack", "Attack"],
+      1: ["BorrowedSword", "DrawTwo", "Dodge", "Peach"],
+      2: ["ZhugeCrossbow", "Attack", "Attack", "Attack"],
+      3: ["BorrowedSword", "DrawTwo", "Dodge", "Peach"] },
+  });
+  const { lordSeat, holderSeat, borrowerSeat, doctorSeat } = seatsFor(game.view);
+  const holder = game.view.players.find(p => p.seat === holderSeat);
+  const borrower = game.view.players.find(p => p.seat === borrowerSeat);
+  const doctor = game.view.players.find(p => p.seat === doctorSeat);
+  assert.ok(holder?.hero === "cao-cao" && borrower?.hero === "sun-shangxiang" && doctor?.hero === "hua-tuo",
+    "the actual holder, borrower and First Aid doctor have the intended Heroes");
   const send = (action, actor, fields = {}) => requestForViewer(action, { code: game.code, token: game.token, ...fields }, actor.id);
   const hand = id => JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(id)}`));
   const pending = () => JSON.parse(query(`SELECT COALESCE(pending_json,'null') FROM rooms WHERE id=${quote(game.roomId)}`));
@@ -1054,6 +1064,22 @@ registerProtectedStratagemTest("FND-PORT-04A2B protected Borrowed Sword lethal A
   };
   const ok = (result, label) => assert.equal(result.status, 200, label);
   const inventory = protectedRoomCardIds(game.roomId);
+  if (lordSeat !== holderSeat) {
+    assert.equal(lordSeat, doctorSeat, "the doctor is the actual opening Lord");
+    ok(await send("draw", doctor), "the opening Lord completes the real Draw Phase");
+    const redCost = hand(doctor.id).find(c => c.kind === "DrawTwo" && ["♥", "♦"].includes(c.suit));
+    assert.ok(redCost, "the doctor retains a real red non-Peach First Aid material");
+    ok(await send("end_turn", doctor), "the opening Lord legally ends the turn");
+    const cards = hand(doctor.id);
+    const hp = Number(query(`SELECT hp FROM players WHERE id=${quote(doctor.id)}`));
+    const excess = cards.length - hp;
+    assert.ok(excess > 0, "the opening Lord must discard the actual excess");
+    const discard = cards.filter(c => c.id !== redCost.id).slice(0, excess);
+    assert.equal(discard.length, excess, "the legal discard preserves the real First Aid material");
+    ok(await send("discard_cards", doctor, { cardIds: discard.map(c => c.id) }), "the opening Lord discards the exact excess");
+    assert.equal(await wait(() => query(`SELECT phase='draw' AND turn_seat=${holder.seat} FROM rooms WHERE id=${quote(game.roomId)}`) === "1"),
+      true, "the holder receives the next actual turn");
+  }
   ok(await send("draw", holder), "the holder completes the real Draw Phase");
   const weapon = hand(holder.id).find(c => c.kind === "ZhugeCrossbow");
   const attacks = hand(holder.id).filter(c => c.kind === "Attack");
@@ -1068,7 +1094,7 @@ registerProtectedStratagemTest("FND-PORT-04A2B protected Borrowed Sword lethal A
   assert.equal(await wait(() => query(`SELECT phase='draw' AND turn_seat=${borrower.seat} FROM rooms WHERE id=${quote(game.roomId)}`) === "1"), true);
   ok(await send("draw", borrower), "the borrower completes the real Draw Phase");
   const root = hand(borrower.id).find(c => c.kind === "BorrowedSword");
-  const red = hand(doctor.id).find(c => c.kind !== "Peach" && ["♥", "♦"].includes(c.suit));
+  const red = hand(doctor.id).find(c => c.kind === "DrawTwo" && ["♥", "♦"].includes(c.suit));
   const hidden = hand(doctor.id).find(c => c.id !== red?.id);
   assert.ok(root && red && hidden, "the exact Borrowed Sword and private First Aid material exist");
   ok(await send("play_card", borrower, { cardId: root.id, targetId: holder.id }), "the borrower plays the real Sword");

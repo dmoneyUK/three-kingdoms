@@ -199,7 +199,7 @@ export type CanonicalJudgementResumeInput = {
   expectedP: number;
   turnEpoch: number;
   turnSeat: number;
-  step: "delayed" | "resume_draw" | "cavalry_final" | "purpose";
+  step: "delayed" | "resume_draw" | "cavalry_final" | "purpose" | "ganglie_final";
   purposeNow?: number;
   phase: string;
   pendingJson: string | null;
@@ -390,7 +390,7 @@ export type CanonicalDyingInput = {
 export type CanonicalTurnReactionInput = Omit<CanonicalDyingInput,
   "kind" | "stage" | "providerId" | "cardId" | "expectedPendingJson"> & {
   kind: "w13_turn_reaction";
-  stage: "open" | "advance" | "apply" | "decline";
+  stage: "open" | "advance" | "apply" | "decline" | "arm_composure";
   effectId: string | null;
   cardId: string | null;
   expectedPendingJson: string | null;
@@ -551,6 +551,12 @@ export type CanonicalFanjianOpenInput = Omit<CanonicalW05InfluencingAttackInput,
   seed: string;
 };
 
+export type CanonicalSelfSacrificeInput = Omit<CanonicalFanjianOpenInput, "kind" | "phase"> & {
+  kind: "w05_self_sacrifice";
+  phase: "resolving" | "dying";
+  hp: number;
+};
+
 export type CanonicalW08WindowClaimInput = {
   kind: "w08_window_claim";
   windowId: string;
@@ -580,9 +586,10 @@ export type CanonicalW09WindowSettleInput = {
 export type CanonicalPrivateChoiceInput = {
   kind: "w09_private_choice";
   step: "attack_damage" | "legacy_open" | "legacy_decline" | "legacy_assign" | "stargazing_open" | "stargazing_decline" | "stargazing_order"
+    | "triumphant_recover" | "triumphant_draw" | "triumphant_decline"
     | "daredevil_apply" | "daredevil_decline" | "retaliation_apply" | "retaliation_decline"
-    | "retaliation_hand_loss_apply" | "retaliation_hand_loss_decline"
-    | "divine_apply" | "divine_decline" | "fanjian_combined" | "fanjian_suit" | "fanjian_card";
+    | "retaliation_hand_loss_apply" | "retaliation_hand_loss_decline" | "oath_hand_loss_apply" | "oath_hand_loss_decline"
+    | "ganglie_discard" | "divine_apply" | "divine_decline" | "fanjian_combined" | "fanjian_suit" | "fanjian_card";
   actorId: string;
   tokenHash: string;
   seed: string;
@@ -770,6 +777,7 @@ export type CanonicalOperationInput =
   | CanonicalGreenDragonInput
   | CanonicalW05InfluencingAttackInput
   | CanonicalFanjianOpenInput
+  | CanonicalSelfSacrificeInput
   | CanonicalW08WindowClaimInput
   | CanonicalW09WindowSettleInput
   | CanonicalHarvestStepInput

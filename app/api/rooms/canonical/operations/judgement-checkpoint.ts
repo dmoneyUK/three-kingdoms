@@ -231,7 +231,7 @@ function cardsInArray(value: string | null): Card[] | null {
   } catch { return null; }
 }
 
-export function judgementCardLocations(snapshot: CanonicalSnapshot): JudgementCardLocation[] | null {
+export function judgementCardLocations(snapshot: Pick<CanonicalSnapshot, "room" | "players">): JudgementCardLocation[] | null {
   const deck = cardsInArray(snapshot.room.deck_json);
   const discard = cardsInArray(snapshot.room.discard_json);
   if (!deck || !discard) return null;
@@ -779,7 +779,7 @@ export type JudgementCheckpointObligation = {
   observedS: number;
   observedP: number;
   checkpointId: string;
-  stage: JudgementEffectiveCheckpoint["stage"] | "cavalry_final" | "purpose";
+  stage: JudgementEffectiveCheckpoint["stage"] | "cavalry_final" | "purpose" | "ganglie_final";
   checkpointRef: string;
 };
 
@@ -788,10 +788,12 @@ export async function classifyCanonicalJudgementCheckpoint(snapshot: CanonicalSn
   const cavalry = checkpoint ? null : (await import("./judgement-extra")).readCanonicalCavalryFinal(snapshot);
   const { room, protocol } = snapshot;
   const extra = checkpoint || cavalry ? null : (await import("./judgement-extra")).readCanonicalLuoshenPurpose(snapshot);
-  if ((!checkpoint && !cavalry && !extra) || protocol.kind !== "protected" || room.turn_seat === null) return null;
+  const ganglie = checkpoint || cavalry || extra ? null : (await import("./judgement-extra")).readCanonicalGanglieFinal(snapshot);
+  if ((!checkpoint && !cavalry && !extra && !ganglie) || protocol.kind !== "protected" || room.turn_seat === null) return null;
   const identity = checkpoint ? { id: checkpoint.id, actorId: checkpoint.actorId, stage: checkpoint.stage }
     : cavalry ? { id: cavalry.checkpoint.id, actorId: cavalry.source.id, stage: "cavalry_final" as const }
-    : { id: extra!.checkpoint.id, actorId: extra!.actor.id, stage: "purpose" as const };
+    : extra ? { id: extra.checkpoint.id, actorId: extra.actor.id, stage: "purpose" as const }
+    : { id: ganglie!.checkpoint.id, actorId: ganglie!.target.id, stage: "ganglie_final" as const };
   const sha = async (text: string) => Array.from(new Uint8Array(await crypto.subtle.digest(
     "SHA-256", new TextEncoder().encode(text))), byte => byte.toString(16).padStart(2, "0")).join("");
   try {
