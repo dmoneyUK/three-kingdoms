@@ -1201,3 +1201,18 @@ Source [registry.ts](https://github.com/dmoneyUK/three-kingdoms/blob/efd029d2f7c
 ### 4. GPP coordination requested
 
 GPP to reconcile with UX Architect and both Managers using existing Issue #9: (a) confirm parallel D/C map and precise shared-file ownership, (b) consolidate one finite Owner amendment covering §2 named inactive/local work and scope/Agent capacity, retaining separate formal migration/automatic CD and eventual activation authority, (c) align §16.7 deferred-auto exact UX interface, A04 real producer/coverage and A05 proof limits, (d) have Managers update their own Roadmap/release sequence and continuously release eligible work without per-leaf approval. AI Architect does not edit Main/UX/Manager documents, approve material authority, dispatch, run tests or claim implementation acceptance. This proposal introduces no new cross-domain waiting point. Preserve all original safety, privacy, atomicity, exact evidence and retained legal behavior. No formal Skill invocation or new runtime proof claimed; source-driven review used.
+
+
+## Current bounded corrections — 2026-12-30
+
+### FND-C07-FAILURE-EVIDENCE
+
+Within the existing C07/D64 contract, retain the 10-second wall deadline, four observed public epochs and 15 distinct revision correlations. Historical three-failure STOP remains. #231 and #233 show progress but do not establish a product stall. #240 passed C07 while its entire API job was canceled. The shared CI split belongs to Integration/GPP.
+
+The sole authorized diagnostic change extends the existing failure-only test helpers with bounded observation intervals and existing uniquely paired successor scheduling availability. Summarize scheduled-to-ready and ready-to-next-dispatch separately, and compute interval unions and observation overlaps in memory. Count missing or ambiguous pairs and report clock limitations. Emit no identifiers, private state or raw logs. No Worker, production, threshold, runner or workflow change. No new matrix or C07 rerun is authorized for this step. The Manager reviews the diff before any normal R7 promotion.
+
+### FND-PORT-04B2-READ-BINDING
+
+Continue the existing 04B2 paid-Discard lethal handoff correction from controlled source 258cd883483e36c182d4242c7910c863ba9e35e3. Its original focused passed with same-store restart, after one setup failure and three actual failures. Preserve that record and the exact original candidate.
+
+The AI-owned scope is the smallest read-evidence adapter and route binding for the existing strict readCanonicalDeadTurnHandoff predicate. Use only coherent same-batch room, players, control, work/scheduler/scratch and active-submission evidence. Reject absent or mismatched evidence and disclose no private proof. UX owns its reader selector and projection. The adapter alone does not complete the leaf. Do not run another game test until the actual UX seam is integrated and the Manager authorizes the single relevant acceptance. No gameplay, SQL, migration, privilege or CI change. R7 requires independent acceptance and exact required checks.
