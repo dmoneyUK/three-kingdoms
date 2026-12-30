@@ -71,7 +71,7 @@ type LocalCanonicalRequest = {
   action?: unknown; roomUuid?: unknown; code?: unknown; token?: unknown; actorId?: unknown; kind?: unknown;
   ready?: unknown; windowId?: unknown; choice?: unknown; authorizedAt?: unknown; now?: unknown; sequence?: unknown; through?: unknown;
   revokeRegistered?: unknown; hostName?: unknown; maxPlayers?: unknown;
-  mutationId?: unknown; intentDigest?: unknown;
+  mutationId?: unknown; intentDigest?: unknown; holdAfterCommit?: unknown; consume?: unknown;
 };
 
 async function localCanonicalTokenHash(token: string): Promise<string> {
@@ -121,7 +121,12 @@ const localHarvestCommittedAckDropSeats = new Map<string, number>();
 const localSuccessorReadFailures = new Set<string>();
 const localProtectedInsertFailures = new Map<string, number>();
 const localJoinCommitResponseLosses = new Map<string, { roomId: string; state: "armed" | "response_lost_after_commit" }>();
-const localW05PlayCommitResponseLosses = new Map<string, { roomId: string; state: "armed" | "response_lost_after_commit" }>();
+type LocalW05ResponseLoss = {
+  roomId: string;
+  state: "armed" | "committed_waiting" | "response_lost_after_commit" | "barrier_timeout";
+  released: boolean;
+};
+const localW05PlayCommitResponseLosses = new Map<string, LocalW05ResponseLoss>();
 const localW06CommitResponseLosses = new Map<string, { roomId: string; state: "armed" | "response_lost_after_commit" }>();
 const localInitialDealCommitResponseLosses = new Map<string, { roomId: string; state: "armed" | "response_lost_after_commit" }>();
 type LocalCompletionSummary = {
@@ -543,15 +548,22 @@ const worker = {
         }
         return Response.json({ state: localW06CommitResponseLosses.get(room.id)?.state ?? "missing" });
       }
-      if (action === "arm-w05-play-commit-response-loss" || action === "w05-play-commit-response-loss-status") {
+      if (action === "arm-w05-play-commit-response-loss" || action === "w05-play-commit-response-loss-status"
+        || action === "release-w05-play-commit-response-loss") {
         if (!["localhost", "127.0.0.1", "::1", "[::1]"].includes(url.hostname)
-          || typeof body.roomUuid !== "string" || typeof body.code !== "string") {
+          || typeof body.roomUuid !== "string" || typeof body.code !== "string"
+          || typeof body.token !== "string" || !body.token
+          || (body.holdAfterCommit !== undefined && body.holdAfterCommit !== true)
+          || (body.consume !== undefined && body.consume !== true)) {
           return Response.json({ armed: false, state: "invalid_test_request" }, { status: 400 });
         }
         const code = body.code.trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 5);
-        const room = await env.DB.prepare(`SELECT id, phase, pending_json FROM rooms WHERE id = ? AND code = ? AND write_protocol = 1
-          AND test_room = 1 AND status = 'playing'`)
-          .bind(body.roomUuid, code).first<{ id: string; phase: string | null; pending_json: string | null }>();
+        const room = await env.DB.prepare(`SELECT r.id, r.phase, r.pending_json FROM rooms r
+          JOIN players p ON p.id = r.host_player_id AND p.room_id = r.id
+          WHERE r.id = ? AND r.code = ? AND r.write_protocol = 1 AND r.test_room = 1
+          AND r.status = 'playing' AND p.token_hash = ?`)
+          .bind(body.roomUuid, code, await localCanonicalTokenHash(body.token))
+          .first<{ id: string; phase: string | null; pending_json: string | null }>();
         if (!room) return Response.json({ armed: false, state: "room_not_eligible" }, { status: 409 });
         if (action === "arm-w05-play-commit-response-loss") {
           if (!room.phase?.startsWith("play") || room.pending_json !== null) {
@@ -561,10 +573,19 @@ const worker = {
           if (existing && existing.state !== "response_lost_after_commit") {
             return Response.json({ armed: false, state: "already_armed" }, { status: 409 });
           }
-          const injection: { roomId: string; state: "armed" | "response_lost_after_commit" } = {
-            roomId: room.id, state: "armed",
-          };
-          if (!armLocalCanonicalW05PlayCommitResponseLoss(room.id, () => {
+          const injection: LocalW05ResponseLoss = { roomId: room.id, state: "armed", released: false };
+          if (!armLocalCanonicalW05PlayCommitResponseLoss(room.id, async () => {
+            if (body.holdAfterCommit === true) {
+              injection.state = "committed_waiting";
+              const deadline = Date.now() + 15_000;
+              while (!injection.released && Date.now() < deadline) {
+                await new Promise<void>((resolve) => setTimeout(resolve, 20));
+              }
+              if (!injection.released) {
+                injection.state = "barrier_timeout";
+                return;
+              }
+            }
             injection.state = "response_lost_after_commit";
           })) return Response.json({ armed: false, state: "already_armed" }, { status: 409 });
           localW05PlayCommitResponseLosses.set(code, injection);
@@ -572,8 +593,14 @@ const worker = {
         }
         const injection = localW05PlayCommitResponseLosses.get(code);
         if (!injection || injection.roomId !== room.id) return Response.json({ state: "missing" }, { status: 404 });
-        localW05PlayCommitResponseLosses.delete(code);
-        clearLocalCanonicalJoinCommitResponseLoss(room.id);
+        if (action === "release-w05-play-commit-response-loss") {
+          injection.released = true;
+          return Response.json({ state: "release_requested" });
+        }
+        if (body.consume === true && injection.state !== "committed_waiting") {
+          localW05PlayCommitResponseLosses.delete(code);
+          clearLocalCanonicalJoinCommitResponseLoss(room.id);
+        }
         return Response.json({ state: injection.state });
       }
       if (action === "create-protected-lobby") {

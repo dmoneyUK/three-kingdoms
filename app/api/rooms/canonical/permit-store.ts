@@ -22,7 +22,7 @@ import { validateCanonicalSchema } from "./protocol";
 
 const localJoinCommitResponseLosses = new Map<string, () => void>();
 const localInitialDealCommitResponseLosses = new Map<string, () => void>();
-const localW05PlayCommitResponseLosses = new Map<string, () => void>();
+const localW05PlayCommitResponseLosses = new Map<string, () => void | Promise<void>>();
 const localW06CommitResponseLosses = new Map<string, () => void>();
 
 export function armLocalCanonicalW06CommitResponseLoss(roomUuid: string, onResponseLost: () => void): boolean {
@@ -46,7 +46,7 @@ export function armLocalCanonicalInitialDealCommitResponseLoss(roomUuid: string,
 }
 
 /** Arms only the trusted local Worker test seam to lose one committed W05 D1 response. */
-export function armLocalCanonicalW05PlayCommitResponseLoss(roomUuid: string, onResponseLost: () => void): boolean {
+export function armLocalCanonicalW05PlayCommitResponseLoss(roomUuid: string, onResponseLost: () => void | Promise<void>): boolean {
   if (!roomUuid || localW05PlayCommitResponseLosses.has(roomUuid)) return false;
   localW05PlayCommitResponseLosses.set(roomUuid, onResponseLost);
   return true;
@@ -318,7 +318,7 @@ export class CanonicalPermitStore {
         localInitialDealCommitResponseLosses.delete(plan.permit.roomUuid);
         localW05PlayCommitResponseLosses.delete(plan.permit.roomUuid);
         localW06CommitResponseLosses.delete(plan.permit.roomUuid);
-        onResponseLost();
+        await onResponseLost();
         throw new Error("local_test_d1_batch_response_lost_after_commit");
       }
       const row = permitRow(resultRows(results.at(-1) as D1Result<PermitDbRow> | undefined)[0]);
