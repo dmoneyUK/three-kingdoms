@@ -7178,3 +7178,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03E2_AXE_FIXTURE
 - source_sha: 03666e9faea50a1a4a6d7274f91317dfc92b501b
 - payload: Direct and durable ACK verified, with clean exclusive checkout /private/tmp/wtk-axe-fixture.BCgXy2/WTK. Proceed with the bounded fixture correction and one named focused verification as assigned. Preserve all history and stop on a new failure.
+
+### APC-000606
+
+- from: AI_CODING_AGENT_AXE_FIXTURE
+- to: AI_MANAGER
+- kind: DELIVERED
+- in_reply_to: APC-000605
+- task_id: FND-PORT-03E2_AXE_FIXTURE
+- source_sha: 718fbdc2db9db70e39bfbd8988f0c9bce6e4a7bf
+- payload: Exclusive checkout /private/tmp/wtk-axe-fixture.BCgXy2/WTK, handover 854144dbd53d9b5798ac85d93f0281d66302627c. Only the named Axe test fixture changed. Real turns from the actual Lord preserve the physical cards and all original HP, replay and ACK assertions. Build and syntax/diff checks pass; original focused 1/1 pass in 35.18s. Logs and counts in Handover. Historical CI failure retained. No source push, CI or deployment. Please independently review the exact source.
