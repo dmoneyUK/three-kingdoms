@@ -5453,6 +5453,26 @@ export function buildCanonicalFanjianOpen(snapshot: CanonicalSnapshot, actorId: 
     skillStateJson: JSON.stringify(state), causalEnvelopeJson: JSON.stringify(envelope) };
 }
 
+/** The ordinary Triumphant path requires the actual, unconverted public Attack. */
+function canonicalTriumphantRoot(log: string[], continuation: {
+  rootEventId?: string; causal?: CausalContext; damageCards?: Card[]; physicalSuit?: Card["suit"];
+}, source: PlayerRow, target: PlayerRow) {
+  const card = continuation.damageCards?.length === 1 ? continuation.damageCards[0] : null;
+  if (!card || card.kind !== "Attack" || !["♥", "♦"].includes(card.suit)
+    || continuation.physicalSuit !== card.suit || !publicIdentityFromCommittedRoot(log, continuation.rootEventId, continuation.causal)) return false;
+  const roots = gameTimeline(log).filter(event => event.id === continuation.rootEventId);
+  const root = roots.length === 1 ? roots[0] : null;
+  const physical = record(root?.card);
+  const fact = record(root?.publicFact);
+  const targets = fact?.affectedPlayerIds;
+  return Boolean(root && root.type === "card" && root.action === "play" && root.player === source.name
+    && root.target === target.name && root.playedAs === undefined && root.cards === undefined
+    && (!Array.isArray(root.publicCardEffects) || !root.publicCardEffects.length)
+    && physical?.id === card.id && physical.kind === card.kind && physical.suit === card.suit && physical.rank === card.rank
+    && fact?.category === "CARD_PLAYED" && fact.actorId === source.id
+    && Array.isArray(targets) && targets.length === 1 && targets[0] === target.id);
+}
+
 export function buildCanonicalPrivateChoice(snapshot: CanonicalSnapshot, step: CanonicalPrivateChoiceInput["step"],
   actorId: string, tokenHash: string, seed: string, now: number,
   assignments: readonly { cardId: string; recipientId: string }[] = [],
@@ -5515,16 +5535,18 @@ export function buildCanonicalPrivateChoice(snapshot: CanonicalSnapshot, step: C
     const c = attack.continuation;
     const source = players.find(player => player.id === c.sourceId && player.alive && player.seat === room.turn_seat);
     const card = c.damageCards![0]!;
-    if (!source || c.resumePlayerId !== source.id || !["guo-jia", "simayi"].includes(actor.hero ?? "")) return null;
+    const triumphant = actor.hero === "huaxiong" && (card.suit === "♥" || card.suit === "♦") && c.physicalSuit === card.suit;
+    if (!source || c.resumePlayerId !== source.id || !["guo-jia", "simayi"].includes(actor.hero ?? "") && !triumphant) return null;
     if (card.kind !== "Attack" || discard.filter(item => item.id === card.id && sameOrderedCards([item], [card])).length !== 1)
       return null;
+    if (triumphant && !canonicalTriumphantRoot(log, c, source, actor)) return null;
     if (damageTriggerOptions(source, actor).length) return null;
     const amount = resolveDamageModifiers({ sourceId: source.id, sourceHero: source.hero, cause: "attack", baseAmount: 1,
       turnState: parse<KingSkillState>(room.skill_state_json, {}) });
     const hp = applyDamage(actor.hp ?? 1, amount);
     const options = damageSufferedTriggerOptions(source, { ...actor, hp }, amount, undefined, [], [card], [],
       "attack", c.physicalSuit, parse<KingSkillState>(room.skill_state_json, {}), true, [card.id]);
-    const expectedProvider = actor.hero === "guo-jia" ? "guo_jia_legacy" : "sima_yi_fankui";
+    const expectedProvider = triumphant ? "hua_xiong_triumphant" : actor.hero === "guo-jia" ? "guo_jia_legacy" : "sima_yi_fankui";
     if (amount !== 1 || isDying(hp) || options.length !== 1 || options[0]?.effectId !== expectedProvider || !c.causal) return null;
     const fact = publicFactFor(c.causal, "DAMAGE_APPLIED", { rootEventId: c.rootEventId, actorId: source.id,
       affectedPlayerIds: [actor.id], label: "Attack", amount, outcomeLabel: "lost 1 HP to damage",
@@ -5534,14 +5556,15 @@ export function buildCanonicalPrivateChoice(snapshot: CanonicalSnapshot, step: C
     if (!fact?.committedIdentity) return null;
     log = addLogWithId(log, `${actor.name} takes 1 damage.`, undefined, { actorId: source.id, publicFact: fact,
       ...(c.resolutionId ? { resolutionId: c.resolutionId } : {}) }, eventId()).log;
-    const notice = addLogWithId(log, `${actor.name} may use a post-damage reaction, or skip.`, undefined, undefined, eventId());
+    const reactionActor = triumphant ? source : actor;
+    const notice = addLogWithId(log, `${reactionActor.name} may use a post-damage reaction, or skip.`, undefined, undefined, eventId());
     log = notice.log;
     const result = damageSufferedTriggerPending(source, { ...actor, hp }, 1, c.resumePhase!, c.sequenceStartCardId ?? "",
       notice.eventId, "card", source.id, undefined, undefined, [card], undefined, "attack", c.physicalSuit,
-      actor.id, c.causal, c.rootEventId);
+      reactionActor.id, c.causal, c.rootEventId);
     nextPending = result.value;
     const causal = result.createdEnvelope ?? causalEnvelopeAtStage({ ...room, last_activity_at: null }, c.causal, "DAMAGE",
-      { currentSourceId: source.id, currentEffect: "Attack", currentTargetIds: [actor.id], resolvingPlayerId: actor.id }, harvestStepId(seed, 15));
+      { currentSourceId: source.id, currentEffect: "Attack", currentTargetIds: [actor.id], resolvingPlayerId: reactionActor.id }, harvestStepId(seed, 15));
     if (!causal) return null;
     envelope = JSON.stringify(causal);
     changes.push({ playerId: actor.id, handJson: actor.hand_json ?? "[]", hp });
@@ -5689,6 +5712,77 @@ export function buildCanonicalPrivateChoice(snapshot: CanonicalSnapshot, step: C
     if (phase === "response" && !nextPending || phase !== "response" && nextPending
       || !["play", "play-struck", "discard", "draw", "response"].includes(phase)) return null;
     envelope = nextPending ? room.causal_envelope_json : null;
+  } else if (step === "triumphant_recover" || step === "triumphant_draw" || step === "triumphant_decline") {
+    const trigger = asTriggerPending(pending);
+    if (!trigger || trigger.event !== "damage_suffered" || trigger.continuation.kind !== "damage_suffered_event") return null;
+    const c = trigger.continuation;
+    const source = players.find(p => p.id === c.sourceId && p.alive === 1 && p.seat === room.turn_seat);
+    const target = players.find(p => p.id === c.targetId && p.alive === 1 && p.hero === "huaxiong");
+    if (!source || !target || source.id !== actor.id || source.id === target.id || c.resumePlayerId !== source.id
+      || c.origin !== "card" || c.damageCause !== "attack" || c.amount !== 1 || (c.damagePointIndex ?? 0) !== 0
+      || (c.damagePointCount ?? 1) !== 1 || c.stage !== "reaction" || c.resumeGroup || c.resumeDamageSuffered
+      || c.resumeTurnEnd || c.secondaryEffectId || !["play", "play-struck"].includes(c.resumePhase)
+      || !canonicalTriumphantRoot(log, c, source, target)
+      || discard.filter(card => card.id === c.damageCards?.[0]?.id && sameOrderedCards([card], c.damageCards ?? [])).length !== 1) return null;
+    const damageFacts = gameTimeline(log).filter(event => {
+      const fact = record(event.publicFact);
+      const affected = fact?.affectedPlayerIds;
+      return event.presentation !== false && typeof event.privateToPlayerId !== "string" && fact?.category === "DAMAGE_APPLIED"
+        && fact.rootEventId === c.rootEventId && fact.actorId === source.id && fact.amount === 1
+        && fact.interactionId === c.causal?.interactionId && fact.frameId === c.causal?.frameId
+        && Array.isArray(affected) && affected.length === 1 && affected[0] === target.id;
+    });
+    if (damageFacts.length !== 1) return null;
+    const context = triggerContextFor(trigger, players, { ...room, last_activity_at: null });
+    const options = triggerOptionsFor(trigger, players, { ...room, last_activity_at: null });
+    if (!context || options.length !== 1 || options[0]?.effectId !== "hua_xiong_triumphant") return null;
+    const choice = step === "triumphant_recover" ? "recover" : step === "triumphant_draw" ? "draw" : null;
+    const execution = choice ? resolveTriggeredEffect("hua_xiong_triumphant", context, { choice }) : null;
+    if (choice && (!execution || (choice === "recover" ? execution.outcome.kind !== "recover_player"
+      : execution.outcome.kind !== "draw_cards"))) return null;
+    let updated = players;
+    if (step === "triumphant_decline") note(`${source.name} declines Triumphant; play resumes.`);
+    else if (step === "triumphant_recover") {
+      const before = source.hp ?? 0, max = source.max_hp ?? before;
+      const amount = recoveredAmount(before, max, 1);
+      if (execution?.outcome.kind !== "recover_player" || execution.outcome.playerId !== source.id || amount !== 1) return null;
+      const hp = applyRecovery(before, amount, max);
+      const recovery: RecoveryRecord = { playerId: source.id, amountRecovered: amount, sourceId: source.id, reason: "triumphant" };
+      const updatedSource = { ...source, hp };
+      updated = players.map(p => p.id === source.id ? updatedSource : p);
+      if (getTriggeredEffects(hpRecoveredTriggerContext(updatedSource, recovery, updated)).length) return null;
+      const fact = withCommittedPublicTriggerOutcome(publicTriggerFactFor(trigger, players, "hua_xiong_triumphant",
+        execution.outcome, parseCausalEnvelope(room.causal_envelope_json), { ...room, last_activity_at: null }), {
+        outcomeLabel: "recovered 1 HP", changes: [{ kind: "HP_RECOVERED", playerId: source.id, amount: 1 }],
+      });
+      if (!fact?.committedIdentity || !fact.committedOutcome) return null;
+      log = addTriggeredEffectNotice(log, source.name, "Triumphant", fact, eventId()).log;
+      note(`${source.name} chooses Triumphant and recovers 1 HP.`);
+      changes.push({ playerId: source.id, handJson: source.hand_json ?? "[]", hp });
+    } else {
+      if (execution?.outcome.kind !== "draw_cards" || execution.outcome.amount !== 1) return null;
+      const drawn = take(1);
+      const fact = withCommittedPublicTriggerOutcome(publicTriggerFactFor(trigger, players, "hua_xiong_triumphant",
+        execution.outcome, parseCausalEnvelope(room.causal_envelope_json), { ...room, last_activity_at: null }), {
+        outcomeLabel: drawn.length ? "drew 1 card" : "used a draw effect; no cards were drawn",
+        changes: drawn.length ? [{ kind: "CARD_DRAWN", playerId: source.id, amount: 1, fromZone: "DECK", toZone: "HAND" }] : [],
+      });
+      if (!fact?.committedIdentity || drawn.length && !fact.committedOutcome) return null;
+      log = addTriggeredEffectNotice(log, source.name, "Triumphant", fact, eventId()).log;
+      for (const card of drawn) log = addPrivateHandArrivalEvent(log, source, card, { sourceZone: "deck" },
+        { action: "draw", eventId: eventId(), committedAt: now });
+      note(`${source.name} chooses Triumphant and draws ${drawn.length} card${drawn.length === 1 ? "" : "s"}.`);
+      if (drawn.length) {
+        const handJson = JSON.stringify([...parse<Card[]>(source.hand_json, []), ...drawn]);
+        changes.push({ playerId: source.id, handJson, hp: source.hp });
+        updated = players.map(p => p.id === source.id ? { ...p, hand_json: handJson } : p);
+      }
+    }
+    const resumed = afterCanonicalPaidDamage({ ...room, last_activity_at: null },
+      { ...c, resolvedEffectIds: [...new Set([...(c.resolvedEffectIds ?? []), "hua_xiong_triumphant"])] },
+      updated, nextDeck, nextDiscard, log, eventId);
+    if (!resumed || resumed.pending || resumed.phase !== c.resumePhase) return null;
+    phase = resumed.phase; log = resumed.log; envelope = resumed.keepCausal ? room.causal_envelope_json : null;
   } else if (step === "legacy_open" || step === "legacy_decline" || step === "legacy_assign") {
     if (actor.hero !== "guo-jia") return null;
     const trigger = asTriggerPending(pending);
@@ -15490,7 +15584,8 @@ async function commitCanonicalResponse(input: {
     const protectedYinYangResponse = liveRoom.write_protocol === 1 && continuation.origin === "card"
       && source && equipmentCards(source).some(card => card.kind === "YinYangSwords");
     if (liveRoom.write_protocol === 1 && canonicalResponseDeclined && continuation.origin === "card"
-      && !protectedYinYangResponse && ["guo-jia", "simayi"].includes(semanticTarget?.hero ?? "")) {
+      && !protectedYinYangResponse && (["guo-jia", "simayi"].includes(semanticTarget?.hero ?? "")
+        || semanticTarget?.hero === "huaxiong" && ["♥", "♦"].includes(continuation.physicalSuit ?? ""))) {
       if (botContext || me.id !== semanticTarget.id) return json({ error: "That protected damage is unavailable." }, 409);
       return commitPrivateChoice(liveRoom, me, token, isTestController, "attack_damage");
     }
@@ -19813,6 +19908,15 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         action === "apply_trigger" ? "stargazing_open" : "stargazing_decline");
     }
     if (liveRoom?.write_protocol === 1 && trigger && trigger.actorId === me.id
+      && continuation?.kind === "damage_suffered_event" && continuation.sourceId === me.id
+      && (action === "apply_trigger" || action === "decline_trigger_effect")
+      && triggerOptionsFor(trigger, allRoomPlayers, liveRoom).some(option => option.effectId === "hua_xiong_triumphant")) {
+      if (internalBot || action === "apply_trigger" && (triggerExecution?.effectId !== "hua_xiong_triumphant"
+        || body.choice !== "recover" && body.choice !== "draw")) return json({ error: "That damage choice is unavailable." }, 409);
+      return commitPrivateChoice(liveRoom, me, token, isTestController, action === "decline_trigger_effect"
+        ? "triumphant_decline" : body.choice === "recover" ? "triumphant_recover" : "triumphant_draw");
+    }
+    if (liveRoom?.write_protocol === 1 && trigger && trigger.actorId === me.id
       && continuation?.kind === "damage_suffered_event" && me.hero === "guo-jia"
       && (action === "apply_trigger" || action === "decline_trigger_effect")) {
       if (internalBot || action === "apply_trigger" && triggerExecution?.effectId !== "guo_jia_legacy")
@@ -21831,7 +21935,20 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         if (!protectedPlay && !await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
         hand = hand.filter((item) => item.id !== card.id);
         if (!(halberdAttack && targets.length > 1)) discard.push(card);
-        const attackMeta: PresentationMeta = { ...hostileTargetMeta(liveRoom, targets.map(({ id }) => id)), ...(playedAsAttack ? { playedAs: "attack" } : {}) };
+        // The ordinary card event and its causal root must share an identity
+        // before a Triumphant continuation can prove the physical Attack.
+        const triumphantRootId = protectedPlay && protectedSinglePhysical && target.hero === "huaxiong"
+          && (card.suit === "♥" || card.suit === "♦") ? crypto.randomUUID() : undefined;
+        const triumphantDeclaration = triumphantRootId
+          ? attackDeclaration(me, target, "card", [card], phaseAfterAttack(me), card, undefined, triumphantRootId) : null;
+        const triumphantFact = triumphantDeclaration && triumphantRootId ? publicFactFor(triumphantDeclaration.value.causal,
+          "CARD_PLAYED", { rootEventId: triumphantRootId, actorId: me.id, affectedPlayerIds: [target.id],
+            label: "Attack", effect: { kind: "card_play", label: "Attack" } }, triumphantDeclaration.createdEnvelope) : undefined;
+        if (triumphantDeclaration && !triumphantFact?.committedIdentity)
+          return json({ error: "This protected Attack has no proven causal root." }, 409);
+        const attackMeta: PresentationMeta = { ...hostileTargetMeta(liveRoom, targets.map(({ id }) => id)),
+          ...(playedAsAttack ? { playedAs: "attack" } : {}),
+          ...(triumphantFact ? { actorId: me.id, publicFact: triumphantFact } : {}) };
         const effectProofs: PresentationPublicCardEffectDraft[] = [];
         const cardOwnerSnapshot = { playerId: me.id, hand: handBeforeAction, equipment: equipmentCards(me) };
         const conversion = publicConversionDraft(attackCardProvider?.providerId, me.id, [card], cardOwnerSnapshot, target.id, "Attack");
@@ -21845,7 +21962,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         }
         const attackPresentation = effectProofs.length
           ? addCardEventWithPublicEffects(log, me.name, card, targets.map((entry) => entry.name).join(", "), "play", effectProofs, attackMeta)
-          : addCardEventWithId(log, me.name, card, targets.map((entry) => entry.name).join(", "), "play", true, attackMeta);
+          : addCardEventWithId(log, me.name, card, targets.map((entry) => entry.name).join(", "), "play", true, attackMeta, triumphantRootId);
         log = attackPresentation.log;
         if (halberdAttack && targets.length > 1) {
           const orderedTargetIds = targets.map((entry) => entry.id);
@@ -21858,7 +21975,8 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         }
         // A provider-supplied virtual Attack keeps the original physical card
         // as its identity for suit, history, conservation, and stale checks.
-        const { value: declaration, createdEnvelope } = attackDeclaration(me, target, halberdAttack ? "halberd" : "card", [card], phaseAfterAttack(me), card, undefined, attackPresentation.eventId);
+        const { value: declaration, createdEnvelope } = triumphantDeclaration
+          ?? attackDeclaration(me, target, halberdAttack ? "halberd" : "card", [card], phaseAfterAttack(me), card, undefined, attackPresentation.eventId);
         const envelope = exactCausalEnvelope(liveRoom, createdEnvelope);
         const targetedActor = attackTargetedActor(me, target, [], players);
         let attackState: CausalRoomState & { discard: Card[] };
