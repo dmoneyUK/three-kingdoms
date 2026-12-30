@@ -806,69 +806,6 @@ test("R01 actual local Worker start automatically delivers Queue tickets and dur
     pendingWork: latest.data.work.pendingCount, claimedWork: latest.data.work.claimedCount }));
 });
 
-function summarizeC07DeadlineWork(roomId, deadlineAt) {
-  // Read a bounded slice after failure, before cleanup. Only the first three
-  // revision components leave SQLite, and only validated aggregates leave here.
-  const rows = JSON.parse(query(`WITH bounded AS (
-    SELECT status, created_at, available_at, updated_at,
-      CASE WHEN instr(action_revision, '|') > 0 THEN substr(action_revision, 1, instr(action_revision, '|') - 1) END AS room_status,
-      CASE WHEN instr(action_revision, '|') > 0 THEN substr(action_revision, instr(action_revision, '|') + 1) END AS remainder
-    FROM bot_work WHERE room_id = ${quote(roomId)} ORDER BY created_at DESC LIMIT 513
-  ), parts AS (
-    SELECT status, created_at, available_at, updated_at, room_status,
-      CASE WHEN instr(remainder, '|') > 0 THEN substr(remainder, 1, instr(remainder, '|') - 1) END AS phase,
-      CASE WHEN instr(remainder, '|') > 0 THEN substr(remainder, instr(remainder, '|') + 1) END AS epoch_tail
-    FROM bounded
-  ), fields AS (
-    SELECT status, created_at, available_at, updated_at, room_status, phase,
-      CASE WHEN instr(epoch_tail, '|') > 0 THEN substr(epoch_tail, 1, instr(epoch_tail, '|') - 1) END AS epoch
-    FROM parts
-  ) SELECT json_group_array(json_object(
-    'roomStatus', CASE WHEN length(room_status) <= 8 THEN room_status END,
-    'phase', CASE WHEN length(phase) <= 32 THEN phase END,
-    'epoch', CASE WHEN length(epoch) BETWEEN 1 AND 9 THEN epoch END,
-    'status', CASE WHEN length(status) <= 24 THEN status END,
-    'created', created_at, 'available', available_at, 'updated', updated_at)) FROM fields`));
-  const readFinishedAt = Date.now();
-  const clockConsistent = Number.isSafeInteger(readFinishedAt) && Number.isSafeInteger(deadlineAt) && readFinishedAt >= deadlineAt;
-  const statuses = new Set(["pending", "claimed", "consumed", "waiting_for_human", "unsupported", "stale", "failed"]);
-  const phases = new Set(["draw", "draw-skip-play", "draw-skip-draw", "draw-skip-play-skip-draw", "play", "play-struck",
-    "response", "dying", "resolving", "discard", "finished"]);
-  const groups = new Map();
-  let unclassifiedRows = 0;
-  const extend = (range, value) => range ? { min: Math.min(range.min, value), max: Math.max(range.max, value) }
-    : { min: value, max: value };
-  const timestamp = (value) => Number.isSafeInteger(value) && value >= 0;
-  for (const row of rows.slice(0, 512)) {
-    const epoch = typeof row.epoch === "string" && /^(0|[1-9]\d{0,8})$/.test(row.epoch) ? Number(row.epoch) : null;
-    const phase = row.roomStatus === "heroes" && row.phase === "" ? "none" : row.phase;
-    if (epoch === null || !statuses.has(row.status) || (row.roomStatus === "heroes"
-      ? !(phase === "none" || phase === "heroes") : row.roomStatus !== "playing" || epoch < 1 || !phases.has(phase))) {
-      unclassifiedRows++;
-      continue;
-    }
-    const key = JSON.stringify([row.roomStatus, epoch, phase, row.status]);
-    const group = groups.get(key) ?? { roomStatus: row.roomStatus, epoch, phase, status: row.status, count: 0,
-      timingUnavailable: 0, createdAgeMs: null, lastUpdateAgeMs: null, availableOffsetMs: null };
-    group.count++;
-    // created_at is insertion time, updated_at is the last row mutation (which
-    // may be a lease/budget update), and available_at may be rescheduled.
-    // These snapshot offsets are not dispatch, queue, or D1 latency measurements.
-    if (clockConsistent && timestamp(row.created) && timestamp(row.updated) && timestamp(row.available)
-      && row.created <= row.updated && row.updated <= readFinishedAt && row.available >= row.created) {
-      group.createdAgeMs = extend(group.createdAgeMs, readFinishedAt - row.created);
-      group.lastUpdateAgeMs = extend(group.lastUpdateAgeMs, readFinishedAt - row.updated);
-      group.availableOffsetMs = extend(group.availableOffsetMs, row.available - readFinishedAt);
-    } else group.timingUnavailable++;
-    groups.set(key, group);
-  }
-  const ordered = [...groups.values()].sort((a, b) => a.epoch - b.epoch || a.phase.localeCompare(b.phase)
-    || a.status.localeCompare(b.status));
-  return { availability: "post_deadline_snapshot", readFinishedAfterDeadlineMs: clockConsistent ? readFinishedAt - deadlineAt : null,
-    inspectedRows: Math.min(rows.length, 512), truncated: rows.length > 512, unclassifiedRows,
-    omittedGroups: Math.max(0, ordered.length - 48), groups: ordered.slice(0, 48) };
-}
-
 test("C07/D64 local headless smoke reaches four epochs and fifteen revisions on the automatic real Queue runtime", { timeout: 20_000 }, async () => {
   const startedAt = Date.now();
   let result;
@@ -889,8 +826,6 @@ test("C07/D64 local headless smoke reaches four epochs and fifteen revisions on 
             FROM rooms AS r WHERE r.id = ${quote(roomId)}`));
           deadlineEvidence = { availability: "local_snapshot", ...persisted,
             readStartedAfterDeadlineMs: readStartedAt - deadlineAt, readFinishedAfterDeadlineMs: Date.now() - deadlineAt };
-          try { deadlineEvidence.work = summarizeC07DeadlineWork(roomId, deadlineAt); }
-          catch { deadlineEvidence.work = { availability: "unavailable" }; }
         } catch { deadlineEvidence = { availability: "unavailable" }; }
       },
       onRoomCreated: ({ roomId }) => {
