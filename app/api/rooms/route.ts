@@ -65,6 +65,7 @@ import { executeCanonicalHeroStart, executeCanonicalHeroChoice, executeCanonical
 import { executeCanonicalDrawTransition } from "./canonical/draw";
 import { executeCanonicalPlayTransition } from "./canonical/play";
 import { readCanonicalRecovery, readCanonicalRecoveryChoice, planCanonicalRecoveryTraversal, canonicalRecoveryAuthority, suspendCanonicalRecovery } from "./canonical/operations/recovery";
+import { readCanonicalOathWindow } from "./canonical/operations/oath";
 import { readCanonicalKirin } from "./canonical/operations/attack-reactions";
 import { isCanonicalPaidReactionWait, selectCanonicalRetaliationCard } from "./canonical/operations/paid-reactions";
 import { readCanonicalFrostSword, selectCanonicalFrostSwordCards, FROST_SWORD_PROVIDER } from "./canonical/operations/frost-sword";
@@ -13705,6 +13706,71 @@ export function buildCanonicalHarvestStep(snapshot: CanonicalSnapshot, step: "ch
 }
 
 /** Settles the current real Negation window without spending or inventing a pool card. */
+/** Settle the paid Oath and all actual HP changes in the same W09 batch.
+ * The private recovery checkpoint only traverses already-published results. */
+export function buildCanonicalOathNegationSettlement(snapshot: CanonicalSnapshot, continuation: NegationContinuation,
+  windowId: string, claimId: string, now: number): CanonicalW09WindowSettleInput | null {
+  const proof = readCanonicalOathWindow(snapshot, continuation);
+  if (!proof || !Number.isSafeInteger(now) || now < 0) return null;
+  const { source, envelope, causal } = proof;
+  const log = parse<string[]>(snapshot.room.log_json, []);
+  if (!harvestStepIdsAvailable(log, claimId, 12) || gameTimeline(log).some(event => event.id === claimId)) return null;
+  const base = { kind: "w09_window_settle" as const, windowId, claimId, now,
+    transitionKind: "negation_no_winner" as const, deckJson: snapshot.room.deck_json,
+    discardJson: snapshot.room.discard_json, skillStateJson: snapshot.room.skill_state_json };
+  if (continuation.negated) {
+    const cancelled = addLogWithId(log, `${continuation.cardName}'s effect is cancelled by Negation.`, undefined,
+      { resolutionId: continuation.rootResolutionId, importance: "essential", finalResult: true,
+        actorId: continuation.latestNegationPlayerId ?? source.id, rootEventId: continuation.rootEventId,
+        effect: { kind: "cancel_effect", label: continuation.cardName } }, claimId);
+    return { ...base, phase: continuation.resumePhase, pendingJson: null, logJson: JSON.stringify(cancelled.log),
+      causalEnvelopeJson: null, playerChanges: [] };
+  }
+  const recipients = new Set(oathRecipientIds(snapshot.players.map(player => ({
+    id: player.id, alive: player.alive === 1, hp: player.hp, maxHp: player.max_hp,
+  }))));
+  const wounded = snapshot.players.filter(player => recipients.has(player.id));
+  const records: RecoveryRecord[] = wounded.map(player => ({
+    playerId: player.id, amountRecovered: recoveredAmount(player.hp!, player.max_hp!, 1),
+    sourceId: source.id, reason: "oath", publicOutcomeEventId: claimId, causal,
+  }));
+  if (records.some(record => record.amountRecovered !== 1)) return null;
+  if (!records.length) {
+    const result = addLogWithId(log, "No character is wounded, so nobody recovers HP.", undefined,
+      { resolutionId: continuation.rootResolutionId, importance: "essential", finalResult: true,
+        actorId: source.id }, claimId);
+    return { ...base, phase: continuation.resumePhase, pendingJson: null, logJson: JSON.stringify(result.log),
+      causalEnvelopeJson: null, playerChanges: [] };
+  }
+  const label = cardDefinition("Oath").name;
+  const fact = publicFactFor(causal, "EFFECT_APPLIED", {
+    rootEventId: continuation.rootEventId, actorId: source.id, affectedPlayerIds: records.map(record => record.playerId),
+    label, outcomeLabel: "Oath recovery settled",
+    committedOutcome: { source: { kind: "card", label }, changes: records.map(record => ({
+      kind: "HP_RECOVERED" as const, playerId: record.playerId, amount: record.amountRecovered,
+    })) },
+  }, envelope);
+  if (!fact?.committedIdentity || !fact.committedOutcome) return null;
+  const result = addLogWithId(log, `${wounded.map(player => player.name).join(", ")} recovered 1 HP.`, undefined,
+    { resolutionId: continuation.rootResolutionId, importance: "essential", finalResult: true,
+      actorId: source.id, publicFact: fact }, claimId);
+  const checkpoint: PaidCheckpoint = { kind: "canonical_paid_checkpoint", version: 1,
+    id: harvestStepId(claimId, 12), roomUuid: snapshot.room.id, turnEpoch: snapshot.room.turn_epoch,
+    turnSeat: snapshot.room.turn_seat!, rootEventId: continuation.rootEventId!, paidEventId: claimId,
+    stage: "recovery", task: { records, resolvedEffectIds: [],
+      resume: { kind: "phase", phase: continuation.resumePhase, playerId: source.id } } };
+  const changes = wounded.map(player => ({ playerId: player.id, hp: player.hp! + 1 }));
+  const pendingJson = JSON.stringify(checkpoint), logJson = JSON.stringify(result.log);
+  const projected = { ...snapshot, submissions: [], room: { ...snapshot.room, phase: "resolving",
+    pending_json: pendingJson, log_json: logJson }, players: snapshot.players.map(player => {
+      const change = changes.find(item => item.playerId === player.id);
+      return change ? { ...player, hp: change.hp } : player;
+    }) };
+  if (!readCanonicalRecovery(projected)) return null;
+  return { ...base, phase: "resolving", pendingJson, logJson,
+    causalEnvelopeJson: snapshot.room.causal_envelope_json, playerChanges: changes };
+}
+
 export function buildCanonicalHarvestNegationSettlement(snapshot: CanonicalSnapshot, continuation: NegationContinuation,
   windowId: string, claimId: string, now: number): CanonicalW09WindowSettleInput | null {
   const read = readCanonicalHarvestWindow(snapshot, continuation);
