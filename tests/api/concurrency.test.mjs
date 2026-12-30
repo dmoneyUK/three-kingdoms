@@ -5254,7 +5254,7 @@ registerProtectedRuntimeTest("FND-PORT-03D4B protected Eight Trigrams resolves r
   assert.equal(seen.size, 2, "both real Judgement colors were exercised");
 });
 
-async function openPrivateChoiceGame(lordHero, otherHero) {
+async function openPrivateChoiceGame(lordHero, otherHero, presetHands = null) {
   const created = await protectedRoomPost("create-protected-lobby", { hostName: "Private choices" }, { localCanonical: true });
   assert.equal(created.status, 201);
   const room = { code: created.data.room.code, token: created.data.token,
@@ -5262,7 +5262,7 @@ async function openPrivateChoiceGame(lordHero, otherHero) {
   assert.equal((await protectedRoomPost("add_test_players", { code: room.code, token: room.token, count: 3, name: "Private choices" })).status, 200);
   assert.equal((await protectedRoomPost("enable_test_room", { code: room.code, token: room.token })).status, 200);
   if (otherHero) {
-    const handsBySeat = Object.fromEntries(Array.from({ length: 4 }, (_, seat) => [seat, ["Attack", "Dodge", "Peach"]]));
+    const handsBySeat = presetHands ?? Object.fromEntries(Array.from({ length: 4 }, (_, seat) => [seat, ["Attack", "Dodge", "Peach"]]));
     assert.equal((await protectedRoomPost("configure_test_hands", { code: room.code, token: room.token,
       presetId: "custom", handsBySeat, expectedRevision: 0 })).status, 200);
   }
@@ -5272,7 +5272,7 @@ async function openPrivateChoiceGame(lordHero, otherHero) {
   room.lord = roster.find(player => player.role === "Lord");
   const ordered = [...roster.filter(player => player.seat >= room.lord.seat), ...roster.filter(player => player.seat < room.lord.seat)];
   room.other = otherHero ? ordered[1] : null;
-  const otherHeroes = ["guan-yu", "zhao-yun", "zhang-liao"];
+  const otherHeroes = ["guan-yu", "zhao-yun", "zhang-liao", "cao-cao"].filter(hero => hero !== lordHero && hero !== otherHero);
   const heroes = new Map([[room.lord.id, lordHero]]);
   if (room.other) heroes.set(room.other.id, otherHero);
   for (const player of roster) if (!heroes.has(player.id)) heroes.set(player.id, otherHeroes.shift());
@@ -5289,6 +5289,136 @@ function privateChoiceControl(room) {
     'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through)
     FROM canonical_room_control WHERE room_uuid=${quote(room.roomUuid)}`));
 }
+
+registerProtectedRuntimeTest("FND-PORT-04B2 protected turn reactions settle real cards and resume the next turn", {
+  timeout: 90_000,
+}, async () => {
+  const hands = (...kinds) => Object.fromEntries(Array.from({ length: 4 }, (_, seat) => [seat, kinds]));
+  const readRoom = room => JSON.parse(query(`SELECT json_object('phase',phase,'pending',json(pending_json),
+    'seat',turn_seat,'epoch',turn_epoch,'deck',json(deck_json),'discard',json(discard_json))
+    FROM rooms WHERE id=${quote(room.roomUuid)}`));
+  const readPlayer = id => JSON.parse(query(`SELECT json_object('hp',hp,'hand',json(hand_json),
+    'equipment',json(equipment_json)) FROM players WHERE id=${quote(id)}`));
+  const waitFor = async (room, predicate, label) => {
+    const until = Date.now() + 15_000;
+    let current;
+    do {
+      current = readRoom(room);
+      if (predicate(current)) return current;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    } while (Date.now() < until);
+    assert.fail(`${label}: phase=${current?.phase}, pending=${current?.pending?.kind ?? "none"}`);
+  };
+  const choice = (event, actor, stage) => current => current.phase === "response"
+    && current.pending?.kind === "trigger" && current.pending.event === event && current.pending.actorId === actor
+    && (stage === undefined || current.pending.continuation?.stage === stage);
+  const next = (room, epoch) => waitFor(room, current => current.seat === room.other.seat
+    && current.epoch === epoch + 1 && current.phase === "draw" && current.pending === null, "next living turn");
+  const act = async (action, room, actor, values) => {
+    const result = await protectedRoomActAs(action, room, actor, values);
+    assert.equal(result.status, 200, `${action} protected turn reaction`);
+  };
+  const assertSettled = async (room, before, delta) => {
+    const until = Date.now() + 15_000;
+    let after;
+    do {
+      after = privateChoiceControl(room);
+      if (Object.keys(before).every(key => after[key] === before[key] + delta)) return;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    } while (Date.now() < until);
+    const current = readRoom(room);
+    const phase = ["discard", "resolving", "response", "dying", "draw", "play", "play-struck", "finished"].includes(current.phase)
+      ? current.phase : "other";
+    const pending = current.pending === null ? "none" : ["trigger", "turn_end_checkpoint", "discard_turn_handoff",
+      "canonical_paid_checkpoint", "shared_response"].includes(current.pending?.kind) ? current.pending.kind : "other";
+    const last = JSON.parse(query(`SELECT json_object('kind',operation_kind,'state',state,'seq',sequence)
+      FROM canonical_write_permit WHERE room_uuid=${quote(room.roomUuid)} ORDER BY sequence DESC LIMIT 1`) || "null");
+    const permit = last ? { kind: ["f1.w13.discard_open", "f1.w13.discard_commit", "f1.w13.handoff_wait", "f1.w13.handoff_due",
+      "f1.w13.handoff_advance", "f1.w13.turn_reaction", "f1.w04.transition", "f1.w09.private_choice"].includes(last.kind) ? last.kind : "other",
+      state: ["registered", "committed", "no_effect", "sealed_uncommitted"].includes(last.state) ? last.state : "other",
+      seq: Number.isSafeInteger(last.seq) ? last.seq : null } : null;
+    assert.fail(`each committed step is acknowledged once: ${JSON.stringify({ before, after, delta, phase, pending, permit })}`);
+  };
+  const endWithDiscard = async room => {
+    await act("end_turn", room, room.lord.id);
+    await waitFor(room, current => current.phase === "discard" && current.pending === null, "ordinary Discard opens");
+    const player = readPlayer(room.lord.id);
+    const required = player.hand.length - player.hp;
+    assert.ok(required > 0, "the real hand exceeds the Discard limit");
+    const cards = player.hand.slice(0, required);
+    await act("discard_cards", room, room.lord.id, { cardIds: cards.map(card => card.id) });
+    return cards;
+  };
+
+  // A real equipped card forces a second, mandatory target-owned choice.
+  const weapons = ["GreenDragonBlade", "BlueSteelSword", "FrostSword", "RockCleavingAxe"];
+  const equippedHands = Object.fromEntries(weapons.map((weapon, seat) => [seat, ["Peach", weapon]]));
+  const equipped = await openPrivateChoiceGame("zhao-yun", "yue-jin", equippedHands);
+  await act("draw", equipped, equipped.lord.id);
+  const weapon = readPlayer(equipped.lord.id).hand.find(c => weapons.includes(c.kind));
+  const cost = readPlayer(equipped.other.id).hand.find(c => c.kind === "Peach");
+  assert.ok(weapon && cost);
+  await act("play_card", equipped, equipped.lord.id, { cardId: weapon.id });
+  const equippedBefore = privateChoiceControl(equipped), equippedTurn = readRoom(equipped), hp = readPlayer(equipped.lord.id).hp;
+  await act("end_turn", equipped, equipped.lord.id);
+  await waitFor(equipped, choice("turn_end", equipped.other.id, "activation"), "Dauntless activation");
+  await act("trigger", equipped, equipped.other.id, { providerId: "yue_jin_dauntless", cardId: cost.id });
+  await waitFor(equipped, choice("turn_end", equipped.lord.id, "equipment"), "mandatory Equipment choice");
+  assert.equal((await protectedRoomActAs("decline_trigger", equipped, equipped.lord.id)).status, 409);
+  await act("trigger", equipped, equipped.lord.id, { providerId: "yue_jin_dauntless", cardKeys: [weapon.id] });
+  const equippedDone = await next(equipped, equippedTurn.epoch);
+  assert.equal(readPlayer(equipped.lord.id).hp, hp, "discarding Equipment prevents damage");
+  for (const id of [cost.id, weapon.id]) assert.equal(equippedDone.discard.filter(c => c.id === id).length, 1);
+  assert.equal(Object.values(readPlayer(equipped.lord.id).equipment).some(c => c?.id === weapon.id), false);
+  await assertSettled(equipped, equippedBefore, 5);
+
+  // Without Equipment, the same physical Basic cost deals one real damage.
+  const bare = await openPrivateChoiceGame("zhao-yun", "yue-jin", hands("Peach"));
+  await act("draw", bare, bare.lord.id);
+  const bareCost = readPlayer(bare.other.id).hand.find(c => c.kind === "Peach");
+  assert.ok(bareCost);
+  const bareBefore = privateChoiceControl(bare), bareTurn = readRoom(bare), bareHp = readPlayer(bare.lord.id).hp;
+  const bareDiscard = await endWithDiscard(bare);
+  await waitFor(bare, choice("turn_end", bare.other.id, "activation"), "Dauntless without Equipment");
+  await act("trigger", bare, bare.other.id, { providerId: "yue_jin_dauntless", cardId: bareCost.id });
+  const bareDone = await next(bare, bareTurn.epoch);
+  assert.equal(readPlayer(bare.lord.id).hp, bareHp - 1);
+  assert.equal(bareDone.discard.filter(c => c.id === bareCost.id).length, 1);
+  for (const card of bareDiscard) assert.equal(bareDone.discard.filter(c => c.id === card.id).length, 1);
+  await assertSettled(bare, bareBefore, 7);
+
+  // Beauty draws the actual top card before the next turn begins.
+  const beauty = await openPrivateChoiceGame("diao-chan", "zhao-yun", hands("Peach"));
+  await act("draw", beauty, beauty.lord.id);
+  const beautyBefore = privateChoiceControl(beauty), beautyTurn = readRoom(beauty), top = beautyTurn.deck[0];
+  assert.ok(top);
+  const beautyDiscard = await endWithDiscard(beauty);
+  await waitFor(beauty, choice("turn_end", beauty.lord.id, "activation"), "Beauty opportunity");
+  await act("trigger", beauty, beauty.lord.id, { providerId: "diao_chan_beauty_outshining_moon" });
+  const beautyDone = await next(beauty, beautyTurn.epoch);
+  assert.equal(readPlayer(beauty.lord.id).hand.filter(c => c.id === top.id).length, 1);
+  for (const card of beautyDiscard) assert.equal(beautyDone.discard.filter(c => c.id === card.id).length, 1);
+  await assertSettled(beauty, beautyBefore, 7);
+
+  // Composure either skips Discard or leaves the ordinary physical discard.
+  for (const apply of [true, false]) {
+    const composure = await openPrivateChoiceGame("lü-meng", "zhao-yun", hands("Peach", "Dodge", "Attack"));
+    await act("draw", composure, composure.lord.id);
+    const turn = readRoom(composure), original = readPlayer(composure.lord.id);
+    assert.ok(original.hand.length > original.hp);
+    await act("end_turn", composure, composure.lord.id);
+    await waitFor(composure, choice("discard_phase", composure.lord.id), "Composure opportunity");
+    await act(apply ? "trigger" : "decline_trigger", composure, composure.lord.id,
+      apply ? { providerId: "lu_meng_keji" } : {});
+    if (!apply) {
+      await waitFor(composure, current => current.phase === "discard", "declined Composure enters Discard");
+      const cards = original.hand.slice(0, original.hand.length - original.hp).map(c => c.id);
+      await act("discard_cards", composure, composure.lord.id, { cardIds: cards });
+    }
+    await next(composure, turn.epoch);
+    assert.equal(readPlayer(composure.lord.id).hand.length, apply ? original.hand.length : original.hp);
+  }
+});
 
 registerProtectedRuntimeTest("FND-PORT-03F2A protected Legacy distributes actual cards after damage and resumes Play", { timeout: 90_000 }, async () => {
   const room = await openPrivateChoiceGame("cao-cao", "guo-jia");

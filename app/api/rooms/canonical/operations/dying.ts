@@ -6,6 +6,7 @@ import { sharedResponsePriority } from "../../../../../game/shared-response-stra
 import { SHARED_RESPONSE_WINDOW_MS } from "../../../../../game/shared-response-window";
 import { parseCausalEnvelope } from "../../../../../game/presentation-causality";
 import { borrowedSwordOriginProven } from "./borrowed-sword";
+import { cardDefinition } from "../../../../../game/cards";
 
 function ordinary(snapshot: CanonicalSnapshot) {
   const { room, protocol } = snapshot;
@@ -75,6 +76,7 @@ function provenFanjianDamage(snapshot: Pick<CanonicalSnapshot, "room" | "players
 }
 
 function directPending(snapshot: Pick<CanonicalSnapshot, "room" | "players">, pending: DyingPending, shared = false) {
+  if (pending.resumeTrigger?.resumeTurnEnd) return dauntlessPending(snapshot, pending, shared);
   const borrowed = pending.origin === "borrowed_sword" ? pending.borrowedSwordOrigin : null;
   const fanjian = shared && pending.origin === undefined && provenFanjianDamage(snapshot, pending);
   if (pending.kind !== "dying" || !shared && pending.sharedRescue || pending.resumePending || pending.resumeTrigger || pending.resumeEffect
@@ -121,6 +123,92 @@ function directPending(snapshot: Pick<CanonicalSnapshot, "room" | "players">, pe
     && source.id === pending.resumePlayerId && actor?.alive === 1
     && pending.remainingIds.every(id => players.some(p => p.id === id && p.alive === 1))
     && new Set([pending.actorId, ...pending.remainingIds]).size === 1 + pending.remainingIds.length);
+}
+
+function object(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+/** A paid Dauntless consequence is the only turn-end Dying path admitted here.
+ * The physical Basic cost and the published damage fact must belong to this frame. */
+function dauntlessPending(snapshot: Pick<CanonicalSnapshot, "room" | "players">, pending: DyingPending, shared: boolean) {
+  const damage = pending.resumeTrigger!, turn = damage.resumeTurnEnd!, { room, players } = snapshot;
+  const source = players.find(p => p.id === pending.sourceId && p.alive === 1 && p.hero === "yue-jin");
+  const target = players.find(p => p.id === pending.targetId && p.alive === 1 && p.seat === room.turn_seat);
+  const envelope = parseCausalEnvelope(room.causal_envelope_json), frame = envelope?.frames[0];
+  if (!source || !target || source.id === target.id || pending.actorId !== target.id || pending.remainingIds.length
+    || pending.resumePlayerId !== target.id || pending.resumePhase !== "resolving" || !pending.rootEventId
+    || pending.resumePending || pending.resumeEffect || !shared && pending.sharedRescue
+    || damage.kind !== "damage_suffered_event" || damage.sourceId !== source.id || damage.targetId !== target.id
+    || damage.amount !== 1 || damage.damagePointIndex !== 0 || damage.damagePointCount !== 1
+    || damage.resumePhase !== "resolving" || damage.resumePlayerId !== target.id || damage.rootEventId !== pending.rootEventId
+    || damage.stage !== "reaction" || damage.resumeGroup || damage.resumeDamageSuffered || damage.damageCards?.length
+    || damage.resolvedEffectIds?.length || damage.resolvedDamagePointEffectIds?.length || damage.secondaryEffectId
+    || turn.kind !== "turn_end_event" || turn.stage !== "activation" || turn.endingPlayerId !== target.id
+    || turn.endingSeat !== target.seat || turn.sourceId !== undefined || turn.targetId !== undefined
+    || !turn.resolvedEffectIds?.includes("yue_jin_dauntless")
+    || turn.resolvedEffectIds.some(id => !["yue_jin_dauntless", "diao_chan_beauty_outshining_moon"].includes(id))
+    || !pending.causal || !damage.causal || pending.causal.frameId !== damage.causal.frameId
+    || !envelope || envelope.frames.length !== 1 || !frame || frame.parentFrameId != null
+    || envelope.interactionId !== pending.causal.interactionId || envelope.activeFrameId !== pending.causal.frameId
+    || envelope.checkpoint.frameId !== frame.frameId || envelope.checkpoint.stage !== "DYING"
+    || frame.origin.originSourceId !== source.id || frame.origin.originEffect !== "dauntless"
+    || frame.origin.originalTargetIds.length !== 1 || frame.origin.originalTargetIds[0] !== target.id
+    || frame.current.currentSourceId !== source.id || frame.current.currentTargetIds.length !== 1
+    || frame.current.currentTargetIds[0] !== target.id || frame.current.resolvingPlayerId !== null) return false;
+  try {
+    const log: unknown = JSON.parse(room.log_json ?? "[]"), discard: unknown = JSON.parse(room.discard_json ?? "[]");
+    if (!Array.isArray(log) || !Array.isArray(discard)) return false;
+    const events = log.flatMap((line: unknown) => {
+      if (typeof line !== "string" || !/^@(event|card|cards):/.test(line)) return [];
+      try { const event = object(JSON.parse(line.slice(line.indexOf(":") + 1))); return event ? [event] : []; } catch { return []; }
+    });
+    const roots = events.filter(event => event.id === pending.rootEventId), root = roots[0];
+    const effects = Array.isArray(root?.publicCardEffects) ? root.publicCardEffects.map(object) : [];
+    const effect = effects[0], materials = Array.isArray(effect?.materials) ? effect.materials.map(object) : [];
+    const cards = Array.isArray(root?.cards) ? root.cards.map(object) : [];
+    if (roots.length !== 1 || root?.action !== "discard" || root.presentation === false || root.player !== source.name
+      || effects.length !== 1 || effect?.semantics !== "PROVEN" || effect.effectId !== "yue_jin_dauntless"
+      || effect.effectClass !== "COST" || effect.activationOwnerId !== source.id || effect.targetId !== target.id
+      || effect.eventId !== pending.rootEventId || materials.length !== 1 || materials[0]?.ownerId !== source.id
+      || materials[0]?.fromZone !== "HAND" || materials[0]?.toZone !== "DISCARD" || cards.length !== 1
+      || typeof cards[0]?.id !== "string" || materials[0]?.cardId !== cards[0].id
+      || cardDefinition(cards[0].kind as Parameters<typeof cardDefinition>[0]).category !== "basic"
+      || discard.filter(c => c?.id === cards[0]!.id && c.kind === cards[0]!.kind && c.suit === cards[0]!.suit && c.rank === cards[0]!.rank).length !== 1) return false;
+    const facts = events.map(event => object(event.publicFact)).filter(fact => fact?.category === "DAMAGE_APPLIED"
+      && fact.rootEventId === pending.rootEventId && fact.interactionId === pending.causal?.interactionId
+      && fact.frameId === pending.causal?.frameId && fact.actorId === source.id && fact.amount === 1
+      && Array.isArray(fact.affectedPlayerIds) && fact.affectedPlayerIds.length === 1 && fact.affectedPlayerIds[0] === target.id
+      && object(fact.committedIdentity)?.rootFrameId === frame.frameId);
+    const changes = object(facts[0]?.committedOutcome)?.changes;
+    if (facts.length !== 1 || !Array.isArray(changes) || changes.length !== 1
+      || object(changes[0])?.kind !== "DAMAGE_APPLIED" || object(changes[0])?.playerId !== target.id
+      || object(changes[0])?.amount !== 1) return false;
+    if (turn.discardHandoff) {
+      const h = turn.discardHandoff, matches = events.filter(e => e.id === h.eventId);
+      const event = matches[0], context = object(event?.publicDiscardContext);
+      const transitions = Array.isArray(event?.publicZoneTransitions) ? event.publicZoneTransitions.map(object) : [];
+      const held = Array.isArray(event?.cards) ? event.cards.map(object) : [];
+      if (matches.length !== 1 || h.actorId !== target.id || !Number.isSafeInteger(h.cardCount) || h.cardCount < 1
+        || !Number.isSafeInteger(h.deadline) || h.deadline < 1 || event?.action !== "discard" || event.presentation === false
+        || event.actorId !== target.id || context?.semantics !== "PROVEN" || context.eventId !== h.eventId
+        || context.mode !== "self" || context.activationOwnerId !== target.id || object(context.source)?.kind !== "phase"
+        || object(context.source)?.label !== "Discard phase" || held.length !== h.cardCount || transitions.length !== held.length
+        || new Set(held.map(c => c?.id)).size !== held.length || held.some((c, i) => {
+          const t = transitions[i], from = object(t?.from), to = object(t?.to);
+          return !c || typeof c.id !== "string" || t?.semantics !== "PROVEN" || t.visibility !== "PUBLIC"
+            || t.eventId !== h.eventId || t.sourceEventId !== h.eventId || t.rootEventId !== h.eventId || t.physicalCardId !== c.id
+            || from?.zone !== "HAND" || from.ownerId !== target.id || to?.zone !== "DISCARD" || to.ownerId !== null
+            || discard.filter(d => d?.id === c.id && d.kind === c.kind && d.suit === c.suit && d.rank === c.rank).length !== 1;
+        })) return false;
+    }
+    return true;
+  } catch { return false; }
+}
+
+/** Used by the claimed rescue planner after its independent lease validation. */
+export function isCanonicalTurnEndDying(snapshot: Pick<CanonicalSnapshot, "room" | "players">, pending: DyingPending) {
+  return Boolean(pending.resumeTrigger?.resumeTurnEnd && dauntlessPending(snapshot, pending, true));
 }
 
 /** The same narrow predicate is used for writer snapshots and an authorized full read. */

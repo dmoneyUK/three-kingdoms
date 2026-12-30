@@ -1,4 +1,5 @@
 import type { Room } from "./room-contracts";
+import { isProvenBorrowedSwordAttackFollowUp } from "./borrowed-sword-follow-up";
 import type { LocalAxeReadIntent, LocalBorrowedSwordReadIntent, LocalTargetPublicReadIntent, RoomSessionView } from "./room-command-gateway";
 import { PRIVATE_HAND_REVEAL_DURATION_MS } from "../../game/private-hand.js";
 import { privateProofWindowContains } from "../../game/room-safety.js";
@@ -6,6 +7,101 @@ import { cardDefinition } from "../../game/cards";
 import { normalizePublicSharedWindow, type PublicSharedResponseWindow } from "../../game/shared-response-presentation";
 
 export type LocalRetaliationReadIntent = { kind: "apply"; key: string } | { kind: "decline" };
+
+type LocalCommittedLossIntent = { effectId: "sun_shangxiang_daredevil" | "lu_xun_second_wind"; origin: NonNullable<NonNullable<Room["currentAction"]>["triggerOrigin"]> };
+
+// The legacy projection can request a protected read for this exact offered action.
+// It cannot authorize a POST continuation without the protected origin below.
+export function isLocalCommittedLossWindow(room: Room | null): boolean {
+  if (!localReadEnabled() || room?.status !== "playing" || room.phase !== "response" || !room.isMyAction
+    || room.players.some(player => player.isBot || player.isTestPlayer && !room.isTestRoom)) return false;
+  const action = room.currentAction, actor = room.players.find(player => player.id === room.meId && player.alive);
+  if (!actor || action?.kind !== "trigger" || action.actorId !== actor.id || !action.legalActions.includes("trigger")
+    || action.triggerOptions?.length !== 1 || action.triggerOptions[0].selection !== null) return false;
+  const effect = action.triggerOptions[0].effectId;
+  return actor.hero === "sun-shangxiang" && action.triggerEvent === "equipment_lost" && effect === "sun_shangxiang_daredevil"
+    || actor.hero === "lu-xun" && action.triggerEvent === "hand_lost" && effect === "lu_xun_second_wind";
+}
+
+function committedLossEvidence(room: Room, origin: LocalCommittedLossIntent["origin"]) {
+  const snapshot = room.presentationSnapshot;
+  if (!snapshot || origin.semantics !== "PROVEN" || origin.count !== 1 || origin.affectedPlayerId !== room.meId
+    || !origin.originEventId || !origin.triggerNoticeEventId || origin.originEventId === origin.triggerNoticeEventId) return null;
+  const equipment = origin.event === "equipment_lost" && origin.lossZone === "equipment";
+  const hand = origin.event === "hand_lost" && origin.lossZone === "hand";
+  if (!equipment && !hand) return null;
+  const facts = [...snapshot.publicEventFacts, ...(snapshot.retainedPublicEventFacts ?? [])].filter(fact => fact.eventId === origin.originEventId);
+  if (facts.length !== 1) return null;
+  const fact = facts[0], outcome = fact.committedOutcome, change = outcome?.changes[0];
+  if (fact.semantics !== "PROVEN" || fact.visibility !== "PUBLIC" || !fact.rootEventId || !fact.identity?.interactionId
+    || !fact.identity.rootFrameId || !outcome || outcome.semantics !== "PROVEN" || outcome.visibility !== "PUBLIC"
+    || outcome.eventId !== fact.eventId || outcome.rootEventId !== fact.rootEventId
+    || outcome.identity.interactionId !== fact.identity.interactionId || outcome.identity.rootFrameId !== fact.identity.rootFrameId
+    || outcome.changes.length !== 1 || !change || change.amount !== 1) return null;
+  const events = room.timelineHistory ?? room.timeline;
+  const roots = events.filter(event => event.id === fact.rootEventId), settlements = events.filter(event => event.id === origin.originEventId);
+  const notices = events.filter(event => event.id === origin.triggerNoticeEventId);
+  const root = roots[0], settlement = settlements[0], notice = notices[0];
+  if (roots.length !== 1 || settlements.length !== 1 || notices.length !== 1 || root.type !== "card" || root.action !== "play"
+    || root.presentation === false || root.privateToPlayerId || !root.resolutionId || settlement.resolutionId !== root.resolutionId
+    || settlement.presentation === false || settlement.privateToPlayerId || notice.presentation === false || notice.privateToPlayerId) return null;
+  // Steal is also present in cardAcquisitionSettlements. Use its shared owner once.
+  const proofs = (fact.category === "CARD_DISCARDED" ? snapshot.dismantleSettlements : snapshot.cardAcquisitionSettlements)
+    .filter(proof => proof.eventId === origin.originEventId);
+  if (proofs.length !== 1) return null;
+  const proof = proofs[0];
+  if (proof.semantics !== "PROVEN" || proof.rootEventId !== fact.rootEventId || proof.rootResolutionId !== root.resolutionId
+    || proof.targetId !== room.meId || proof.sourceZone !== origin.lossZone || proof.affectedCardOwnerId !== room.meId
+    || !proof.sourceId || !room.players.some(player => player.id === proof.sourceId)) return null;
+  const discard = proof.outcome === "DISMANTLE_RESOLVED";
+  const transfer = proof.outcome === "STEAL_RESOLVED" || proof.outcome === "RETALIATION_RESOLVED";
+  if (discard ? !equipment || fact.category !== "CARD_DISCARDED" || change.kind !== "CARD_DISCARDED"
+    || change.playerId !== room.meId || change.fromZone !== "EQUIPMENT" || change.toZone !== "DISCARD"
+    : !transfer || fact.category !== (proof.outcome === "RETALIATION_RESOLVED" ? "SKILL_USED" : "CARD_TRANSFERRED")
+      || change.kind !== "CARD_TRANSFERRED" || change.fromPlayerId !== room.meId || change.toPlayerId !== proof.sourceId
+      || change.fromZone !== (equipment ? "EQUIPMENT" : "HAND") || change.toZone !== "HAND") return null;
+  if (equipment) {
+    const face = proof.affectedCardFace, owner = room.players.find(player => player.id === room.meId);
+    if (!face?.id || !owner || owner.equipmentCards.some(card => card.id === face.id)) return null;
+    if (discard && (settlement.type !== "card" || settlement.action !== "discard" || settlement.card.id !== face.id
+      || settlement.card.kind !== face.kind || settlement.card.suit !== face.suit || settlement.card.rank !== face.rank)) return null;
+  } else {
+    const receipt = room.privateStealParticipantResult;
+    if (!receipt || receipt.semantics !== "PRIVATE_PROVEN" || receipt.role !== "FORMER_OWNER" || receipt.roomCode !== room.code
+      || receipt.viewerId !== room.meId || receipt.targetId !== room.meId || receipt.sourceId !== proof.sourceId
+      || receipt.settlementEventId !== origin.originEventId || receipt.rootEventId !== fact.rootEventId
+      || receipt.rootResolutionId !== root.resolutionId || receipt.sourceZone !== "hand" || receipt.physicalCardId !== receipt.card.id
+      || room.myHand.some(card => card.id === receipt.physicalCardId)
+      || (proof.outcome === "RETALIATION_RESOLVED" ? receipt.acquisitionKind !== "RETALIATION" : receipt.acquisitionKind !== "STEAL")) return null;
+  }
+  return { rootEventId: fact.rootEventId, rootResolutionId: root.resolutionId, interactionId: fact.identity.interactionId,
+    rootFrameId: fact.identity.rootFrameId, sourceId: proof.sourceId, outcome: proof.outcome,
+    physicalCardId: equipment ? proof.affectedCardFace!.id : room.privateStealParticipantResult!.physicalCardId };
+}
+
+export function localCommittedLossPostIntent(current: Room | null, action: string, provider: unknown, cardKeys: unknown): LocalCommittedLossIntent | null {
+  if (!current || !isLocalCommittedLossWindow(current)) return null;
+  const offered = current.currentAction!, origin = offered.triggerOrigin, effectId = offered.triggerOptions![0].effectId;
+  if (!origin || offered.presentation?.readyAfterEventId !== origin.triggerNoticeEventId || !committedLossEvidence(current, origin)
+    || cardKeys !== undefined && (!Array.isArray(cardKeys) || cardKeys.length !== 0)) return null;
+  if (action === "trigger" && provider === effectId && offered.legalActions.includes("trigger")
+    || action === "decline_trigger" && provider === undefined && offered.legalActions.includes("decline_trigger")) {
+    return { effectId: effectId as LocalCommittedLossIntent["effectId"], origin };
+  }
+  return null;
+}
+
+export function isLocalCommittedLossSuccessor(current: Room | null, candidate: Room, intent: LocalCommittedLossIntent): boolean {
+  if (!current || !isLocalCommittedLossWindow(current) || current.currentAction?.triggerOrigin?.originEventId !== intent.origin.originEventId
+    || current.currentAction?.triggerOrigin?.triggerNoticeEventId !== intent.origin.triggerNoticeEventId
+    || current.currentAction?.triggerOptions?.[0]?.effectId !== intent.effectId || candidate.code !== current.code
+    || candidate.meId !== current.meId || candidate.status !== "playing" || candidate.phase === "resolving"
+    || !candidate.actionRevision || candidate.actionRevision === current.actionRevision || candidate.currentAction?.kind === "trigger") return false;
+  const before = committedLossEvidence(current, intent.origin), after = committedLossEvidence(candidate, intent.origin);
+  return Boolean(before && after && before.rootEventId === after.rootEventId && before.rootResolutionId === after.rootResolutionId
+    && before.interactionId === after.interactionId && before.rootFrameId === after.rootFrameId
+    && before.sourceId === after.sourceId && before.outcome === after.outcome && before.physicalCardId === after.physicalCardId);
+}
 
 /** Bind the offered Retaliation to one public, committed ordinary Attack hit. */
 function localRetaliationChoice(room: Room | null) {
@@ -1474,7 +1570,7 @@ export function isLocalBorrowedSwordSuccessor(
     || !candidate.actionRevision || candidate.actionRevision === revision
     || candidate.publicPresentationTurn?.epoch !== current.publicPresentationTurn?.epoch) return false;
 
-  const { pending, action } = decision;
+  const { pending } = decision;
   if (intent.kind === "choose" && (pending.stage !== "choose_target" || !pending.eligibleTargetIds.includes(intent.targetId))
     || intent.kind === "decline" && pending.stage !== "force_attack"
     || intent.kind === "attack" && !isLocalBorrowedSwordPostHint(current, current, "respond",
@@ -1566,41 +1662,8 @@ export function isLocalBorrowedSwordSuccessor(
     return receipts.length === 1 && candidate.myHand.filter(sameWeapon).length === 1;
   }
 
-  // Only the Spear conversion carries the previous Borrowed Sword root in the
-  // new Attack's public proof. Other providers start a new root without it.
-  if (pending.stage !== "force_attack" || intent.kind !== "attack" || intent.providerId !== "serpent_spear_attack"
-    || !action.options?.some((option) => option.providerId === intent.providerId && option.satisfies === "attack"
-      && option.selection?.type === "cards" && option.selection.min === 2 && option.selection.max === 2
-      && intent.cardIds.every((id) => option.selection?.type === "cards" && option.selection.eligibleCardIds.includes(id)))
-    || intent.cardIds.length !== 2 || new Set(intent.cardIds).size !== 2) return false;
-  const attack = after.rootAction, attackScene = after.interaction;
-  if (!attack || attack.action !== "ATTACK" || attack.cardKind !== "Attack"
-    || attack.sourceId !== pending.holderId || attack.targetId !== pending.targetId
-    || !("conversionId" in attack) || attack.conversionId !== "serpent_spear_attack"
-    || attack.materialCardIds.length !== 2 || !attack.materialCardIds.every((id, index) => id === intent.cardIds[index])
-    || !attackScene || attackScene.semantics !== "PROVEN" || attackScene.effect !== "borrowed_sword"
-    || attackScene.stage !== "ATTACK_RESPONSE" || attackScene.continuity.relation !== "ROOT_FRAME"
-    || attackScene.rootFrameId !== attack.rootFrameId || attackScene.activeFrameId !== attack.rootFrameId
-    || attackScene.interactionId !== attack.interactionId || attack.interactionId === identity.interactionId) return false;
-  const effects = after.publicCardEffects.filter((effect) => {
-    const context = effect.attackContext;
-    return effect.semantics === "PROVEN" && effect.effectClass === "CONVERSION"
-      && effect.effectId === "serpent_spear_attack" && effect.eventId === attack.rootEventId
-      && effect.activationOwnerId === pending.holderId && effect.targetId === pending.targetId && effect.resultingCardKind === "Attack"
-      && effect.rootEventId === link.eventId && effect.rootResolutionId === link.resolutionId
-      && context?.kind === "BORROWED_SWORD" && context.borrowerId === pending.sourceId
-      && context.providerId === pending.holderId && context.holderId === pending.holderId
-      && context.semanticActorId === pending.holderId && context.targetId === pending.targetId
-      && context.borrowedSwordEventId === link.eventId && context.borrowedSwordResolutionId === link.resolutionId
-      && context.borrowedSwordCardId === root.card.id && effect.materials.length === 2
-      && effect.materials.every((material, index) => material.ownerId === pending.holderId
-        && material.fromZone === "HAND" && material.toZone === "DISCARD" && material.cardId === intent.cardIds[index]);
-  });
-  const attacks = candidate.timeline.filter((event) => event.id === attack.rootEventId);
-  const event = attacks[0];
-  return effects.length === 1 && attacks.length === 1 && event.type === "cards" && event.action === "play"
-    && event.actorId === pending.holderId && event.presentation !== false && !event.privateToPlayerId
-    && event.cards.length === 2 && event.cards.every((card, index) => card.id === intent.cardIds[index]);
+  return pending.stage === "force_attack" && intent.kind === "attack"
+    && isProvenBorrowedSwordAttackFollowUp(current, candidate, { providerId: intent.providerId, cardIds: intent.cardIds });
 }
 
 /** The current viewer's lawful ordinary discard, used only to request a local coherent read. */
@@ -1618,7 +1681,7 @@ export function localRoomReadCapability(room: Room | null): "v1" | "local-cohere
   if (!localReadEnabled()) return undefined;
   if (room?.status === "lobby" && !room.isTestRoom && !room.isTestController) return "v1";
   if (room?.status !== "playing") return undefined;
-  if (isLocalOrdinaryDiscardRead(room) || isLocalRetaliationRead(room) || isLocalBumperHarvestFinalHold(room) || isLocalDyingWindowRead(room)
+  if (isLocalOrdinaryDiscardRead(room) || isLocalRetaliationRead(room) || isLocalCommittedLossWindow(room) || isLocalBumperHarvestFinalHold(room) || isLocalDyingWindowRead(room)
     || isLocalBorrowedSwordRead(room)) return "local-coherent";
   if (localZhugeStargazing(room) || localGuoJiaJudgement(room) || localGuoJiaArrival(room) || localGuoJiaLegacyWindow(room) || localGuoJiaLegacyArrival(room) || localLightningJudgement(room) || isLocalEightTrigramsWindow(room)
     || localKirinChoice(room) || localFrostChoice(room) || localAxeChoice(room) || localTargetHandChoice(room) || localYinYangChoice(room) || localGreenDragonChoice(room)) return "local-coherent";

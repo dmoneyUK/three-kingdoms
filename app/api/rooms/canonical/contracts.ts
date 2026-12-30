@@ -239,6 +239,7 @@ export type CanonicalOperationKind =
   | "f1.w03.choose_hero"
   | "f1.w03.initial_deal"
   | "f1.w04.transition"
+  | "f1.w13.turn_reaction"
   | "f1.w13.turn_end"
   | "f1.w13.discard_open" | "f1.w13.discard_commit" | "f1.w13.handoff_wait" | "f1.w13.handoff_due" | "f1.w13.handoff_advance"
   | "f1.w05.play"
@@ -384,6 +385,16 @@ export type CanonicalDyingInput = {
   }[];
 };
 
+/** One protected ordinary turn-boundary reaction or checkpoint traversal. */
+export type CanonicalTurnReactionInput = Omit<CanonicalDyingInput,
+  "kind" | "stage" | "providerId" | "cardId" | "expectedPendingJson"> & {
+  kind: "w13_turn_reaction";
+  stage: "open" | "advance" | "apply" | "decline";
+  effectId: string | null;
+  cardId: string | null;
+  expectedPendingJson: string | null;
+};
+
 /** Exact, server-recomputed recovery choice or traversal. */
 export type CanonicalRecoveryInput = Omit<CanonicalDyingInput, "kind" | "stage" | "providerId" | "cardId"> & {
   kind: "w06_recovery";
@@ -447,6 +458,7 @@ export type CanonicalFrostSwordInput = {
   pendingJson: string | null;
   discardJson: string;
   handJson: string | null;
+  equipmentJson: string | null;
   hp: number | null;
   logJson: string;
   causalEnvelopeJson: string | null;
@@ -500,8 +512,8 @@ export type CanonicalYinYangInput = {
   actorId: string; tokenHash: string; actionRevision: string;
   expectedTurnSeat: number; expectedTurnEpoch: number; expectedPendingJson: string; observedAtMs: number;
   sourceId: string; choice: "discard" | "draw"; cardId: string | null;
-  phase: "response"; pendingJson: string; deckJson: string; discardJson: string;
-  sourceHandJson: string; targetHandJson: string; logJson: string; causalEnvelopeJson: string;
+  phase: "response" | "play" | "play-struck"; pendingJson: string | null; deckJson: string; discardJson: string;
+  sourceHandJson: string; targetHandJson: string; logJson: string; causalEnvelopeJson: string | null;
   ids: { event: string; notice: string; finish: string };
 };
 
@@ -746,6 +758,7 @@ export type CanonicalOperationInput =
   | CanonicalJijiangDamageInput
   | CanonicalDyingInput
   | CanonicalRecoveryInput
+  | CanonicalTurnReactionInput
   | CanonicalKirinInput
   | CanonicalFrostSwordInput
   | CanonicalAxeInput

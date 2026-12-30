@@ -2218,8 +2218,8 @@ registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Kirin Bow discards the ac
 });
 
 registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Frost Sword discards two real Hand cards or resumes the original damage", { timeout: 120_000 }, async () => {
-  for (const choice of ["apply", "decline"]) {
-    const heroes = { 0: "sun-quan", 1: "guan-yu", 2: "zhang-fei", 3: "liu-bei" };
+  for (const choice of ["apply_hand", "apply_equipment", "decline"]) {
+    const heroes = { 0: "sun-quan", 1: "guan-yu", 2: "zhang-fei", 3: "sun-shangxiang" };
     const hands = { 0: ["FrostSword", "Attack", "Dodge", "Peach"], 1: ["Attack", "Dodge", "Peach", "Duel"],
       2: ["Attack", "Dodge", "Peach", "Duel"], 3: ["Shadowrunner", "Attack", "Dodge", "Peach"] };
     let game, rows;
@@ -2249,6 +2249,12 @@ registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Frost Sword discards two 
     assert.equal(Boolean(mount), true, "the target owns the actual Mount");
     requireOk(await send("play_card", target, { cardId: mount.id }), "equip the target Mount");
     requireOk(await send("end_turn", target), "end the Lord's turn");
+    if (query(`SELECT phase='discard' AND turn_seat=${target.seat} FROM rooms WHERE id=${quote(game.roomId)}`) === "1") {
+      const held = hand(target.id), hp = Number(query(`SELECT hp FROM players WHERE id=${quote(target.id)}`));
+      const excess = held.length - hp;
+      assert.equal(excess > 0, true, "the Lord must discard the actual excess");
+      requireOk(await send("discard_cards", target, { cardIds: held.slice(0, excess).map(card => card.id) }), "discard the Lord's excess");
+    }
     const untilSource = Date.now() + 15_000;
     while (Date.now() < untilSource && query(`SELECT phase='draw' AND turn_seat=0 FROM rooms WHERE id=${quote(game.roomId)}`) !== "1") {
       await new Promise(resolve => setTimeout(resolve, 25));
@@ -2271,11 +2277,28 @@ registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Frost Sword discards two 
     const view = await state(game.code, game.tokensByPlayer.get(source.id), false, source.id);
     const option = view.data.currentAction?.triggerOptions?.find(item => item.effectId === "frost_sword_damage_about_to_apply");
     assert.equal(Boolean(option?.selection?.min === 2 && option.selection.max === 2
-      && option.selection.eligibleKeys.includes("hand:0") && option.selection.eligibleKeys.includes("hand:1")), true,
-    "the authoritative choice offers two anonymous Hand positions");
-    const result = await send(choice === "apply" ? "trigger" : "decline_trigger", source,
-      choice === "apply" ? { providerId: "frost_sword_damage_about_to_apply", cardKeys: ["hand:0", "hand:1"] } : {});
+      && option.selection.eligibleKeys.includes("hand:0") && option.selection.eligibleKeys.includes("hand:1")
+      && option.selection.eligibleKeys.includes(mount.id)), true,
+    "the authoritative choice offers anonymous Hand positions and the public Mount");
+    const selected = choice === "apply_hand" ? targetHand.slice(0, 2)
+      : choice === "apply_equipment" ? [targetHand[0], mount] : [];
+    const result = await send(choice !== "decline" ? "trigger" : "decline_trigger", source,
+      choice !== "decline" ? { providerId: "frost_sword_damage_about_to_apply",
+        cardKeys: choice === "apply_hand" ? ["hand:0", "hand:1"] : ["hand:0", mount.id] } : {});
     requireOk(result, "settle the Frost choice");
+    if (choice === "apply_equipment") {
+      let loss = null;
+      const untilLoss = Date.now() + 15_000;
+      while (Date.now() < untilLoss) {
+        loss = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(game.roomId)}`));
+        if (loss?.kind === "trigger" && loss.event === "equipment_lost") break;
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      assert.equal(loss?.kind === "trigger" && loss.event === "equipment_lost" && loss.actorId === target.id
+        && loss.continuation?.loss?.lostCards?.[0]?.id === mount.id, true,
+      "the actual Mount loss opens the target's Daredevil");
+      requireOk(await send("decline_trigger", target), "decline the actual Daredevil");
+    }
     const until = Date.now() + 15_000;
     let finished = false;
     while (Date.now() < until) {
@@ -2287,12 +2310,13 @@ registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Frost Sword discards two 
     assert.equal(finished, true, "the original attacker resumes without a client nudge");
     assert.equal(Number(query(`SELECT hp FROM players WHERE id=${quote(target.id)}`)) === hp - (choice === "decline" ? 1 : 0), true,
       "Frost prevents damage only on apply; decline applies the original damage once");
-    const expectedHand = choice === "apply" ? targetHand.slice(2) : targetHand;
+    const expectedHand = targetHand.filter(card => !selected.some(lost => lost.id === card.id));
     assert.equal(JSON.stringify(hand(target.id)) === JSON.stringify(expectedHand), true, "the exact unselected Hand remains in order");
-    assert.equal(targetHand.slice(0, 2).every(card => protectedCardCount(game.roomId, card.id, "discard") === (choice === "apply" ? 1 : 0))
+    assert.equal(selected.every(card => protectedCardCount(game.roomId, card.id, "discard") === 1)
       && protectedCardCount(game.roomId, attack.id, "discard") === 1
       && protectedCardCount(game.roomId, sword.id, "equipment") === 1
-      && protectedCardCount(game.roomId, mount.id, "equipment") === 1, true, "all physical cards retain their exact destinations");
+      && protectedCardCount(game.roomId, mount.id, "equipment") === (choice === "apply_equipment" ? 0 : 1), true,
+    "all physical cards retain their exact destinations");
     const replay = await send("decline_trigger", source);
     assert.equal([400, 409].includes(replay.status), true, "the completed Frost choice cannot be replayed");
   }
@@ -2437,9 +2461,11 @@ registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Yin-Yang Swords resolves 
     const hp = Number(query(`SELECT hp FROM players WHERE id=${quote(target.id)}`));
     ok(await send("trigger", target, { providerId: "yin_yang_swords_attack_targeted", choice,
       ...(choice === "discard" ? { cardKeys: ["hand:0"] } : {}) }), "resolve the sword choice");
-    const response = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(game.roomId)}`));
-    assert.equal(response?.kind === "response" && response.requirement?.kind === "dodge" && response.actorId === target.id
-      && response.continuation?.sourceId === source.id, true, "the original Dodge response opens");
+    const blocked = ["♠", "♣"].includes(attack.suit);
+    const response = JSON.parse(query(`SELECT COALESCE(pending_json, 'null') FROM rooms WHERE id=${quote(game.roomId)}`));
+    assert.equal(blocked ? response === null : response?.kind === "response" && response.requirement?.kind === "dodge"
+      && response.actorId === target.id && response.continuation?.sourceId === source.id, true,
+    "the actual armor blocks a black Attack or the original Dodge response opens");
     const newSource = hand(source.id), newTarget = hand(target.id);
     assert.equal(JSON.stringify(newSource) === JSON.stringify(choice === "draw" ? [...oldSource, deck[0]] : oldSource)
       && JSON.stringify(newTarget) === JSON.stringify(choice === "discard" ? oldTarget.slice(1) : oldTarget), true,
@@ -2448,8 +2474,9 @@ registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Yin-Yang Swords resolves 
       && protectedCardCount(game.roomId, attack.id, "discard") === 1 && protectedCardCount(game.roomId, sword.id, "equipment") === 1, true,
       "the physical cards retain their expected zones");
     const dodge = cardOf(target.id, "Dodge");
-    const playedDodge = choice === "discard" && Boolean(dodge);
-    if (playedDodge) ok(await send("respond", target, { providerId: "card", cardId: dodge.id }), "play the real Dodge");
+    const playedDodge = !blocked && choice === "discard" && Boolean(dodge);
+    if (blocked) { /* The actual armor already settled this Attack. */ }
+    else if (playedDodge) ok(await send("respond", target, { providerId: "card", cardId: dodge.id }), "play the real Dodge");
     else ok(await send("decline_response", target), "decline the Dodge");
     const until = Date.now() + 15_000;
     let after = [], finished = false;
@@ -2457,14 +2484,14 @@ registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Yin-Yang Swords resolves 
       finished = query(`SELECT phase IN ('play','play-struck') AND pending_json IS NULL AND turn_seat=0 FROM rooms WHERE id=${quote(game.roomId)}`) === "1";
       if (finished) {
         after = protectedCounters(game.roomId).split(":").map(Number);
-        if (after.length === 5 && after.every((v, i) => v - before[i] === 2)) break;
+        if (after.length === 5 && after.every((v, i) => v - before[i] === (blocked ? 1 : 2))) break;
       }
       await new Promise(resolve => setTimeout(resolve, 25));
     }
     assert.equal(finished, true, "the original attacker resumes without a client nudge");
-    assert.equal(Number(query(`SELECT hp FROM players WHERE id=${quote(target.id)}`)) === hp - (playedDodge ? 0 : 1), true,
+    assert.equal(Number(query(`SELECT hp FROM players WHERE id=${quote(target.id)}`)) === hp - (blocked || playedDodge ? 0 : 1), true,
       "only the declined Dodge applies the original damage");
-    assert.equal(after.length === 5 && after.every((v, i) => v - before[i] === 2), true, "both commits are sealed and acknowledged");
+    assert.equal(after.length === 5 && after.every((v, i) => v - before[i] === (blocked ? 1 : 2)), true, "both commits are sealed and acknowledged");
     const replay = await send("trigger", target, { providerId: "yin_yang_swords_attack_targeted", choice: "draw" });
     assert.equal([400, 409].includes(replay.status), true, "the completed choice cannot be replayed");
     assert.equal(protectedCounters(game.roomId).split(":").map(Number).every((v, i) => v === after[i]), true, "replay does not commit");
@@ -2781,7 +2808,7 @@ registerProtectedRuntimeTest("FND-PORT-04A1 PROTECTED: ordinary nonterminal defe
 
 registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Green Dragon Blade follows a Dodge or declines", { timeout: 120_000 }, async () => {
   for (const choice of ["apply", "decline"]) {
-    const heroes = { 0: "sun-quan", 1: "guan-yu", 2: "zhang-fei", 3: "liu-bei" };
+    const heroes = { 0: choice === "apply" ? "ma-chao" : "sun-quan", 1: "guan-yu", 2: "zhang-fei", 3: "liu-bei" };
     const hands = { 0: ["GreenDragonBlade", "Attack", "Attack", "Peach"],
       1: ["Attack", "Dodge", "Peach", "Duel"], 2: ["Attack", "Dodge", "Peach", "Duel"],
       3: ["Shadowrunner", "Attack", "Dodge", "Peach"] };
@@ -2819,6 +2846,13 @@ registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Green Dragon Blade follow
     const [original, follow] = attacks;
     ok(await send("play_card", source, { cardId: blade.id }), "equip Green Dragon Blade");
     ok(await send("play_card", source, { cardId: original.id, targetId: target.id }), "play original Attack");
+    const pendingAt = () => JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(game.roomId)}`));
+    if (choice === "apply") {
+      const first = pendingAt();
+      assert.equal(first?.kind === "trigger" && first.event === "attack_targeted" && first.actorId === source.id
+        && first.continuation?.declaration?.sequenceStartCardId === original.id, true, "the original Attack offers real Cavalry");
+      ok(await send("decline_trigger", source), "decline original Cavalry");
+    }
     const dodge = cardOf(target.id, "Dodge");
     const hp = Number(query(`SELECT hp FROM players WHERE id=${quote(target.id)}`));
     const before = protectedCounters(game.roomId).split(":").map(Number);
@@ -2829,6 +2863,10 @@ registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Green Dragon Blade follow
     ok(await send(choice === "apply" ? "trigger" : "decline_trigger", source, choice === "apply"
       ? { providerId: "green_dragon_blade_attack_dodged", cardId: follow.id, cardIds: [follow.id] } : {}), "resolve Green Dragon choice");
     if (choice === "apply") {
+      const targeted = pendingAt();
+      assert.equal(targeted?.kind === "trigger" && targeted.event === "attack_targeted" && targeted.actorId === source.id
+        && targeted.continuation?.declaration?.sequenceStartCardId === follow.id, true, "the new Attack offers its own Cavalry");
+      ok(await send("decline_trigger", source), "decline follow-up Cavalry");
       const response = JSON.parse(query(`SELECT pending_json FROM rooms WHERE id=${quote(game.roomId)}`));
       assert.equal(response?.kind === "response" && response.actorId === target.id && response.continuation?.kind === "attack"
         && response.continuation?.damageCards?.[0]?.id === follow.id, true, "the follow-up opens the real target response");
@@ -2839,11 +2877,11 @@ registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Green Dragon Blade follow
     while (Date.now() < until) {
       if (query(`SELECT phase IN ('play','play-struck') AND pending_json IS NULL AND turn_seat=0 FROM rooms WHERE id=${quote(game.roomId)}`) === "1") {
         after = protectedCounters(game.roomId).split(":").map(Number);
-        if (after.length === 5 && after.every((value, index) => value - before[index] === (choice === "apply" ? 3 : 2))) break;
+        if (after.length === 5 && after.every((value, index) => value - before[index] === (choice === "apply" ? 4 : 2))) break;
       }
       await new Promise(resolve => setTimeout(resolve, 25));
     }
-    assert.equal(after.length === 5 && after.every((value, index) => value - before[index] === (choice === "apply" ? 3 : 2)), true,
+    assert.equal(after.length === 5 && after.every((value, index) => value - before[index] === (choice === "apply" ? 4 : 2)), true,
       "each physical transition has one matching committed, sealed and acknowledged revision");
     assert.equal(Number(query(`SELECT hp FROM players WHERE id=${quote(target.id)}`)) === hp - (choice === "apply" ? 1 : 0), true,
       "only the follow-up causes one actual damage");

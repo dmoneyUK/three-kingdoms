@@ -384,6 +384,16 @@ function normalizePublicHarvestPool(value) {
 
 function normalizeCurrentAction(value) {
   if (!isRecord(value) || (value.version !== 1 && value.version !== 3) || typeof value.kind !== "string" || !PENDING_KINDS.has(value.kind) && value.kind !== "turn" && value.kind !== "none") return null;
+  const origin = value.triggerOrigin;
+  const triggerOrigin = value.kind === "trigger" && isRecord(origin) && origin.semantics === "PROVEN" && origin.count === 1
+    && typeof origin.originEventId === "string" && origin.originEventId.length > 0
+    && typeof origin.triggerNoticeEventId === "string" && origin.triggerNoticeEventId.length > 0 && origin.originEventId !== origin.triggerNoticeEventId
+    && typeof value.actorId === "string" && value.actorId.length > 0 && origin.affectedPlayerId === value.actorId
+    && isRecord(value.presentation) && value.presentation.readyAfterEventId === origin.triggerNoticeEventId
+    && (origin.event === "equipment_lost" && origin.lossZone === "equipment" || origin.event === "hand_lost" && origin.lossZone === "hand")
+    && value.triggerEvent === origin.event
+    ? { semantics: "PROVEN", originEventId: origin.originEventId, triggerNoticeEventId: origin.triggerNoticeEventId,
+      event: origin.event, affectedPlayerId: origin.affectedPlayerId, lossZone: origin.lossZone, count: 1 } : null;
   const requirement = value.requirement === "attack" || value.requirement === "dodge" || value.requirement === "negate" || value.requirement === "peach" ? value.requirement : undefined;
   const options = Array.isArray(value.options) ? value.options.filter(isRecord).flatMap((option) => {
     if (typeof option.providerId !== "string" || typeof option.label !== "string" || option.satisfies !== requirement) return [];
@@ -464,7 +474,8 @@ function normalizeCurrentAction(value) {
     ...(borrowedSwordTargets.length ? { borrowedSwordTargets } : {}),
     ...(targetCardSelection ? { targetCardSelection } : {}),
     ...(requirement ? { requirement, options, declineAction: typeof value.declineAction === "string" && GAMEPLAY_ACTION_SET.has(value.declineAction) ? value.declineAction : undefined } : {}),
-    ...(value.triggerEvent === "turn_start" || value.triggerEvent === "turn_end" || value.triggerEvent === "draw_phase" || value.triggerEvent === "discard_phase" || value.triggerEvent === "judgement_revealed" || value.triggerEvent === "judgement_effective" || value.triggerEvent === "attack_targeted" || value.triggerEvent === "attack_dodged" || value.triggerEvent === "damage_about_to_apply" || value.triggerEvent === "damage_suffered" || value.triggerEvent === "hero_choice" || value.triggerEvent === "hand_lost" ? { triggerEvent: value.triggerEvent, triggerOptions, declineAction: typeof value.declineAction === "string" && GAMEPLAY_ACTION_SET.has(value.declineAction) ? value.declineAction : undefined } : triggerOptions.length ? { triggerOptions } : {}),
+    ...(value.triggerEvent === "turn_start" || value.triggerEvent === "turn_end" || value.triggerEvent === "draw_phase" || value.triggerEvent === "discard_phase" || value.triggerEvent === "judgement_revealed" || value.triggerEvent === "judgement_effective" || value.triggerEvent === "attack_targeted" || value.triggerEvent === "attack_dodged" || value.triggerEvent === "damage_about_to_apply" || value.triggerEvent === "damage_suffered" || value.triggerEvent === "hero_choice" || value.triggerEvent === "hand_lost" || value.triggerEvent === "equipment_lost" ? { triggerEvent: value.triggerEvent, triggerOptions, declineAction: typeof value.declineAction === "string" && GAMEPLAY_ACTION_SET.has(value.declineAction) ? value.declineAction : undefined } : triggerOptions.length ? { triggerOptions } : {}),
+    ...(triggerOrigin ? { triggerOrigin } : {}),
     ...(value.kind === "card_distribution" && isRecord(value.distribution) && Array.isArray(value.distribution.cards) ? { distribution: { cards: normalizeCards(value.distribution.cards), eligibleRecipientIds: Array.isArray(value.distribution.eligibleRecipientIds) ? value.distribution.eligibleRecipientIds.filter((id) => typeof id === "string") : [] } } : {}),
     ...(value.kind === "deck_reorder" && isRecord(value.deckReorder) && Array.isArray(value.deckReorder.cards) && Number.isInteger(value.deckReorder.minTop) && Number.isInteger(value.deckReorder.maxTop) ? { deckReorder: { cards: normalizeCards(value.deckReorder.cards), minTop: value.deckReorder.minTop, maxTop: value.deckReorder.maxTop } } : {}),
     ...(isRecord(value.presentation) ? { presentation: { resolutionId: typeof value.presentation.resolutionId === "string" ? value.presentation.resolutionId : null, readyAfterEventId: typeof value.presentation.readyAfterEventId === "string" ? value.presentation.readyAfterEventId : null } } : {}),
