@@ -276,7 +276,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
   private targetPublicReadIntent: { epoch: number; instance: string; viewerId: string; revision: string; intent: LocalTargetPublicReadIntent } | null = null;
   private borrowedSwordReadIntent: { epoch: number; instance: string; viewerId: string; revision: string; intent: LocalBorrowedSwordReadIntent } | null = null;
   private deflectionReadIntent: { epoch: number; instance: string; viewerId: string; revision: string; intent: LocalDeflectionReadIntent } | null = null;
-  private composureReadIntent: { epoch: number; instance: string; viewerId: string; room: TRoom; intent: LocalComposureReadIntent } | null = null;
+  private composureReadIntent: { epoch: number; instance: string; viewerId: string; room: TRoom; intent: LocalComposureReadIntent; continued: boolean } | null = null;
   private visible = true;
   private visibilityGeneration = 0;
 
@@ -785,10 +785,15 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
               return await this.refresh({ forceFresh: true, reason: "read-mode-retired" });
             }
             const composureIntent = this.composureReadIntent;
-            const composureResult = composureIntent && interpreted.kind === "candidate-body"
+            const checkedComposureResult = composureIntent && interpreted.kind === "candidate-body"
               && composureIntent.epoch === capture.epoch && composureIntent.instance === instance
               && composureIntent.viewerId === capture.viewerId
               ? this.retainLocalComposureResult?.(composureIntent.room, room, this.view, composureIntent.intent) ?? null : null;
+            // An applied offer may pass through one resolving projection. Keep
+            // its original scope until the next turn is proven by a fresh read.
+            const composureResult = checkedComposureResult === "continuing"
+              && (!composureIntent || composureIntent.intent !== "apply" || composureIntent.continued
+                || !("phase" in room) || room.phase !== "resolving") ? null : checkedComposureResult;
             if (composureIntent && !composureResult) {
               this.activateSession(capture.code, capture.token, capture.viewerId, true);
               return await this.refresh({ forceFresh: true, reason: "read-mode-retired" });
@@ -834,7 +839,9 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
               if (acceptedPublicTarget && this.targetPublicReadIntent === publicTargetIntent) this.targetPublicReadIntent = null;
               if (swordResult && this.borrowedSwordReadIntent === swordIntent) this.borrowedSwordReadIntent = null;
               if (deflectionResult && this.deflectionReadIntent === deflectionIntent) this.deflectionReadIntent = null;
-              if (composureResult && this.composureReadIntent === composureIntent) this.composureReadIntent = null;
+              if (composureResult && composureIntent && this.composureReadIntent === composureIntent) {
+                this.composureReadIntent = composureResult === "continuing" ? { ...composureIntent, continued: true } : null;
+              }
               this.testController = Boolean(room.isTestController);
               this.validator = roomMode === "v1"
                 ? { mode: "v1", tag, instance, scope: this.readScope(acceptedCapture, scope.effectiveViewerId), body: room }
@@ -1239,7 +1246,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
         }
         const deferSelectedComposure = Boolean(composureIntent && capture.instance && capture.viewerId && currentRoom);
         if (composureIntent && capture.instance && capture.viewerId && currentRoom) {
-          this.composureReadIntent = { epoch: capture.epoch, instance: capture.instance, viewerId: capture.viewerId, room: currentRoom, intent: composureIntent };
+          this.composureReadIntent = { epoch: capture.epoch, instance: capture.instance, viewerId: capture.viewerId, room: currentRoom, intent: composureIntent, continued: false };
         }
         const deferSelectedDodgeHint = action === "respond" && raw.stale !== true && hadLocalCoherentRead
           && Boolean(capture.instance && capture.viewerId && isTestController && room.isTestController)
