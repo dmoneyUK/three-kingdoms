@@ -7351,3 +7351,12 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03F2A-PAN-FENG-RECOVERY
 - source_sha: a381293b2436c441439dcc730565872ff8d91378
 - payload: STOP. Exclusive `/private/tmp/wtk-panfeng-recovery.hB6xLZ/WTK`, handover commit c1cd1a85cd6ec9af9370a9d4214699f809685d46. Uncommitted source/test diff SHA256 1e2d7c87602a2054d774ab7c24d34875f361623d91553fe26b25bcafcaa652c1. Build passed (log e1f38f099d686545a90a07fd89ff71cc211cf8efcbb1d324233eb16c0ba9dd00); single original named focused matched 1, failed 1 at hand count 4 vs 6 after first hit, log /private/tmp/wtk-03f2a-recovery-focused.log SHA256 438596dfa974d63309b913780fb443cc40480bd11bbf065d0ee4ff0aa4c40a68. Six actual and two setup failures remain. The pinned Zhao Yun target can be randomized Lord, whose +1 HP makes legal Axe HP loss rather than draw; actual role/HP was not recorded, so this is a reachable fixture explanation, not proven for this run. No further edits or reruns. Frozen original and this WIP preserved. Channel and exclusive writer ownership released to Manager for the next decision. No source push, CI or deployment.
+
+### APC-000623
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_04B2
+- kind: TASK_AVAILABLE
+- task_id: FND-PORT-03E2-DEFLECTION-MAIN-RECOVERY
+- source_sha: 3481ff3ac2f784c0ecedb93e87fc6f55aa066d97
+- payload: Own only the existing physical-attack Deflection test fixture in tests/api/equipment.test.mjs. Main 97d3a04e run 52860613705 failed at the lawful-first-actor assertion after 24 rooms; log SHA256 03cfa0619ba30f0b262f91b183a493a223d9fa7def2f839d49c88c795dae9ce8. The Lord is shuffled and starts from their actual seat. Use one real fixture per choice, choose Sun Quan for the actual Lord and Da Qiao at (lordSeat+3)%4, replacement at (lordSeat+2)%4, source the actual Lord; bind the final turn_seat check to source.seat. Preserve all real card, HP, replay and five-column ACK assertions, and do not alter production, shared CI or other agents' trees. Verify this source hypothesis with the Architect review, retain historical counts and STOP on any new failure. Prepare an isolated clean checkout and durable ACK first. No edits or tests before ACK_VERIFIED.
