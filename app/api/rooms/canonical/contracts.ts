@@ -199,7 +199,7 @@ export type CanonicalJudgementResumeInput = {
   expectedP: number;
   turnEpoch: number;
   turnSeat: number;
-  step: "delayed" | "resume_draw" | "cavalry_final" | "purpose";
+  step: "delayed" | "resume_draw" | "cavalry_final" | "purpose" | "ganglie_final";
   purposeNow?: number;
   phase: string;
   pendingJson: string | null;
@@ -583,7 +583,7 @@ export type CanonicalPrivateChoiceInput = {
     | "triumphant_recover" | "triumphant_draw" | "triumphant_decline"
     | "daredevil_apply" | "daredevil_decline" | "retaliation_apply" | "retaliation_decline"
     | "retaliation_hand_loss_apply" | "retaliation_hand_loss_decline"
-    | "divine_apply" | "divine_decline" | "fanjian_combined" | "fanjian_suit" | "fanjian_card";
+    | "ganglie_discard" | "divine_apply" | "divine_decline" | "fanjian_combined" | "fanjian_suit" | "fanjian_card";
   actorId: string;
   tokenHash: string;
   seed: string;

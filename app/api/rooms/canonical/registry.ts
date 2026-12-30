@@ -3000,7 +3000,7 @@ async function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPe
   }
   if (input.kind === "w10_judgement_destination") return canonicalJudgementDestinationAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
   if (input.kind === "w10_judgement_resume") {
-    if (input.step === "cavalry_final") {
+    if (input.step === "cavalry_final" || input.step === "ganglie_final") {
       const { buildCanonicalJudgementStep } = await import("../route");
       const expected = buildCanonicalJudgementStep(snapshot);
       return expected && canonicalJson(expected) === canonicalJson(input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
