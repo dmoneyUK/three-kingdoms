@@ -43,7 +43,7 @@ type StageTasks = {
   damage_about_to_apply: { continuation: DamageAboutToApplyTriggerContinuation };
   stratagem_use: { continuation: StratagemUsedTriggerContinuation };
   dying_resume: { pending: DyingPending };
-  dying_draw: { effect: DyingResumeEffect; causal?: CausalContext };
+  dying_draw: { effect: DyingResumeEffect; causal?: CausalContext; resumePhase?: "play" | "play-struck" };
   judgement_final: {
     judgement: JudgementContinuation; finalCard: Card; finalEventId: string;
     decision: "not_required" | "obtain" | "decline"; result: "satisfied" | "unsatisfied";
@@ -280,7 +280,7 @@ const stageTasks = {
   damage_about_to_apply: shape({ continuation: incoming }),
   stratagem_use: shape({ continuation: stratagem }),
   dying_resume: shape({ pending: dying }),
-  dying_draw: shape({ effect: dyingEffect }, { causal }),
+  dying_draw: shape({ effect: dyingEffect }, { causal, resumePhase: oneOf("play", "play-struck") }),
   judgement_final: judgementFinal,
   turn_start: shape({ continuation: turnStart }),
   turn_end: shape({ continuation: turnEnd }, { lostHand: cards }),
