@@ -30,7 +30,7 @@ test("the Shared Staging caller does not run hosted game or room lifecycle steps
 
 test("the inherited Main workflow keeps its required checks and Production migration gate", () => {
   assert.match(mainWorkflow, /npm run lint[\s\S]*npm run build[\s\S]*npm run test:fast/);
-  assert.match(mainWorkflow, /name: API tests[\s\S]*npm run build[\s\S]*npm run test:api/);
+  assert.match(mainWorkflow, /api-legacy:[\s\S]*?npm run build[\s\S]*?npm run test:api -- --legacy[\s\S]*?api-runtime:[\s\S]*?npm run build[\s\S]*?npm run test:api -- --runtime[\s\S]*?name: API tests\n\s+needs: \[api-legacy, api-runtime\]/);
   assert.match(mainWorkflow, /name: Browser startup[\s\S]*npm run build[\s\S]*npm run test:browser:smoke/);
   assert.match(mainWorkflow, /github\.ref == 'refs\/heads\/main'/);
   assert.match(mainWorkflow, /d1 migrations apply three-kingdoms-db --remote/);

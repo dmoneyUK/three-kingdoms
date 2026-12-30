@@ -17,7 +17,8 @@ import type {
   PresentationSnapshotAttackHitSettlement,
   PresentationSnapshotDismantleSettlement,
 } from "../../../game/presentation-snapshot";
-import type { PublicNegationNarration } from "../../../game/public-activity";
+import { formatCommittedPublicOutcomeWithSegments, type PublicNegationNarration } from "../../../game/public-activity";
+import type { projectOathRecoveryCandidate } from "./group-harvest";
 import type { Card, CardKind } from "../../../game/model";
 import type { CardEvent, CardGroupEvent, GameEvent } from "../../room-session/room-contracts";
 import type { PublicCardDisplayAction } from "../../public-card-display";
@@ -55,6 +56,7 @@ type OathRootCandidate = Readonly<{
   source: PublicPlayerIdentity;
   responses: readonly PublicResponseNode[];
 }>;
+type OathRecoveryCandidate = NonNullable<ReturnType<typeof projectOathRecoveryCandidate>>;
 
 type BumperHarvestRootCandidate = Readonly<{
   progress: PresentationSnapshotBumperHarvestProgress;
@@ -182,6 +184,7 @@ export type PreAcquisitionPublicActionSelectionInput = Readonly<{
   groupSettlement: GroupSettlementCandidate | null;
   bumperHarvestSettlement: BumperHarvestSettlementCandidate | null;
   oathRoot: OathRootCandidate | null;
+  oathRecovery?: OathRecoveryCandidate | null;
   bumperHarvestRoot: BumperHarvestRootCandidate | null;
   halberdRoot: HalberdOrderedRootCandidate | null;
   groupTargetBranch: GroupTargetBranchCandidate | null;
@@ -199,6 +202,7 @@ export type PreAcquisitionPublicActionPlan =
   | Readonly<{ kind: "group-settlement"; candidate: GroupSettlementCandidate }>
   | Readonly<{ kind: "harvest-settlement"; candidate: BumperHarvestSettlementCandidate }>
   | Readonly<{ kind: "oath-root"; candidate: OathRootCandidate }>
+  | Readonly<{ kind: "oath-recovery"; candidate: OathRecoveryCandidate }>
   | Readonly<{ kind: "harvest-root"; candidate: BumperHarvestRootCandidate; narration: PublicNegationNarration | null; recipient: Readonly<{ participantId: string; participantName: string }> | null }>
   | Readonly<{ kind: "halberd-root"; candidate: HalberdOrderedRootCandidate }>
   | Readonly<{ kind: "group-target-root"; candidate: GroupTargetBranchCandidate; narration: PublicNegationNarration | null }>
@@ -214,6 +218,7 @@ export function selectPreAcquisitionPublicAction(
   if (input.lustDuel) return { kind: "lust-duel", candidate: input.lustDuel };
   if (input.groupSettlement) return { kind: "group-settlement", candidate: input.groupSettlement };
   if (input.bumperHarvestSettlement) return { kind: "harvest-settlement", candidate: input.bumperHarvestSettlement };
+  if (input.oathRecovery?.latest) return { kind: "oath-recovery", candidate: input.oathRecovery };
   if (input.oathRoot) return { kind: "oath-root", candidate: input.oathRoot };
   if (input.bumperHarvestRoot) return {
     kind: "harvest-root",
@@ -392,6 +397,26 @@ function buildOathRootAction(candidate: OathRootCandidate, input: PreAcquisition
   };
 }
 
+function buildOathRecoveryAction(candidate: OathRecoveryCandidate, input: PreAcquisitionPublicActionBuildOptions): PublicCardDisplayAction {
+  const { root, source, fact, recipients } = candidate;
+  const copy = formatCommittedPublicOutcomeWithSegments(fact.committedOutcome!, [source, ...recipients]);
+  const headline = copy?.message ?? "Oath recovery resolved.";
+  return {
+    key: ["oath", fact.identity.interactionId, fact.frameId, root.id].join(":"),
+    rootEventId: root.id, interactionId: fact.identity.interactionId, rootFrameId: fact.frameId,
+    checkpointId: fact.identity.checkpointId, presentationRevision: fact.identity.presentationRevision,
+    sourceId: source.id, targetId: null, cardFace: root.card, cardKind: "Oath",
+    cardLabel: cardDefinition("Oath").name.toUpperCase(), ariaLabel: headline, phaseNotice: "RECOVERY RESOLVED",
+    motion: { type: "negation", scopeKey: [input.roomCode, fact.identity.interactionId, root.id].join(":"), freshEventIds: [] },
+    publicInteractionNarration: {
+      eventId: fact.eventId, publicSequence: fact.order, rootEventId: root.id,
+      interactionId: fact.identity.interactionId, rootFrameId: fact.frameId, actorId: source.id,
+      checkpointId: fact.identity.checkpointId, headline, headlineSegments: copy?.segments,
+      compactHeadline: headline, accessibleLabel: headline, phase: "FINAL",
+    },
+  };
+}
+
 function buildHarvestRootAction(
   candidate: BumperHarvestRootCandidate,
   narration: PublicNegationNarration | null,
@@ -556,6 +581,7 @@ export function buildPreAcquisitionPublicAction(
     case "group-settlement": return buildGroupSettlementAction(plan.candidate, input.roomCode);
     case "harvest-settlement": return buildHarvestSettlementAction(plan.candidate);
     case "oath-root": return buildOathRootAction(plan.candidate, input);
+    case "oath-recovery": return buildOathRecoveryAction(plan.candidate, input);
     case "harvest-root": return buildHarvestRootAction(plan.candidate, plan.narration, plan.recipient, input);
     case "halberd-root": return buildHalberdRootAction(plan.candidate);
     case "group-target-root": return buildGroupTargetRootAction(plan.candidate, plan.narration, input);
