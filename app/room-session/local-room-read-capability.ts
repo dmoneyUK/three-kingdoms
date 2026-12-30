@@ -5,6 +5,60 @@ import { PRIVATE_HAND_REVEAL_DURATION_MS } from "../../game/private-hand.js";
 import { privateProofWindowContains } from "../../game/room-safety.js";
 import { cardDefinition } from "../../game/cards";
 import { normalizePublicSharedWindow, type PublicSharedResponseWindow } from "../../game/shared-response-presentation";
+import { projectOathRecoveryCandidate, projectOathSimultaneousRootCandidate } from "../presentation/projection/group-harvest";
+
+function localOathSource(room: Room | null): room is Room {
+  if (!localReadEnabled() || room?.status !== "playing" || !room.meId
+    || room.players.some(player => player.isBot || player.isTestPlayer && !(room.isTestRoom && room.isTestController))) return false;
+  return room.players.some(player => player.id === room.meId && player.alive && player.seat === room.turnSeat);
+}
+
+function localOathWindow(room: Room | null) {
+  if (!localOathSource(room) || room.phase !== "response") return null;
+  const snapshot = room.presentationSnapshot, scene = snapshot?.interaction, scope = snapshot?.oathRecipientScope;
+  const chain = snapshot?.reactionChain;
+  if (!scene || scene.semantics !== "PROVEN" || !scope || scope.sourceId !== room.meId || scope.effectState !== "ACTIVE"
+    || scope.activeFrameId !== scope.rootFrameId || !chain || chain.nodes.length !== 0) return null;
+  return projectOathSimultaneousRootCandidate({ scope, chain, hasInteraction: true, stage: scene.stage,
+    interactionId: scene.interactionId, rootFrameId: scene.rootFrameId, activeFrameId: scene.activeFrameId,
+    checkpointId: scene.checkpointId, presentationRevision: scene.presentationRevision, sourceId: scene.sourceId,
+    timeline: room.timelineHistory ?? room.timeline, players: room.players });
+}
+
+export function isLocalOathNegation(room: Room | null): boolean {
+  return Boolean(localOathWindow(room));
+}
+
+function localOathRecovery(room: Room | null) {
+  if (!localOathSource(room)) return null;
+  const candidate = projectOathRecoveryCandidate({ snapshot: room.presentationSnapshot ?? null,
+    timeline: room.timelineHistory ?? room.timeline, players: room.players });
+  return candidate?.source.id === room.meId ? candidate : null;
+}
+
+function isLocalOathRecoveryRead(room: Room | null): boolean {
+  return Boolean(room && ["response", "resolving"].includes(room.phase ?? "") && localOathRecovery(room));
+}
+
+/** A fresh read must carry the original root and the actual simultaneous recipients. */
+export function isLocalOathSuccessor(current: Room | null, candidate: Room): boolean {
+  if (!current || candidate.code !== current.code || candidate.meId !== current.meId || !candidate.actionRevision
+    || candidate.actionRevision === current.actionRevision || !localOathSource(candidate)) return false;
+  const window = localOathWindow(current), previous = localOathRecovery(current), after = localOathRecovery(candidate);
+  if ((!window && !previous) || !after) return false;
+  const scope = window?.scope;
+  const recipientIds = scope?.recipientIds ?? previous!.recipientIds;
+  if (after.recipientIds.length !== recipientIds.length || after.recipientIds.some(id => !recipientIds.includes(id))
+    || after.root.id !== (scope?.rootEventId ?? previous!.root.id)
+    || after.root.resolutionId !== (scope?.rootResolutionId ?? previous!.root.resolutionId)
+    || after.fact.identity.interactionId !== (scope?.interactionId ?? previous!.fact.identity.interactionId)
+    || after.fact.frameId !== (scope?.rootFrameId ?? previous!.fact.frameId)
+    || previous && after.fact.eventId !== previous.fact.eventId) return false;
+  if (["play", "play-struck"].includes(candidate.phase ?? "")) {
+    return candidate.isMyTurn && candidate.currentAction?.kind === "turn" && candidate.currentAction.actorId === candidate.meId;
+  }
+  return isLocalOathRecoveryRead(candidate);
+}
 
 export type LocalRetaliationReadIntent = { kind: "apply"; key: string } | { kind: "decline" };
 
@@ -2212,7 +2266,8 @@ export function localRoomReadCapability(room: Room | null): "v1" | "local-cohere
   if (!localReadEnabled()) return undefined;
   if (room?.status === "lobby" && !room.isTestRoom && !room.isTestController) return "v1";
   if (room?.status !== "playing") return undefined;
-  if (isLocalComposureTurnRead(room) || isLocalComposureRead(room) || isLocalGanglieRead(room) || isLocalOrdinaryDiscardRead(room) || isLocalRetaliationRead(room) || isLocalCommittedLossWindow(room) || isLocalTriumphantRead(room) || isLocalBumperHarvestFinalHold(room) || isLocalDyingWindowRead(room)
+  if (isLocalComposureTurnRead(room) || isLocalComposureRead(room) || isLocalGanglieRead(room) || isLocalOrdinaryDiscardRead(room) || isLocalRetaliationRead(room) || isLocalCommittedLossWindow(room) || isLocalTriumphantRead(room)
+    || isLocalOathNegation(room) || isLocalOathRecoveryRead(room) || isLocalBumperHarvestFinalHold(room) || isLocalDyingWindowRead(room)
     || isLocalBorrowedSwordRead(room)) return "local-coherent";
   if (localZhugeStargazing(room) || localGuoJiaJudgement(room) || localGuoJiaArrival(room) || localGuoJiaLegacyWindow(room) || localGuoJiaLegacyArrival(room) || localLightningJudgement(room) || isLocalEightTrigramsWindow(room)
     || localKirinChoice(room) || localFrostChoice(room) || localAxeChoice(room) || localTargetHandChoice(room) || localYinYangChoice(room) || localGreenDragonChoice(room)

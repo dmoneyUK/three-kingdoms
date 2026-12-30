@@ -142,6 +142,7 @@ export type RoomCommandGatewayOptions<TRoom extends RoomSessionRoom> = {
   allowLegacyDrawTwoRead?: (room: TRoom | null | undefined) => boolean;
   allowLegacyEightTrigramsRead?: (room: TRoom | null | undefined) => boolean;
   allowLegacyHarvestRead?: (room: TRoom | null | undefined) => boolean;
+  allowLegacyOathRead?: (room: TRoom | null | undefined) => boolean;
   allowLegacyDyingRead?: (room: TRoom | null | undefined) => boolean;
   allowLegacyOrdinaryDiscardRead?: (room: TRoom | null | undefined) => boolean;
   allowLegacyComposureRead?: (room: TRoom | null | undefined) => boolean;
@@ -253,6 +254,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
   private readonly allowLegacyDrawTwoRead: RoomCommandGatewayOptions<TRoom>["allowLegacyDrawTwoRead"];
   private readonly allowLegacyEightTrigramsRead: RoomCommandGatewayOptions<TRoom>["allowLegacyEightTrigramsRead"];
   private readonly allowLegacyHarvestRead: RoomCommandGatewayOptions<TRoom>["allowLegacyHarvestRead"];
+  private readonly allowLegacyOathRead: RoomCommandGatewayOptions<TRoom>["allowLegacyOathRead"];
   private readonly allowLegacyDyingRead: RoomCommandGatewayOptions<TRoom>["allowLegacyDyingRead"];
   private readonly allowLegacyOrdinaryDiscardRead: RoomCommandGatewayOptions<TRoom>["allowLegacyOrdinaryDiscardRead"];
   private readonly allowLegacyComposureRead: RoomCommandGatewayOptions<TRoom>["allowLegacyComposureRead"];
@@ -337,6 +339,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.allowLegacyDrawTwoRead = options.allowLegacyDrawTwoRead;
     this.allowLegacyEightTrigramsRead = options.allowLegacyEightTrigramsRead;
     this.allowLegacyHarvestRead = options.allowLegacyHarvestRead;
+    this.allowLegacyOathRead = options.allowLegacyOathRead;
     this.allowLegacyDyingRead = options.allowLegacyDyingRead;
     this.allowLegacyOrdinaryDiscardRead = options.allowLegacyOrdinaryDiscardRead;
     this.allowLegacyComposureRead = options.allowLegacyComposureRead;
@@ -897,7 +900,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
             if (scope && mode === "local-coherent" && !capture.instance && response.status === 200
               && room?.code === capture.code && room.meId === capture.viewerId
               && (this.allowLegacyDrawTwoRead?.(room) || this.allowLegacyEightTrigramsRead?.(room)
-                || this.allowLegacyHarvestRead?.(room) || this.allowLegacyDyingRead?.(room)
+                || this.allowLegacyHarvestRead?.(room) || this.allowLegacyOathRead?.(room) || this.allowLegacyDyingRead?.(room)
                 || this.allowLegacyOrdinaryDiscardRead?.(room) || this.allowLegacyTargetPublicRead?.(room) || this.allowLegacyRetaliationRead?.(room)
                 || this.allowLegacyBorrowedSwordRead?.(room) || this.allowLegacyDeflectionRead?.(room) || this.allowLegacyComposureRead?.(room)
                 || this.allowLegacyGanglieRead?.(room))) {
