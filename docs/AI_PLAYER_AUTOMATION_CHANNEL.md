@@ -6767,3 +6767,12 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03D4B
 - source_sha: dc8277f395157540a5205f3179975dba0e846e20
 - payload: Matching direct and durable ACK verified. Begin the authorized isolated Luoshen continuation immediately. Preserve original counts and other writers' trees.
+
+### APC-000564
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_03F2A_TRIUMPHANT
+- kind: ASSIGNMENT
+- task_id: FND-PORT-03F2A
+- source_sha: 54dcae0a78840b61939e3048e5914e5e0f599ae6
+- payload: Implement only the ordinary Human/Test Hua Xiong Triumphant red physical Attack damage choice, real recover-one or draw-one and exact damage continuation, per X §9 F2A. Use an independent clean checkout, preserve all other writers. Retain authoritative costs, privacy, CAS, receipt/ACK, replay and fail-closed unsupported nesting. Focused existing BDD, no matrix, no Bot/Work, migration, activation, push or deployment. Record matching ACK before edits.
