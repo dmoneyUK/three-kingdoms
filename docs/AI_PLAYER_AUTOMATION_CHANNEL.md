@@ -7003,3 +7003,12 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-04B2
 - source_sha: de4c85628e91e2dd6a1d30649b74d7a0578d3c26
 - payload: Verify the unchanged WIP and fixed seed contract in tests/run-bot-runtime-tests.mjs:101. Record the prior command and expected fixture, then execute the same named focused once with GAME_TEST_BOT_DECK_SEED=aip-d76-c07-v1 added to the original environment. This restores the existing runner seed, not a new seed or weakened assertion. Expect the real Attack in the fixture and both rescue/defeat branches with all existing guards, ACK and inventory. Preserve setup and historical failures. Stop on any new failure. No extra tests, push or deploy.
+
+### APC-000588
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_SELF_SACRIFICE
+- kind: TASK_AVAILABLE
+- task_id: FND-PORT-02D2B
+- source_sha: 7a558f5582c6533493ecf91e22da6bfb9a6cc530
+- payload: Under Master 2.6 and AI complex paths sections 0, 1 and 10, deliver the independently useful ordinary Human/Test Huang Gai Self Sacrifice behavior. Use a complete exclusive isolated checkout from this Main, preserving all other writers. Re-anchor the real lose_draw producer and actual dying_draw/04A2 successor against current source. Payment of 1 HP and usage/causal/public cost must be one protected commit, then real two-card draw once if alive, or the actual protected dying/Peach/defeat path before draw if rescued. Prove exact physical cards, no second HP cost, replay, privacy, receipt/ACK and applicable restart. Fail closed on unsupported nesting/Work or unproven parent. Do not extend generic guards or reuse a fabricated Attack root. Reuse existing focused Huang Gai/peach fixtures, no extra matrix. Inspect historical failures and stop rules before any run. Own only your isolated tree and its Handover, no push, migration, activation or deployment. Confirm ACK, clean base and actual ACTIVE to Manager.
