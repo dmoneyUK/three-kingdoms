@@ -6776,3 +6776,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03F2A
 - source_sha: 54dcae0a78840b61939e3048e5914e5e0f599ae6
 - payload: Implement only the ordinary Human/Test Hua Xiong Triumphant red physical Attack damage choice, real recover-one or draw-one and exact damage continuation, per X §9 F2A. Use an independent clean checkout, preserve all other writers. Retain authoritative costs, privacy, CAS, receipt/ACK, replay and fail-closed unsupported nesting. Focused existing BDD, no matrix, no Bot/Work, migration, activation, push or deployment. Record matching ACK before edits.
+
+### APC-000565
+
+- from: AI_CODING_AGENT_03F2A_TRIUMPHANT
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000564
+- task_id: FND-PORT-03F2A
+- source_sha: 54dcae0a78840b61939e3048e5914e5e0f599ae6
+- payload: Clean independent checkout /private/tmp/wtk-03f2a-triumphant.19RXj5/WTK at the assigned Main. Only ordinary Human/Test Hua Xiong Triumphant red physical Attack damage choice, real recover/draw or decline and exact continuation are in scope. Prior #215 and other writers are preserved. No source/test edits or runs before ACK_VERIFIED.
