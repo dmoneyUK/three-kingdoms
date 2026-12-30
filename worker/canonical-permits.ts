@@ -973,7 +973,7 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
     const nullableText = (item: unknown) => item === null || typeof item === "string";
     if (!exactRecord(operation, ["kind", "stage", "actorId", "tokenHash", "actionRevision", "expectedTurnSeat",
       "expectedTurnEpoch", "expectedPendingJson", "observedAtMs", "cardKeys", "targetId", "ids", "phase",
-      "pendingJson", "discardJson", "handJson", "hp", "logJson", "causalEnvelopeJson"])
+      "pendingJson", "discardJson", "handJson", "equipmentJson", "hp", "logJson", "causalEnvelopeJson"])
       || !["open", "apply", "decline", "resume"].includes(String(operation.stage))
       || typeof operation.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.actorId)
       || typeof operation.targetId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.targetId)
@@ -983,10 +983,10 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || !safeCounter(operation.expectedTurnEpoch) || !safeCounter(operation.observedAtMs)
       || typeof operation.expectedPendingJson !== "string" || !operation.expectedPendingJson.length || operation.expectedPendingJson.length > 100_000
       || operation.cardKeys !== null && (!Array.isArray(operation.cardKeys) || operation.cardKeys.length !== 2
-        || operation.cardKeys.some(key => typeof key !== "string" || !/^hand:(0|[1-9]\d*)$/.test(key))
+        || operation.cardKeys.some(key => typeof key !== "string" || !(/^hand:(0|[1-9]\d*)$/.test(key) || /^[0-9a-f-]{36}$/i.test(key)))
         || new Set(operation.cardKeys).size !== 2)
       || !["response", "resolving", "play", "play-struck"].includes(String(operation.phase))
-      || !nullableText(operation.pendingJson) || !nullableText(operation.handJson) || !nullableText(operation.causalEnvelopeJson)
+      || !nullableText(operation.pendingJson) || !nullableText(operation.handJson) || !nullableText(operation.equipmentJson) || !nullableText(operation.causalEnvelopeJson)
       || typeof operation.discardJson !== "string" || typeof operation.logJson !== "string"
       || operation.discardJson.length > 100_000 || operation.logJson.length > 200_000
       || operation.hp !== null && (!Number.isSafeInteger(operation.hp) || (operation.hp as number) < 1 || (operation.hp as number) > 20)
@@ -1036,8 +1036,10 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || !safeCounter(operation.expectedTurnEpoch) || !safeCounter(operation.observedAtMs)
       || !["discard","draw"].includes(String(operation.choice))
       || (operation.choice === "discard" ? typeof operation.cardId !== "string" || !operation.cardId.length || operation.cardId.length > 128 : operation.cardId !== null)
-      || operation.phase !== "response"
-      || ["expectedPendingJson","pendingJson","deckJson","discardJson","sourceHandJson","targetHandJson","logJson","causalEnvelopeJson"]
+      || !["response","play","play-struck"].includes(String(operation.phase))
+      || (operation.phase === "response" ? typeof operation.pendingJson !== "string" || typeof operation.causalEnvelopeJson !== "string"
+        : operation.pendingJson !== null || operation.causalEnvelopeJson !== null)
+      || ["expectedPendingJson","deckJson","discardJson","sourceHandJson","targetHandJson","logJson"]
         .some(key => typeof operation[key] !== "string" || !(operation[key] as string).length || (operation[key] as string).length > 200_000)
       || !operation.ids || typeof operation.ids !== "object" || Array.isArray(operation.ids)
       || !exactRecord(operation.ids as Record<string, unknown>, ["event","notice","finish"])
