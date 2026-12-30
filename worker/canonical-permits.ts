@@ -149,7 +149,7 @@ export function validServerTransport(value: unknown, roomUuid: string): value is
       } else if (d.operation === "judgement_checkpoint") {
         if (!exactKeys(d, [...common, "observedP", "checkpointId", "stage"])
           || !uuid(d.checkpointId) || !safeCounter(d.observedP) || d.phase !== "resolving"
-          || !["choice_recorded", "destination_committed", "resume_draw", "cavalry_final"].includes(String(d.stage))) return false;
+          || !["choice_recorded", "destination_committed", "resume_draw", "cavalry_final", "purpose"].includes(String(d.stage))) return false;
       } else if (d.operation !== "normal_automatic_draw" || !exactKeys(d, common)
         || !["draw","draw-skip-play","draw-skip-draw","draw-skip-play-skip-draw"].includes(String(d.phase))) return false;
     }
@@ -925,7 +925,8 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
     const common = ["kind", "actorId", "expectedPendingJson", "expectedS", "expectedP", "turnEpoch", "turnSeat"];
     const fields = operation.kind === "w10_judgement_destination"
       ? ["checkpointJson", "discardJson", "logJson", "handJson"]
-      : ["step", "phase", "pendingJson", "deckJson", "discardJson", "logJson", "causalEnvelopeJson", "playerChanges"];
+      : ["step", "phase", "pendingJson", "deckJson", "discardJson", "logJson", "causalEnvelopeJson", "playerChanges",
+        ...(operation.step === "purpose" ? ["purposeNow"] : [])];
     const nullableText = (item: unknown) => item === null || typeof item === "string";
     if (!exactRecord(operation, [...common, ...fields])
       || typeof operation.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.actorId)
@@ -936,7 +937,8 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       if (typeof operation.checkpointJson !== "string" || !nullableText(operation.handJson)) return null;
       return operation as unknown as Extract<CanonicalOperationInput, { kind: "w10_judgement_destination" }>;
     }
-    if (!["delayed", "resume_draw", "cavalry_final"].includes(String(operation.step)) || typeof operation.phase !== "string"
+    if (!["delayed", "resume_draw", "cavalry_final", "purpose"].includes(String(operation.step)) || typeof operation.phase !== "string"
+      || operation.step === "purpose" && !safeCounter(operation.purposeNow)
       || !nullableText(operation.pendingJson) || !nullableText(operation.deckJson) || !nullableText(operation.causalEnvelopeJson)
       || !Array.isArray(operation.playerChanges) || operation.playerChanges.length > 1
       || operation.playerChanges.some((change: unknown) => {

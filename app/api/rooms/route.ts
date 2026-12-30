@@ -82,7 +82,7 @@ import { executeCanonicalPaidHandLossRestore } from "./canonical/writer";
 import { hasPaidHandLossResume, isPaidCheckpointRecord, readPaidCheckpoint, removePrivatePaidContinuations, suspendPaidCheckpoint, type PaidCheckpoint } from "./canonical/paid-checkpoint";
 import { executeCanonicalHeartbeat } from "./canonical/heartbeat";
 import { executeCanonicalInfluencingAttackTransition } from "./canonical/operations/hero-active";
-import { judgementRosterIsHumanOrControlledTest, readCanonicalDelayedJudgementWindow, readCanonicalDelayedPlacementWindow, parseJudgementEffectiveCheckpoint, readCanonicalJudgementCheckpoint, supportsCanonicalJudgementCheckpoint, type JudgementEffectiveCheckpoint } from "./canonical/operations/judgement-checkpoint";
+import { judgementLogRecords, judgementRosterIsHumanOrControlledTest, readCanonicalDelayedJudgementWindow, readCanonicalDelayedPlacementWindow, parseJudgementEffectiveCheckpoint, readCanonicalJudgementCheckpoint, supportsCanonicalJudgementCheckpoint, type JudgementEffectiveCheckpoint } from "./canonical/operations/judgement-checkpoint";
 import type { CanonicalPrivateChoiceInput, CanonicalJudgementRecordInput, CanonicalJudgementStepInput, CanonicalJudgementDestinationInput, CanonicalJudgementResumeInput, CanonicalW09WindowSettleInput, CanonicalHarvestStepInput, CanonicalTargetHandInput, CanonicalTargetCardInput } from "./canonical/contracts";
 import { readCanonicalHarvestChoice, readCanonicalHarvestWindow } from "./canonical/operations/choices";
 import { readCanonicalBorrowedSwordWindow, readCanonicalTargetWindow, selectCanonicalTargetHand, selectCanonicalTargetCard } from "./canonical/operations/target-choice";
@@ -99,7 +99,7 @@ import { readCanonicalSnapshot } from "./canonical/room-snapshot";
 import { readCanonicalTurnHandoff } from "./canonical/operations/turn";
 import { canonicalTurnEndContext, nextCanonicalTurnEndChoice, readCanonicalTurnChoice, readCanonicalTurnContinue,
   readCanonicalTurnReactionContext } from "./canonical/operations/turn-reactions";
-import { readCanonicalCavalryResponse, readCanonicalCavalryTarget, readCanonicalCavalryFinal, readCanonicalExtraJudgementWait, readCanonicalGanglieTarget } from "./canonical/operations/judgement-extra";
+import { readCanonicalCavalryResponse, readCanonicalCavalryTarget, readCanonicalCavalryFinal, readCanonicalExtraJudgementWait, readCanonicalLuoshenPurpose, readCanonicalLuoshenRepeat, readCanonicalGanglieTarget } from "./canonical/operations/judgement-extra";
 import { readCanonicalEntourageWindow } from "./canonical/operations/window-settle";
 import type { CanonicalTurnReactionInput, CanonicalRecoveryInput, CanonicalDyingInput, CanonicalSnapshot, CanonicalW04TransitionInput, CanonicalW05PlayInput, CanonicalW05StratagemContinueInput, CanonicalW05StratagemRootInput } from "./canonical/contracts";
 import { allowsLocalProtectedLobbyTest } from "./canonical/protocol";
@@ -7006,17 +7006,23 @@ function buildCanonicalExtraJudgementStep(snapshot: CanonicalSnapshot, command: 
     && pending.continuation.playerId === actor.id && actor.hero === "zhen-ji" && actor.seat === room.turn_seat
     && !pending.continuation.resolvedEffectIds?.length && !pending.resolvedEffectIds?.length) {
     const options = getTriggeredEffects(turnStartContext(actor));
+    const repeat = room.causal_envelope_json === null ? null : readCanonicalLuoshenRepeat(snapshot);
     if (options.length !== 1 || options[0]?.effectId !== "zhen_ji_luoshen"
       || resolveTriggeredEffect("zhen_ji_luoshen", turnStartContext(actor), {})?.outcome.kind !== "judgement"
-      || room.causal_envelope_json !== null) return null;
+      || room.causal_envelope_json !== null && (!repeat || repeat.actor.id !== actor.id)) return null;
     purpose = "luoshen"; resume = { kind: "luoshen", playerId: actor.id };
     rootEventId = id(1); resolutionId = id(2); activationId = rootEventId;
+    if (repeat) {
+      envelope = repeat.envelope;
+      causal = repeat.pending.causal!;
+    } else {
     const frame = createCausalFrame({ frameId: id(3), stage: "JUDGEMENT",
       origin: { originSourceId: actor.id, originEffect: "luoshen", originalTargetIds: [actor.id] },
       current: { currentSourceId: actor.id, currentEffect: "luoshen", currentTargetIds: [actor.id], resolvingPlayerId: actor.id } });
     envelope = createCausalEnvelope({ interactionId: id(4), frames: [frame], activeFrameId: frame.frameId,
       checkpoint: { checkpointId: id(5), frameId: frame.frameId, stage: "JUDGEMENT" } });
     causal = contextFor(envelope, frame.frameId);
+    }
   } else if (pending.event === "attack_targeted") {
     const bound = readCanonicalCavalryTarget(snapshot);
     if (!bound || bound.source.id !== actor.id) return null;
@@ -8814,6 +8820,83 @@ async function executeCanonicalDelayedJudgement(room: RoomRow, command: Omit<Del
   return executeCanonicalJudgementRecord(env.DB, (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO, room, input);
 }
 
+/** Resume the exact paid Judgement. Each result is reconstructed by the
+ * registry from the same checkpoint and clock, before the protected CAS. */
+export function buildCanonicalJudgementPurpose(snapshot: CanonicalSnapshot, now: number | undefined): CanonicalJudgementResumeInput | null {
+  const bound = readCanonicalLuoshenPurpose(snapshot);
+  if (!bound || !Number.isSafeInteger(now) || now === undefined || now < 0 || snapshot.protocol.kind !== "protected"
+    || !snapshot.room.pending_json || snapshot.room.turn_seat === null) return null;
+  const { room } = snapshot;
+  const { task, judgement, actor, checkpoint } = bound;
+  const target = actor as PlayerRow;
+  // The paid checkpoint has its own ID. Use a disjoint namespace from the
+  // reveal's derived IDs, and refuse collisions with existing public events.
+  const seed = checkpoint.id;
+  const events = judgementLogRecords(room.log_json);
+  if (!events) return null;
+  let namespace = "";
+  for (let n = 1; n < 16 && !namespace; n++) {
+    const candidate = seed.slice(0, -2) + (Number.parseInt(seed.at(-2)!, 16) ^ n).toString(16) + seed.at(-1);
+    if (Array.from({ length: 16 }, (_, i) => delayedJudgementId(candidate, i)).every(id => !events.some(e => e.id === id))) namespace = candidate;
+  }
+  if (!namespace) return null;
+  const id = (index: number) => delayedJudgementId(namespace, index);
+  const r: RoomRow = { ...room, last_activity_at: null };
+  const envelope = parseCausalEnvelope(room.causal_envelope_json);
+  if (!envelope || !judgement.causal) return null;
+  let log = parse<string[]>(room.log_json, []);
+  const deck = parse<Card[]>(room.deck_json, []);
+  const discard = parse<Card[]>(room.discard_json, []);
+  const changes: CanonicalJudgementResumeInput["playerChanges"][number][] = [];
+  const final = task.finalCard;
+  const satisfied = task.result === "satisfied";
+  const held = task.finalDestination === "held";
+  if (held) {
+    if (satisfied) {
+      changes.push({ playerId: target.id, handJson: JSON.stringify([...parse<Card[]>(target.hand_json, []), final]) });
+      log = addPrivateHandArrivalEvent(log, target, final, { sourceZone: "judgement", sourcePlayerId: target.id,
+        rootEventId: task.finalEventId, rootResolutionId: judgement.resolutionId,
+        interactionId: judgement.causal.interactionId, frameId: judgement.causal.frameId }, { eventId: id(0), committedAt: now });
+    } else {
+      discard.push(final);
+      log = addPublicZoneTransitionEvent(log, { message: "The final public Judgement card moves to the Discard.",
+        causal: judgement.causal, envelope, rootEventId: judgement.actionRootEventId, sourceEventId: task.finalEventId,
+        actorId: target.id, affectedPlayerIds: [target.id], card: final,
+        from: { zone: "JUDGEMENT", ownerId: target.id }, to: { zone: "DISCARD", ownerId: null }, eventId: id(0) });
+    }
+  } else if (task.finalDestination === "hand" && !satisfied) return null;
+  const base = { kind: "w10_judgement_resume" as const, step: "purpose" as const, purposeNow: now,
+    actorId: target.id, expectedPendingJson: room.pending_json!, expectedS: snapshot.protocol.control.scheduling_revision,
+    expectedP: snapshot.protocol.control.projection_revision, turnEpoch: room.turn_epoch, turnSeat: room.turn_seat! };
+  const result = (phase: string, pending: Pending | null, causal: CausalEnvelope | null): CanonicalJudgementResumeInput => ({
+    ...base, phase, pendingJson: pending ? serializePending(pending) : null, deckJson: JSON.stringify(deck),
+    discardJson: JSON.stringify(discard), logJson: JSON.stringify(log),
+    causalEnvelopeJson: causal ? JSON.stringify(causal) : null, playerChanges: changes,
+  });
+  const resolutionId = judgement.resolutionId;
+  if (judgement.resume.kind === "luoshen" && judgement.purpose === "luoshen") {
+    const rule = judgementResolutionFor("luoshen");
+    if (!satisfied) {
+      log = addLogWithId(log, `${target.name} judges ${final.rank}${final.suit} with ${rule.label}. ${rule.failureText}`,
+        undefined, { resolutionId, importance: "essential", finalResult: true }, id(1)).log;
+      return result("draw", null, null);
+    }
+    log = addLogWithId(log, `${target.name} judges ${final.rank}${final.suit} with ${rule.label} and obtains it.`,
+      undefined, { resolutionId, importance: "essential", finalResult: true }, id(1)).log;
+    const notice = addLogWithId(log, `${target.name} may use Godess of Luo River again.`, undefined, { resolutionId }, id(2));
+    log = notice.log;
+    const nextEnvelope = causalEnvelopeAtStage(r, judgement.causal, "JUDGEMENT", {
+      currentSourceId: target.id, currentEffect: "luoshen", currentTargetIds: [target.id], resolvingPlayerId: target.id,
+    }, id(15));
+    if (!nextEnvelope) return null;
+    const pending: TriggerPending = withPresentationBarrier({ kind: "trigger", event: "turn_start", actorId: target.id,
+      reason: `${target.name} may use Godess of Luo River again, or decline`, deadline: nextResponseDeadline(target),
+      causal: judgement.causal, continuation: { kind: "turn_start_event", playerId: target.id, causal: judgement.causal } }, log, notice.eventId);
+    return result("response", pending, nextEnvelope);
+  }
+  return null;
+}
+
 /** Build one D101 step from the same protected snapshot used by the permit. */
 /** Materialize the real final Cavalry card and the original Attack continuation.
  * The returned snapshot is private planning state. It is never written or
@@ -8877,7 +8960,8 @@ export function buildCanonicalJudgementStep(snapshot: CanonicalSnapshot):
       logJson: room.log_json!, causalEnvelopeJson: room.causal_envelope_json, playerChanges: [] };
   }
   const checkpoint = readCanonicalJudgementCheckpoint(snapshot);
-  if (!checkpoint || snapshot.protocol.kind !== "protected" || !snapshot.room.pending_json || snapshot.room.turn_seat === null) return null;
+  if (!checkpoint) return buildCanonicalJudgementPurpose(snapshot, Date.now());
+  if (snapshot.protocol.kind !== "protected" || !snapshot.room.pending_json || snapshot.room.turn_seat === null) return null;
   // The checkpoint reader has already checked the controller types and room ownership.
   const room: RoomRow = { ...snapshot.room, last_activity_at: null };
   const players = snapshot.players as PlayerRow[];

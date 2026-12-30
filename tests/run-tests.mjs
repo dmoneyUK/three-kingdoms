@@ -53,6 +53,7 @@ const workerRestartTestNames = new Set([
   "FND-PORT-04B1 PROTECTED: excess hand discard resumes the next living turn after same-store restart",
   "FND-PORT-03A W07 ACK survives same-store Worker restart and deadline Alarm",
   "FND-PORT-03D1 protected Bumper Harvest resolves real Negation and choices",
+  "FND-PORT-03D4B protected Luoshen repeats after real Judgement replacement",
   "FND-PORT-02D2A PROTECTED: Lu Xun running phase resume recovers after same-store restart",
   "FND-PORT-02D2A PROTECTED: Lu Xun committed W06 recovers after same-store restart",
   "FND-PORT-02D2A PROTECTED: Lu Xun optional W05 wait survives same-store restart",
@@ -69,7 +70,8 @@ if (workerRestartControlEnabled && (profile !== "bot-runtime" || ciEnvironment
     || apiTestFiles[0] === "tests/api/equipment.test.mjs"
       && localEnv.GAME_TEST_NAME_PATTERN === "FND-PORT-04B1 PROTECTED: excess hand discard resumes the next living turn after same-store restart"
     || apiTestFiles[0] === "tests/api/stratagems.test.mjs"
-      && localEnv.GAME_TEST_NAME_PATTERN === "FND-PORT-03D1 protected Bumper Harvest resolves real Negation and choices")
+      && [ "FND-PORT-03D1 protected Bumper Harvest resolves real Negation and choices",
+        "FND-PORT-03D4B protected Luoshen repeats after real Judgement replacement" ].includes(localEnv.GAME_TEST_NAME_PATTERN))
   || !workerRestartTestNames.has(localEnv.GAME_TEST_NAME_PATTERN))) {
   localWorker.cleanup();
   throw new Error("The authenticated Worker restart control is restricted to the one named local bot-runtime test.");

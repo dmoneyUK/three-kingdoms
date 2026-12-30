@@ -779,7 +779,7 @@ export type JudgementCheckpointObligation = {
   observedS: number;
   observedP: number;
   checkpointId: string;
-  stage: JudgementEffectiveCheckpoint["stage"] | "cavalry_final";
+  stage: JudgementEffectiveCheckpoint["stage"] | "cavalry_final" | "purpose";
   checkpointRef: string;
 };
 
@@ -787,10 +787,11 @@ export async function classifyCanonicalJudgementCheckpoint(snapshot: CanonicalSn
   const checkpoint = readCanonicalJudgementCheckpoint(snapshot);
   const cavalry = checkpoint ? null : (await import("./judgement-extra")).readCanonicalCavalryFinal(snapshot);
   const { room, protocol } = snapshot;
-  if ((!checkpoint && !cavalry) || protocol.kind !== "protected" || room.turn_seat === null) return null;
-  const checkpointId = checkpoint?.id ?? cavalry!.checkpoint.id;
-  const actorId = checkpoint?.actorId ?? cavalry!.source.id;
-  const stage = checkpoint?.stage ?? "cavalry_final";
+  const extra = checkpoint || cavalry ? null : (await import("./judgement-extra")).readCanonicalLuoshenPurpose(snapshot);
+  if ((!checkpoint && !cavalry && !extra) || protocol.kind !== "protected" || room.turn_seat === null) return null;
+  const identity = checkpoint ? { id: checkpoint.id, actorId: checkpoint.actorId, stage: checkpoint.stage }
+    : cavalry ? { id: cavalry.checkpoint.id, actorId: cavalry.source.id, stage: "cavalry_final" as const }
+    : { id: extra!.checkpoint.id, actorId: extra!.actor.id, stage: "purpose" as const };
   const sha = async (text: string) => Array.from(new Uint8Array(await crypto.subtle.digest(
     "SHA-256", new TextEncoder().encode(text))), byte => byte.toString(16).padStart(2, "0")).join("");
   try {
@@ -798,12 +799,12 @@ export async function classifyCanonicalJudgementCheckpoint(snapshot: CanonicalSn
       room.log_json, room.causal_envelope_json, snapshot.players.map(player => [
         player.id, player.hand_json, player.judgement_json, player.equipment_json, player.hp,
       ])]));
-    const checkpointRef = await sha(JSON.stringify(["judgement_checkpoint", room.id, checkpointId,
-      stage, room.turn_epoch, room.turn_seat, protocol.control.scheduling_revision,
+    const checkpointRef = await sha(JSON.stringify(["judgement_checkpoint", room.id, identity.id,
+      identity.stage, room.turn_epoch, room.turn_seat, protocol.control.scheduling_revision,
       protocol.control.projection_revision, actionRevision]));
     return { kind: "server_immediate", operation: "judgement_checkpoint", roomUuid: room.id,
-      turnEpoch: room.turn_epoch, turnSeat: room.turn_seat, actorId, actionRevision,
+      turnEpoch: room.turn_epoch, turnSeat: room.turn_seat, actorId: identity.actorId, actionRevision,
       phase: "resolving", observedS: protocol.control.scheduling_revision,
-      observedP: protocol.control.projection_revision, checkpointId, stage, checkpointRef };
+      observedP: protocol.control.projection_revision, checkpointId: identity.id, stage: identity.stage, checkpointRef };
   } catch { return null; }
 }
