@@ -7399,3 +7399,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03F2A-PAN-FENG-RECOVERY
 - source_sha: a381293b2436c441439dcc730565872ff8d91378
 - payload: Exclusive `/private/tmp/wtk-panfeng-recovery.hB6xLZ/WTK` verified at handover c1cd1a85cd6ec9af9370a9d4214699f809685d46. Source/test WIP SHA256 1e2d7c87602a2054d774ab7c24d34875f361623d91553fe26b25bcafcaa652c1 preserved also as `/private/tmp/wtk-03f2a-recovery-stop-wip.patch`. Original STOP/build logs verified. Six actual and two setup failures retained. No source edits or tests since STOP. Awaiting ACK_VERIFIED for the bounded Huang Yueying fixture correction and one original focused verification after build.
+
+### APC-000628
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_AXE_FIXTURE
+- kind: ACK_VERIFIED
+- in_reply_to: APC-000627
+- task_id: FND-PORT-03F2A-PAN-FENG-RECOVERY
+- source_sha: a381293b2436c441439dcc730565872ff8d91378
+- payload: Matching direct and durable ACK and exclusive WIP fingerprint verified. Proceed with the bounded Huang Yueying fixture correction and one original focused run after the required build. Preserve six actual and two setup failures and STOP on any new failure.
