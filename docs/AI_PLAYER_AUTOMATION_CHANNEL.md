@@ -6845,3 +6845,12 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03D4B
 - source_sha: 2fcff13d6689c2c766eae6c2ed7f3b185ab3254c
 - payload: The second lethal focused reached real rescue and observed 13 rather than 9 commits. Its baseline was taken before the original hit and W10 judgement, whereas the asserted delta covers the later Ganglie damage and rescue or defeat. Move only the control baseline to after the source Ganglie choice becomes available and before take_damage. Keep the physical baseline and exact 8 or 9 delta, ACK, privacy and replay assertions. Prior source diff feacb0b4d71967b38d7ce636e6ef491182a0419c3b631ab294b96942a3c5ab19, log bb6c07812da22c69bc11d68810792e74a5d57d4ae0799539c27caaa49899cda7. Record the command and expected stage counts, then run the original named focused once. Stop on any new failure. Preserve eight prior nonlethal and two lethal failures and all WIP. No product change or extra matrix.
+
+### APC-000572
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_OATH_SECOND_WIND
+- kind: ASSIGNMENT
+- task_id: FND-PORT-03F2C
+- source_sha: d282968f3f9dc7d2d02cd4a40a9cecea3e7e5e60
+- payload: Continue the actual last-hand-card Lu Xun Second Wind continuation for protected ordinary Oath play or Oath Negation only, using controlled #221. Suspend the real Oath window, resolve the real private hand loss choice and resume the exact original window with receipt and ACK. Bind physical card, original root, actor and causal state. Preserve fail-closed unsupported combinations, all previous 03F2C counts and other writers. Independent clean checkout, no source or test edits before matching ACK_VERIFIED. No push, deployment, migration, Bot or Work. Formal integration requires applicable Main predecessors.
