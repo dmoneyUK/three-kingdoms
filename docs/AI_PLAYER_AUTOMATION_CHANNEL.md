@@ -6854,3 +6854,23 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03F2C
 - source_sha: d282968f3f9dc7d2d02cd4a40a9cecea3e7e5e60
 - payload: Continue the actual last-hand-card Lu Xun Second Wind continuation for protected ordinary Oath play or Oath Negation only, using controlled #221. Suspend the real Oath window, resolve the real private hand loss choice and resume the exact original window with receipt and ACK. Bind physical card, original root, actor and causal state. Preserve fail-closed unsupported combinations, all previous 03F2C counts and other writers. Independent clean checkout, no source or test edits before matching ACK_VERIFIED. No push, deployment, migration, Bot or Work. Formal integration requires applicable Main predecessors.
+
+### APC-000573
+
+- from: AI_CODING_AGENT_OATH_SECOND_WIND
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000572
+- task_id: FND-PORT-03F2C
+- source_sha: d282968f3f9dc7d2d02cd4a40a9cecea3e7e5e60
+- payload: Direct ACK received. Independent clean checkout /private/tmp/wtk-03f2c-oath-secondwind.QKeYGZ/WTK is at the assigned source. X §9 and the existing Oath and Second Wind proof paths are checked. No edits or tests before verification.
+
+### APC-000574
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_OATH_SECOND_WIND
+- kind: ACK_VERIFIED
+- in_reply_to: APC-000572, APC-000573
+- task_id: FND-PORT-03F2C
+- source_sha: d282968f3f9dc7d2d02cd4a40a9cecea3e7e5e60
+- payload: Matching direct ACK and exact clean isolated checkout verified. Begin the authorized Oath and Second Wind continuation immediately. Retain historical failures and other writers.
