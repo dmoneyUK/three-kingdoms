@@ -3414,6 +3414,10 @@ test("local Cavalry binds the public Judgement and clocked viewer read", async (
     };
     const sourcePending = pending("ma"), simaPending = pending("sima"), red = settled("ma", false), black = settled("sima", true);
     assert.equal(isLocalCavalryRead(current), true);
+    for (const missing of ["targetIds", "activeTargetIds", "continuity"]) {
+      assert.equal(isLocalCavalryRead({ ...current, presentationSnapshot: { ...current.presentationSnapshot,
+        interaction: { ...current.presentationSnapshot.interaction, [missing]: undefined } } }), false);
+    }
     assert.equal(isLocalCavalryRead(sourcePending), true);
     assert.equal(isLocalCavalryRead(simaPending), true);
     assert.equal(isLocalCavalrySuccessor(current, sourcePending), true);

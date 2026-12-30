@@ -1144,9 +1144,10 @@ function localCavalryScope(room: Room | null) {
     || room.players.some((player) => player.isBot || player.isTestPlayer && (!room.isTestRoom || !room.isTestController))) return null;
   const snapshot = room.presentationSnapshot, scene = snapshot?.interaction, identity = snapshot?.identity;
   if (!scene || !identity || scene.semantics !== "PROVEN" || !scene.interactionId || !scene.rootFrameId
-    || scene.activeFrameId !== scene.rootFrameId || scene.continuity.relation !== "ROOT_FRAME"
+    || scene.activeFrameId !== scene.rootFrameId || scene.continuity?.relation !== "ROOT_FRAME"
     || scene.interactionId !== identity.interactionId || scene.checkpointId !== identity.checkpointId
-    || scene.presentationRevision !== identity.presentationRevision || scene.targetIds.length !== 1) return null;
+    || scene.presentationRevision !== identity.presentationRevision || !Array.isArray(scene.targetIds) || scene.targetIds.length !== 1
+    || !Array.isArray(scene.activeTargetIds)) return null;
   const sourceId = scene.sourceId, targetId = scene.targetIds[0];
   const source = room.players.find((player) => player.id === sourceId && player.alive && player.hero === "ma-chao");
   const target = room.players.find((player) => player.id === targetId && player.alive);
