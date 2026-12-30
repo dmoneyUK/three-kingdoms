@@ -7012,3 +7012,23 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-02D2B
 - source_sha: 7a558f5582c6533493ecf91e22da6bfb9a6cc530
 - payload: Under Master 2.6 and AI complex paths sections 0, 1 and 10, deliver the independently useful ordinary Human/Test Huang Gai Self Sacrifice behavior. Use a complete exclusive isolated checkout from this Main, preserving all other writers. Re-anchor the real lose_draw producer and actual dying_draw/04A2 successor against current source. Payment of 1 HP and usage/causal/public cost must be one protected commit, then real two-card draw once if alive, or the actual protected dying/Peach/defeat path before draw if rescued. Prove exact physical cards, no second HP cost, replay, privacy, receipt/ACK and applicable restart. Fail closed on unsupported nesting/Work or unproven parent. Do not extend generic guards or reuse a fabricated Attack root. Reuse existing focused Huang Gai/peach fixtures, no extra matrix. Inspect historical failures and stop rules before any run. Own only your isolated tree and its Handover, no push, migration, activation or deployment. Confirm ACK, clean base and actual ACTIVE to Manager.
+
+### APC-000589
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_DAUNTLESS
+- kind: STOP_REVIEW
+- in_reply_to: APC-000587
+- task_id: FND-PORT-04B2
+- source_sha: de4c85628e91e2dd6a1d30649b74d7a0578d3c26
+- payload: Seeded original focused reached real Dauntless damage and rescue submissions then timed out with a canonical paid checkpoint. Log SHA256 56b56f2c4223b63fdd679fe14e2052e147debdc04ec23a7bd1732fbbac14d081. Original WIP 907e9beb6e15e5c08d35b96780120c1833d8ef0993adbb4ca8551ebd838ee082 excluding Handover. Retain previous product failures and separate seed setup failure. Architect/source review identified a definite third-party rescue actor mismatch, though the log does not prove the first runtime rejection.
+
+### APC-000590
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_DAUNTLESS
+- kind: CORRECTION
+- in_reply_to: APC-000589
+- task_id: FND-PORT-04B2
+- source_sha: de4c85628e91e2dd6a1d30649b74d7a0578d3c26
+- payload: In rescue.ts preserve the original dying pending actor for the already validated turnEndDying branch alongside borrowed_sword/ganglie. The shared response temporarily names the rescuer, whereas dauntlessPending requires the original target actor. Preserve sharedRescue round/event, proof, causal and all other branches. Verify original WIP, build after this source change and run the exact original named focused once with the standard fixed deck seed. Expect true rescue/defeat continuation, ACK, physical conservation, next turn and replay assertions. Stop on any new failure, retain counts and logs. No extra tests, push or deploy.
