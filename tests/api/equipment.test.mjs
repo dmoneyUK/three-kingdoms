@@ -1469,9 +1469,9 @@ async function requestOnce(action, values) {
   return { status: response.status, data };
 }
 
-async function requestLocalCanonical(action, game) {
+async function requestLocalCanonical(action, game, options = {}) {
   const response = await fetch(`${baseUrl}/__test/canonical`, { method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ action, roomUuid: game.roomId, code: game.code }) });
+    body: JSON.stringify({ action, roomUuid: game.roomId, code: game.code, ...options }) });
   const text = await response.text();
   let data = null;
   if (text) { try { data = JSON.parse(text); } catch { /* Local fixture diagnostics include status only. */ } }
@@ -1919,16 +1919,35 @@ registerProtectedRuntimeTest("FND-PORT-02C PROTECTED: lost committed response is
     .find((held) => held.kind === "Attack");
   assert.ok(attack, "the active player holds a genuine Attack");
   const before = protectedCounters(game.roomId).split(":").map(Number);
-  const armed = await requestLocalCanonical("arm-w05-play-commit-response-loss", game);
+  const token = game.tokensByPlayer.get(actor.id);
+  const armed = await requestLocalCanonical("arm-w05-play-commit-response-loss", game, { token, holdAfterCommit: true });
   assert.equal(armed.status === 200 && armed.data?.armed === true, true, "the local trusted seam arms one W05 post-commit response loss");
 
-  const [played, ended] = await Promise.all([
-    requestOnce("play_card", { code: game.code, token: game.tokensByPlayer.get(actor.id), cardId: attack.id, targetId: target.id }),
-    requestOnce("end_turn", { code: game.code, token: game.tokensByPlayer.get(actor.id) }),
-  ]);
+  const playRequest = requestOnce("play_card", { code: game.code, token, cardId: attack.id, targetId: target.id });
+  void playRequest.catch(() => {});
+  let played, ended, released, injection;
+  try {
+    const deadline = Date.now() + 8_000;
+    let waiting = false;
+    do {
+      const status = await requestLocalCanonical("w05-play-commit-response-loss-status", game, { token });
+      waiting = status.status === 200 && status.data?.state === "committed_waiting";
+      if (!waiting) await new Promise((resolve) => setTimeout(resolve, 20));
+    } while (!waiting && Date.now() < deadline);
+    assert.equal(waiting, true, "the genuine W05 batch commits before the concurrent end_turn starts");
+    ended = await requestOnce("end_turn", { code: game.code, token });
+    const held = await requestLocalCanonical("w05-play-commit-response-loss-status", game, { token });
+    assert.equal(held.status === 200 && held.data?.state === "committed_waiting", true,
+      "the committed Attack response remains held through the competing end_turn");
+  } finally {
+    released = await requestLocalCanonical("release-w05-play-commit-response-loss", game, { token });
+    played = await playRequest;
+    injection = await requestLocalCanonical("w05-play-commit-response-loss-status", game, { token, consume: true });
+  }
+  assert.equal(released.status === 200 && released.data?.state === "release_requested", true,
+    "the local post-commit barrier is released");
   assert.equal(played.status, 200, protectedDiagnostic("committed Attack with ambiguous batch response", played));
   assert.equal([409, 503].includes(ended.status), true, protectedDiagnostic("concurrent protected end_turn", ended));
-  const injection = await requestLocalCanonical("w05-play-commit-response-loss-status", game);
   assert.equal(injection.status === 200 && injection.data?.state === "response_lost_after_commit", true,
     "the exact W05 D1 batch committed before its receipt was deliberately lost");
   const after = protectedCounters(game.roomId).split(":").map(Number);
