@@ -502,6 +502,7 @@ export type CanonicalDeflectionInput = {
   actorId: string; tokenHash: string; actionRevision: string;
   expectedTurnSeat: number; expectedTurnEpoch: number; expectedPendingJson: string; observedAtMs: number;
   sourceId: string; choice: "redirect" | "decline"; cardId: string | null; replacementId: string | null;
+  costZone: "hand" | "equipment" | null; targetEquipmentJson: string;
   phase: "response" | "play" | "play-struck"; pendingJson: string | null;
   discardJson: string; targetHandJson: string; logJson: string; causalEnvelopeJson: string | null;
   ids: { event: string; notice: string; checkpoint: string };
