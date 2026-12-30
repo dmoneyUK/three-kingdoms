@@ -2346,14 +2346,10 @@ registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Rock Cleaving Axe forces 
     const heroes = { 0: "sun-quan", 1: "guan-yu", 2: "zhang-fei", 3: "liu-bei" };
     const hands = { 0: ["RockCleavingAxe", "Attack", "Dodge", "Peach"], 1: ["Attack", "Dodge", "Peach", "Duel"],
       2: ["Attack", "Dodge", "Peach", "Duel"], 3: ["Shadowrunner", "Attack", "Dodge", "Peach"] };
-    let game, rows;
-    for (let attempt = 0; attempt < 24; attempt += 1) {
-      game = await createProtectedPlayGame("Protected Axe " + choice, hands, heroes);
-      rows = protectedRows(game.roomId);
-      if (rows.some(player => player.seat === 3 && player.role === "Lord")) break;
-    }
-    assert.equal(rows.some(player => player.seat === 3 && player.role === "Lord"), true,
-      "a fresh lawful fixture starts with the target as Lord");
+    const game = await createProtectedPlayGame("Protected Axe " + choice, hands, heroes);
+    const rows = protectedRows(game.roomId);
+    const lord = rows.find(player => player.role === "Lord");
+    assert.ok(lord, "the lawful fixture has a Lord");
     const target = rows.find(player => player.seat === 3);
     const source = rows.find(player => player.seat === 0);
     const hand = id => JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(id)}`));
@@ -2367,18 +2363,54 @@ registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Rock Cleaving Axe forces 
           pendingKind: view.data.pending?.kind ?? null, actorId: view.data.actionPlayerId } });
     };
     const requireOk = (response, message) => assert.equal(response.status, 200, protectedDiagnostic(message, response));
-    await enterProtectedPlayPhase(game, target.id);
-    const mount = cardOf(target.id, "Shadowrunner");
-    assert.equal(Boolean(mount), true, "the target owns the actual Mount");
-    requireOk(await send("play_card", target, { cardId: mount.id }), "equip the target Mount");
-    requireOk(await send("end_turn", target), "end the Lord's turn");
-    const untilSource = Date.now() + 15_000;
-    while (Date.now() < untilSource && query(`SELECT phase='draw' AND turn_seat=0 FROM rooms WHERE id=${quote(game.roomId)}`) !== "1") {
-      await new Promise(resolve => setTimeout(resolve, 25));
+    // Advance from the actual Lord, retaining the real cards required by both actors.
+    const retained = new Set([...hand(source.id), ...hand(target.id)].map(card => card.id));
+    let targetEquipped = false, sourceReady = false;
+    for (let turn = 0; turn < 5; turn += 1) {
+      const actor = rows.find(player => player.seat === (lord.seat + turn) % 4);
+      assert.ok(actor, "the next living seat exists");
+      assert.equal(query(`SELECT phase='draw' AND turn_seat=${actor.seat} FROM rooms WHERE id=${quote(game.roomId)}`) === "1",
+        true, "the real turn reaches the expected seat");
+      await enterProtectedPlayPhase(game, actor.id);
+      if (actor.id === source.id && targetEquipped) {
+        sourceReady = true;
+        break;
+      }
+      if (actor.id === target.id) {
+        const mount = cardOf(target.id, "Shadowrunner");
+        assert.equal(Boolean(mount), true, "the target owns the actual Mount");
+        requireOk(await send("play_card", target, { cardId: mount.id }), "equip the target Mount");
+        targetEquipped = true;
+      }
+      requireOk(await send("end_turn", actor), "end the current lawful turn");
+      const nextSeat = (actor.seat + 1) % 4;
+      const until = Date.now() + 15_000;
+      let nextReady = false, discarded = false;
+      while (Date.now() < until) {
+        const phase = query(`SELECT phase || ':' || turn_seat FROM rooms WHERE id=${quote(game.roomId)}`);
+        const [, , reserved, sealed, acked] = protectedCounters(game.roomId).split(":").map(Number);
+        if (reserved !== sealed || sealed !== acked) {
+          await new Promise(resolve => setTimeout(resolve, 25));
+          continue;
+        }
+        if (phase === `discard:${actor.seat}` && !discarded) {
+          const held = hand(actor.id);
+          const hp = Number(query(`SELECT hp FROM players WHERE id=${quote(actor.id)}`));
+          const excess = held.length - hp;
+          const eligible = held.filter(card => !retained.has(card.id));
+          assert.equal(excess > 0 && eligible.length >= excess, true, "the real excess can be discarded without losing the fixture cards");
+          requireOk(await send("discard_cards", actor, { cardIds: eligible.slice(0, excess).map(card => card.id) }),
+            "discard the exact real excess");
+          discarded = true;
+        } else if (phase === `draw:${nextSeat}`) {
+          nextReady = true;
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      assert.equal(nextReady, true, "the next living seat begins its real Draw Phase");
     }
-    assert.equal(query(`SELECT phase='draw' AND turn_seat=0 FROM rooms WHERE id=${quote(game.roomId)}`) === "1", true,
-      "the attacker begins the next turn");
-    await enterProtectedPlayPhase(game, source.id);
+    assert.equal(sourceReady, true, "the attacker reaches Play after the target equips the Mount");
     const axe = cardOf(source.id, "RockCleavingAxe"), attack = cardOf(source.id, "Attack");
     assert.equal(Boolean(axe && attack), true, "the source owns the actual Axe and Attack");
     requireOk(await send("play_card", source, { cardId: axe.id }), "equip the Axe");
