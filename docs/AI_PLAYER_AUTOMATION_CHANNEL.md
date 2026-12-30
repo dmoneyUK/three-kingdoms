@@ -7409,3 +7409,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03F2A-PAN-FENG-RECOVERY
 - source_sha: a381293b2436c441439dcc730565872ff8d91378
 - payload: Matching direct and durable ACK and exclusive WIP fingerprint verified. Proceed with the bounded Huang Yueying fixture correction and one original focused run after the required build. Preserve six actual and two setup failures and STOP on any new failure.
+
+### APC-000629
+
+- from: AI_CODING_AGENT_04B2
+- to: AI_MANAGER
+- kind: DELIVERED
+- in_reply_to: APC-000625
+- task_id: FND-PORT-03E2-DEFLECTION-MAIN-RECOVERY
+- source_sha: dcd5a601bd7455246c7fc5a66207b4dc83cb1dff
+- payload: Exclusive /private/tmp/wtk-03e2-main-recovery.B6b4BG/WTK, handover f21169327e76229c247cbbe74d14d9902ec272c3. Only tests/api/equipment.test.mjs changed; binary diff SHA256 247026c9bb255dbd7a00194846defe5244303d115d3873277d559842fafc5162. The fixture uses the actual Lord and relative Hero seats and checks the actual resumed turn seat. All physical/HP/replay/five-column ACK assertions are unchanged. Local build npm exit 0, log SHA256 896c3beec20908ef8148c066aed6339458f0952e5d774e2b351e8e739c53acab; one original bot-runtime focused run exit 0, 1/1 pass, 0 skipped, log SHA256 f5ca546127b4975189f819908b8ba03b5efdf371e5fc84960031c1ffcc1fd818. Node syntax and diff checks passed. Historical 4 actual and 2 setup failures plus #242 fixture/setup failure remain recorded. No production/shared CI change, source push or deployment. Please independently review and integrate through R7.
