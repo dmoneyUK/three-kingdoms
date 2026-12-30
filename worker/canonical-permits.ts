@@ -149,7 +149,7 @@ export function validServerTransport(value: unknown, roomUuid: string): value is
       } else if (d.operation === "judgement_checkpoint") {
         if (!exactKeys(d, [...common, "observedP", "checkpointId", "stage"])
           || !uuid(d.checkpointId) || !safeCounter(d.observedP) || d.phase !== "resolving"
-          || !["choice_recorded", "destination_committed", "resume_draw"].includes(String(d.stage))) return false;
+          || !["choice_recorded", "destination_committed", "resume_draw", "cavalry_final"].includes(String(d.stage))) return false;
       } else if (d.operation !== "normal_automatic_draw" || !exactKeys(d, common)
         || !["draw","draw-skip-play","draw-skip-draw","draw-skip-play-skip-draw"].includes(String(d.phase))) return false;
     }
@@ -625,14 +625,14 @@ function parseCanonicalW05Play(value: Record<string, unknown>): Extract<Canonica
   const nullableText = (field: string, max = 100_000) => value[field] === null
     || typeof value[field] === "string" && (value[field] as string).length <= max;
   if (!exactRecord(value, fields) || value.kind !== "w05_play"
-    || !["equipment", "peach", "attack", "jijiang_dodge", "ordinary_dodge", "yin_yang_dodge"].includes(String(value.mode))
+    || !["equipment", "peach", "attack", "jijiang_dodge", "ordinary_dodge", "yin_yang_dodge", "cavalry_dodge"].includes(String(value.mode))
     || typeof value.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(value.actorId)
     || !validCredentialHash(value.tokenHash)
     || typeof value.actionRevision !== "string" || value.actionRevision.length < 1 || value.actionRevision.length > 1024
     || !Number.isSafeInteger(value.expectedTurnSeat) || (value.expectedTurnSeat as number) < 0 || (value.expectedTurnSeat as number) >= 6
     || !Number.isSafeInteger(value.expectedTurnEpoch) || (value.expectedTurnEpoch as number) < 0
-    || typeof value.expectedPhase !== "string" || value.expectedPhase.length > 80 || !((value.mode === "jijiang_dodge" || value.mode === "ordinary_dodge") ? value.expectedPhase === "response" : value.expectedPhase.startsWith("play"))
-    || ((value.mode === "jijiang_dodge" || value.mode === "ordinary_dodge") ? typeof value.expectedPendingJson !== "string" || value.expectedPendingJson.length < 1 || value.expectedPendingJson.length > 100_000 : value.expectedPendingJson !== null)
+    || typeof value.expectedPhase !== "string" || value.expectedPhase.length > 80 || !((value.mode === "jijiang_dodge" || value.mode === "ordinary_dodge" || value.mode === "cavalry_dodge") ? value.expectedPhase === "response" : value.expectedPhase.startsWith("play"))
+    || ((value.mode === "jijiang_dodge" || value.mode === "ordinary_dodge" || value.mode === "cavalry_dodge") ? typeof value.expectedPendingJson !== "string" || value.expectedPendingJson.length < 1 || value.expectedPendingJson.length > 100_000 : value.expectedPendingJson !== null)
     || typeof value.cardId !== "string" || !/^[0-9a-f-]{36}$/i.test(value.cardId)
     || value.targetId !== null && (typeof value.targetId !== "string" || !/^[0-9a-f-]{36}$/i.test(value.targetId))
     || value.attackProviderId !== null && (typeof value.attackProviderId !== "string" || value.attackProviderId.length < 1 || value.attackProviderId.length > 128)
@@ -659,7 +659,7 @@ function parseCanonicalW05Play(value: Record<string, unknown>): Extract<Canonica
       workLeaseToken: fence.workLeaseToken, roomLeaseToken: fence.roomLeaseToken,
       now: fence.now as number };
   }
-  return { kind: "w05_play", mode: value.mode as "equipment" | "peach" | "attack" | "jijiang_dodge" | "ordinary_dodge", actorId: value.actorId,
+  return { kind: "w05_play", mode: value.mode as Extract<CanonicalOperationInput, { kind: "w05_play" }>["mode"], actorId: value.actorId,
     tokenHash: value.tokenHash as string, actionRevision: value.actionRevision, expectedTurnSeat: value.expectedTurnSeat as number,
     expectedTurnEpoch: value.expectedTurnEpoch as number, expectedPhase: value.expectedPhase,
     expectedPendingJson: value.expectedPendingJson as string | null, cardId: value.cardId, targetId: value.targetId as string | null,
@@ -936,7 +936,7 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       if (typeof operation.checkpointJson !== "string" || !nullableText(operation.handJson)) return null;
       return operation as unknown as Extract<CanonicalOperationInput, { kind: "w10_judgement_destination" }>;
     }
-    if (!["delayed", "resume_draw"].includes(String(operation.step)) || typeof operation.phase !== "string"
+    if (!["delayed", "resume_draw", "cavalry_final"].includes(String(operation.step)) || typeof operation.phase !== "string"
       || !nullableText(operation.pendingJson) || !nullableText(operation.deckJson) || !nullableText(operation.causalEnvelopeJson)
       || !Array.isArray(operation.playerChanges) || operation.playerChanges.length > 1
       || operation.playerChanges.some((change: unknown) => {
