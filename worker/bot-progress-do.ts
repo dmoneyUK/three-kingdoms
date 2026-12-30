@@ -45,7 +45,7 @@ import { readCanonicalGreenDragon } from "../app/api/rooms/canonical/operations/
 import { classifyCanonicalAxeResume, readCanonicalAxe, type AxeResumeObligation } from "../app/api/rooms/canonical/operations/rock-cleaving-axe";
 import { classifyCanonicalFrostSwordResume, readCanonicalFrostSword, type FrostSwordResumeObligation } from "../app/api/rooms/canonical/operations/frost-sword";
 import { classifyCanonicalJudgementCheckpoint, readCanonicalJudgementEffectiveWait, readCanonicalJudgementRevealedWait, readCanonicalLightningResolution, readCanonicalEightTrigramsResolution, type JudgementCheckpointObligation } from "../app/api/rooms/canonical/operations/judgement-checkpoint";
-import { readCanonicalCavalryTarget, readCanonicalCavalryFinal, readCanonicalGanglieTarget, readCanonicalExtraJudgementWait, readCanonicalExtraJudgementFinal, readCanonicalExtraJudgementExit } from "../app/api/rooms/canonical/operations/judgement-extra";
+import { readCanonicalCavalryTarget, readCanonicalCavalryFinal, readCanonicalGanglieTarget, readCanonicalExtraJudgementWait, readCanonicalExtraJudgementFinal, readCanonicalExtraJudgementExit, readCanonicalLuoshenPurpose } from "../app/api/rooms/canonical/operations/judgement-extra";
 import { classifyCanonicalHarvestCompletion, readCanonicalHarvestChoice, type HarvestCompletionObligation } from "../app/api/rooms/canonical/operations/choices";
 import { readCanonicalTargetChoice } from "../app/api/rooms/canonical/operations/target-choice";
 import { isCanonicalPaidReactionWait } from "../app/api/rooms/canonical/operations/paid-reactions";
@@ -1948,11 +1948,13 @@ export class BotProgressAlarm {
       || judgementKind === "f1.w10.judgement_step" && judgementObligation?.stage === "cavalry_final"
         && previous.schedulingRevision + 1 === control.scheduling_revision
         && previous.projectionRevision + 1 === control.projection_revision && Boolean(readCanonicalCavalryFinal(snapshot))
+      || judgementKind === "f1.w10.judgement_step" && judgementObligation?.stage === "purpose"
+        && Boolean(readCanonicalLuoshenPurpose(snapshot))
       || Boolean(judgementOwner && control.scheduling_revision === judgementOwner.observedS + 1
         && control.projection_revision === judgementOwner.observedP + 1
         && (judgementKind === "f1.w10.judgement_destination" || judgementKind === "f1.w10.judgement_resume")));
     if (!judgementObligation && judgementCommit && judgementOwner && judgementKind === "f1.w10.judgement_resume"
-      && (judgementOwner.stage === "resume_draw" || judgementOwner.stage === "cavalry_final")) coverageKind = "w10_judgement_checkpoint";
+      && (judgementOwner.stage === "resume_draw" || judgementOwner.stage === "cavalry_final" || judgementOwner.stage === "purpose")) coverageKind = "w10_judgement_checkpoint";
     const sameWindowCoverage = windowRead && previous.kind === "w07_response_window"
       && previous.schedulingRevision === control.scheduling_revision && previous.projectionRevision === control.projection_revision
       && transport.nextWake?.descriptor.kind === "server_window" && transport.nextWake.descriptor.windowId === windowRead.windowId;
@@ -2056,12 +2058,13 @@ export class BotProgressAlarm {
         && previous.projectionRevision === control.projection_revision;
       const nextStage = judgementObligation && (judgementKind === "f1.w10.judgement_step" && judgementObligation.stage === "cavalry_final"
         || judgementKind === "f1.w10.judgement_record" && judgementObligation.stage === "choice_recorded"
+        || judgementKind === "f1.w10.judgement_step" && judgementObligation.stage === "purpose" && Boolean(readCanonicalLuoshenPurpose(snapshot))
         || judgementOwner && judgementOwner.checkpointId === judgementObligation.checkpointId
           && (judgementKind === "f1.w10.judgement_destination" && judgementOwner.stage === "choice_recorded"
             && judgementObligation.stage === "destination_committed"
             || judgementKind === "f1.w10.judgement_resume" && judgementOwner.stage === "destination_committed"
               && judgementObligation.stage === "resume_draw"));
-      const finalStage = !judgementObligation && (judgementOwner?.stage === "resume_draw" || judgementOwner?.stage === "cavalry_final")
+      const finalStage = !judgementObligation && (judgementOwner?.stage === "resume_draw" || judgementOwner?.stage === "cavalry_final" || judgementOwner?.stage === "purpose")
         && judgementKind === "f1.w10.judgement_resume";
       if (!sameCoverage && (!judgementCommit || !nextStage && !finalStage)) {
         return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };

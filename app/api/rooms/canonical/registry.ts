@@ -2988,6 +2988,11 @@ async function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPe
       const expected = buildCanonicalJudgementStep(snapshot);
       return expected && canonicalJson(expected) === canonicalJson(input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
     }
+    if (input.step === "purpose") {
+      const { buildCanonicalJudgementPurpose } = await import("../route");
+      const expected = buildCanonicalJudgementPurpose(snapshot, input.purposeNow);
+      return expected && canonicalJson(expected) === canonicalJson(input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
+    }
     return canonicalJudgementResumeAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
   }
   if (input.kind === "w05_fanjian") {

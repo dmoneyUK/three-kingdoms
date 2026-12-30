@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-unused-vars */
+import { protectedJudgementFixture, protectedJudgementTrace } from "./protected-judgement-fixture.mjs";
 import test from "node:test";
 import { projectPresentationV2 } from "../../game/presentation-v2.ts";
 import { composePresentationSnapshot } from "../../game/presentation-snapshot.ts";
@@ -3951,4 +3952,86 @@ registerProtectedStratagemTest("FND-PORT-03F1 protected Retaliation proves Secon
   assert.deepEqual(protectedRoomCardIds(game.roomId), inventory, "all physical cards remain conserved");
   assert.equal(query(`SELECT COUNT(*) FROM canonical_tx_step WHERE room_uuid=${quote(game.roomId)}`), "0");
   assert.equal(query(`SELECT COUNT(*) FROM bot_work WHERE room_id=${quote(game.roomId)}`), "0");
+});
+
+
+registerProtectedStratagemTest("FND-PORT-03D4B protected Luoshen repeats after real Judgement replacement", { timeout: 30_000 }, async (t) => {
+  const trace = protectedJudgementTrace();
+  const onAbort = () => console.error(`Protected Luoshen timeout: ${trace.describe()}`);
+  t.signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    const game = await protectedJudgementFixture("luoshen", trace);
+    const { sima, source, room, player, control, wait, inventory, act, view } = game;
+    trace.mark("initial");
+    assert.equal(room().pending?.event, "turn_start", "the real next turn offers Luoshen");
+    const before = control(), cards = inventory(), original = room().deck[0];
+    const replacement = player(sima.id).hand.find(card => card.suit === "♠" || card.suit === "♣");
+    assert.ok(original && replacement);
+    trace.mark("open");
+    assert.equal((await act("trigger", source.id, { providerId: "zhen_ji_luoshen" })).status, 200);
+    trace.mark("reveal_wait");
+    const revealed = await wait(r => r.phase === "response" && r.pending?.event === "judgement_revealed");
+    assert.equal(revealed.pending.actorId, sima.id);
+    assert.equal(revealed.pending.continuation.judgement.revealedCard.id, original.id);
+    trace.mark("replace");
+    assert.equal((await act("trigger", sima.id, { providerId: "sima_yi_guicai", cardId: replacement.id })).status, 200);
+    trace.mark("repeat_wait");
+    const repeated = await wait(r => r.phase === "response" && r.pending?.event === "turn_start");
+    trace.mark("verify");
+    assert.equal(repeated.pending.actorId, source.id);
+    assert.ok(player(source.id).hand.some(card => card.id === replacement.id));
+    assert.equal(player(sima.id).hand.some(card => card.id === replacement.id), false);
+    assert.equal(repeated.discard.filter(card => card.id === original.id).length, 1);
+    assert.equal(repeated.discard.some(card => card.id === replacement.id), false);
+    const isJudgementArrival = event => event.privateHandTransfer?.cardId === replacement.id
+      && event.privateHandTransfer?.recipientId === source.id && event.privateHandTransfer?.sourceZone === "judgement";
+    assert.ok((await view(source.id)).data.timeline.some(isJudgementArrival));
+    assert.equal((await view(sima.id)).data.timeline.some(isJudgementArrival), false);
+    const after = control();
+    assert.equal(after.s, before.s + 3); assert.equal(after.p, before.p + 3);
+    assert.equal(after.acked, after.reserved); assert.equal(after.sealed, after.reserved);
+    assert.deepEqual(inventory(), cards, "the original and final physical Judgement cards are conserved");
+    trace.mark("replay");
+    assert.equal((await act("trigger", sima.id, { providerId: "sima_yi_guicai", cardId: replacement.id })).status, 409);
+    if (process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL) {
+      trace.mark("restart");
+      const saved = control();
+      const response = await fetch(process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL, {
+        method: "POST", headers: { authorization: `Bearer ${process.env.GAME_TEST_WORKER_RESTART_CONTROL_TOKEN}` },
+      });
+      const restarted = await response.json().catch(() => null);
+      assert.equal(response.status, 200);
+      assert.equal(restarted?.state, "restarted");
+      assert.equal(restarted?.persistPathStable, true);
+      assert.deepEqual(control(), saved);
+      assert.equal(room().pending?.readyAfterEventId, repeated.pending.readyAfterEventId);
+    }
+    trace.mark("repeat");
+    assert.equal((await act("trigger", source.id, { providerId: "zhen_ji_luoshen" })).status, 200);
+    trace.mark("second_reveal");
+    const second = await wait(r => r.phase === "response" && r.pending?.event === "judgement_revealed");
+    assert.equal(second.pending.actorId, sima.id);
+    const secondCard = second.pending.continuation.judgement.revealedCard;
+    assert.notEqual(secondCard.id, replacement.id);
+    assert.equal((await act("decline_trigger", sima.id)).status, 200);
+    trace.mark("second_settle");
+    const settled = await wait(r => r.phase === "draw" || r.phase === "response" && r.pending?.event === "turn_start");
+    if (settled.phase === "response") {
+      assert.ok(player(source.id).hand.some(card => card.id === secondCard.id));
+      assert.equal((await act("decline_trigger", source.id)).status, 200);
+    } else {
+      assert.equal(settled.discard.filter(card => card.id === secondCard.id).length, 1);
+    }
+    trace.mark("draw_wait");
+    await wait(r => r.phase === "draw" && r.pending === null);
+    assert.deepEqual(inventory(), cards, "both real Judgements conserve physical cards");
+    trace.mark("draw");
+    assert.equal((await act("draw", source.id)).status, 200);
+    trace.mark("play_wait");
+    assert.equal((await wait(r => r.phase === "play")).seat, source.seat);
+  } catch {
+    throw new Error(`Protected Luoshen failed: ${trace.describe()}`);
+  } finally {
+    t.signal.removeEventListener("abort", onAbort);
+  }
 });
