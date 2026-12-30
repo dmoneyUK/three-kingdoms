@@ -231,7 +231,7 @@ function cardsInArray(value: string | null): Card[] | null {
   } catch { return null; }
 }
 
-export function judgementCardLocations(snapshot: CanonicalSnapshot): JudgementCardLocation[] | null {
+export function judgementCardLocations(snapshot: Pick<CanonicalSnapshot, "room" | "players">): JudgementCardLocation[] | null {
   const deck = cardsInArray(snapshot.room.deck_json);
   const discard = cardsInArray(snapshot.room.discard_json);
   if (!deck || !discard) return null;
