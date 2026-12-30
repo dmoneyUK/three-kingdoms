@@ -2951,15 +2951,21 @@ registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Deflection redirects a ph
   for (const choice of ["redirect-hit", "redirect-dodge", "decline"]) {
     const hands = { 0: ["Attack", "Dodge", "Peach", "Duel"], 1: ["Attack", "Dodge", "Peach", "Dismantle"],
       2: ["Attack", "Dodge", "Peach", "Duel"], 3: ["Attack", "Dodge", "Peach", "Duel"] };
-    const heroes = { 0: "sun-quan", 1: "liu-bei", 2: "zhao-yun", 3: "daqiao" };
-    let game, rows;
-    for (let attempt = 0; attempt < 24; attempt += 1) {
-      game = await createProtectedPlayGame("Protected Deflection " + choice, hands, heroes);
-      rows = protectedRows(game.roomId);
-      if (rows.some(p => p.seat === 0 && p.role === "Lord")) break;
-    }
-    assert.equal(rows.some(p => p.seat === 0 && p.role === "Lord"), true, "the source is the lawful first actor");
-    const source = rows.find(p => p.seat === 0), target = rows.find(p => p.seat === 3), replacement = rows.find(p => p.seat === 2);
+    let lordSeat = null;
+    const heroes = actor => {
+      if (actor.role === "Lord") { lordSeat = actor.seat; return "sun-quan"; }
+      assert.ok(Number.isInteger(lordSeat), "the lawful Lord selected first");
+      const offset = (actor.seat - lordSeat + 4) % 4;
+      return offset === 3 ? "daqiao" : offset === 2 ? "zhao-yun" : "liu-bei";
+    };
+    const game = await createProtectedPlayGame("Protected Deflection " + choice, hands, heroes);
+    const rows = protectedRows(game.roomId);
+    const source = rows.find(p => p.role === "Lord");
+    assert.ok(source, "the source is the lawful Lord");
+    const target = rows.find(p => p.seat === (source.seat + 3) % 4);
+    const replacement = rows.find(p => p.seat === (source.seat + 2) % 4);
+    assert.ok(target && replacement, "the adjacent Deflection seats exist");
+    assert.equal(query(`SELECT turn_seat FROM rooms WHERE id=${quote(game.roomId)}`), String(source.seat), "the lawful Lord starts the turn");
     const hand = id => JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(id)}`));
     const cardOf = (id, kind) => hand(id).find(c => c.kind === kind);
     const send = async (action, actor, values = {}) => {
@@ -2993,10 +2999,10 @@ registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Deflection redirects a ph
     ok(await send(choice === "redirect-dodge" ? "respond" : "decline_response", recipient,
       choice === "redirect-dodge" ? { providerId: "card", cardId: dodge.id } : {}), "settle the original Attack");
     const until = Date.now() + 15_000;
-    while (Date.now() < until && query(`SELECT phase IN ('play','play-struck') AND pending_json IS NULL AND turn_seat=0 FROM rooms WHERE id=${quote(game.roomId)}`) !== "1") {
+    while (Date.now() < until && query(`SELECT phase IN ('play','play-struck') AND pending_json IS NULL AND turn_seat=${source.seat} FROM rooms WHERE id=${quote(game.roomId)}`) !== "1") {
       await new Promise(resolve => setTimeout(resolve, 25));
     }
-    assert.equal(query(`SELECT phase IN ('play','play-struck') AND pending_json IS NULL AND turn_seat=0 FROM rooms WHERE id=${quote(game.roomId)}`) === "1", true, "the source resumes");
+    assert.equal(query(`SELECT phase IN ('play','play-struck') AND pending_json IS NULL AND turn_seat=${source.seat} FROM rooms WHERE id=${quote(game.roomId)}`) === "1", true, "the source resumes");
     const after = protectedCounters(game.roomId).split(":").map(Number);
     assert.equal(after.length === 5 && after.every((n, i) => n - before[i] === 2), true, "both transitions commit and ACK exactly once");
     assert.equal(hpOf(target.id) === targetHpBefore - (choice === "decline" ? 1 : 0), true, "the original target's HP");
