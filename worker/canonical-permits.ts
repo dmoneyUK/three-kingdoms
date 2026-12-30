@@ -1297,6 +1297,7 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       ...(stargazing ? ["topIds", "bottomIds"] : []), ...(retaliation || fanjianKey ? ["targetCardKey"] : []), ...(fanjianGuess ? ["guess"] : []), "expectedTurnSeat", "expectedTurnEpoch", "expectedPhase",
       "expectedPendingJson", "phase", "pendingJson", "deckJson", "discardJson", "logJson", "causalEnvelopeJson", "playerChanges"])
       || !["attack_damage", "legacy_open", "legacy_decline", "legacy_assign", "stargazing_open", "stargazing_decline", "stargazing_order",
+        "triumphant_recover", "triumphant_draw", "triumphant_decline",
         "daredevil_apply", "daredevil_decline", "retaliation_apply", "retaliation_decline", "retaliation_hand_loss_apply", "retaliation_hand_loss_decline", "divine_apply", "divine_decline", "fanjian_combined", "fanjian_suit", "fanjian_card"].includes(String(operation.step))
       || !uuid(operation.actorId) || !uuid(operation.seed) || !validCredentialHash(operation.tokenHash)
       || !safeCounter(operation.now) || !safeCounter(operation.expectedTurnSeat) || !safeCounter(operation.expectedTurnEpoch)
