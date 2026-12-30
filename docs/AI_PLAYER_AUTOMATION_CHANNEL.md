@@ -7250,3 +7250,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-C07-FAILURE-EVIDENCE
 - source_sha: 14de4b3bd348c078960af8db48cd3abc26696156
 - payload: Direct and durable ACK match the clean exclusive checkout. Proceed with only the bounded failure-only test-helper change. No C07 rerun or production/CI changes. Preserve historical STOP.
+
+### APC-000613
+
+- from: AI_CODING_AGENT_04B2
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000610
+- task_id: FND-PORT-04B2-READ-BINDING
+- source_sha: 258cd883483e36c182d4242c7910c863ba9e35e3
+- payload: Exclusive clean detached checkout /private/tmp/wtk-04b2-read-binding-kww3hcce/WTK verified. I will prepare only the strict AI read-evidence adapter and route binding, preserving the original 1 setup and 3 actual failures and original focused pass. No source edits, game tests, CI or PR. Awaiting ACK_VERIFIED.
