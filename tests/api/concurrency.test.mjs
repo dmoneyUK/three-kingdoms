@@ -5360,7 +5360,7 @@ registerProtectedRuntimeTest("FND-PORT-03D4B protected Eight Trigrams resolves r
   assert.equal(seen.size, 2, "both real Judgement colors were exercised");
 });
 
-async function openPrivateChoiceGame(lordHero, otherHero, presetHands = null) {
+async function openPrivateChoiceGame(lordHero, otherHero, presetHands = null, heroesBySeat = null) {
   const created = await protectedRoomPost("create-protected-lobby", { hostName: "Private choices" }, { localCanonical: true });
   assert.equal(created.status, 201);
   const room = { code: created.data.room.code, token: created.data.token,
@@ -5379,9 +5379,12 @@ async function openPrivateChoiceGame(lordHero, otherHero, presetHands = null) {
   const ordered = [...roster.filter(player => player.seat >= room.lord.seat), ...roster.filter(player => player.seat < room.lord.seat)];
   room.other = otherHero ? ordered[1] : null;
   const otherHeroes = ["guan-yu", "zhao-yun", "zhang-liao", "cao-cao"].filter(hero => hero !== lordHero && hero !== otherHero);
-  const heroes = new Map([[room.lord.id, lordHero]]);
-  if (room.other) heroes.set(room.other.id, otherHero);
-  for (const player of roster) if (!heroes.has(player.id)) heroes.set(player.id, otherHeroes.shift());
+  const heroes = heroesBySeat ? new Map(roster.map(player => [player.id, heroesBySeat[player.seat]]))
+    : new Map([[room.lord.id, lordHero]]);
+  if (!heroesBySeat) {
+    if (room.other) heroes.set(room.other.id, otherHero);
+    for (const player of roster) if (!heroes.has(player.id)) heroes.set(player.id, otherHeroes.shift());
+  }
   while (query(`SELECT status FROM rooms WHERE id=${quote(room.roomUuid)}`) === "heroes") {
     const selector = JSON.parse(query(`SELECT json_object('id',id) FROM players WHERE room_id=${quote(room.roomUuid)}
       AND seat >= 0 AND hero IS NULL ORDER BY CASE WHEN role='Lord' THEN 0 ELSE 1 END,seat LIMIT 1`));
@@ -5395,6 +5398,113 @@ function privateChoiceControl(room) {
     'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through)
     FROM canonical_room_control WHERE room_uuid=${quote(room.roomUuid)}`));
 }
+
+registerProtectedRuntimeTest("FND-PORT-03F2A protected Triumphant resolves the red Attack source choice", { timeout: 90_000 }, async () => {
+  // The runtime profile's fixed Standard-deck seed gives seat 2 three red Attacks.
+  const hands = Object.fromEntries(Array.from({ length: 4 }, (_, seat) => [seat, ["Attack", "Attack", "Attack", "Attack"]]));
+  const room = await openPrivateChoiceGame("liu-bei", "huaxiong", hands, ["guan-yu", "zhao-yun", "liu-bei", "huaxiong"]);
+  const readRoom = () => JSON.parse(query(`SELECT json_object('phase',phase,'seat',turn_seat,'epoch',turn_epoch,
+    'pending',json(pending_json),'deck',json(deck_json),'discard',json(discard_json))
+    FROM rooms WHERE id=${quote(room.roomUuid)}`));
+  const readPlayers = () => JSON.parse(query(`SELECT json_group_array(json_object('id',id,'seat',seat,'hp',hp,'max',max_hp,
+    'hand',json(hand_json),'judgement',json(judgement_json),'equipment',json(equipment_json)))
+    FROM (SELECT * FROM players WHERE room_id=${quote(room.roomUuid)} AND seat>=0 ORDER BY seat)`));
+  const source = readPlayers().find(p => p.seat === 2), target = readPlayers().find(p => p.seat === 3);
+  assert.ok(source && target);
+  const ids = () => {
+    const r = readRoom();
+    return [...r.deck, ...r.discard, ...readPlayers().flatMap(p => [...p.hand, ...p.judgement, ...Object.values(p.equipment).filter(Boolean)])]
+      .map(card => card.id).sort();
+  };
+  const inventory = ids();
+  assert.equal(new Set(inventory).size, inventory.length);
+  assert.equal(inventory.length, 108);
+  const act = async (action, player, values = {}) => {
+    const result = await protectedRoomActAs(action, room, player.id, values);
+    assert.equal(result.status, 200, `${action} protected Triumphant`);
+    return result;
+  };
+  const waitRoom = async (predicate, label) => {
+    const until = Date.now() + 10_000;
+    let current;
+    do {
+      current = readRoom();
+      if (predicate(current)) return current;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    } while (Date.now() < until);
+    assert.fail(`${label}: phase=${current?.phase}, pending=${current?.pending?.kind ?? "none"}`);
+  };
+  const ready = async (seat, afterEpoch = -1) => {
+    for (let i = 0; i < 8; i++) {
+      const r = await waitRoom(r => ["draw", "play", "play-struck"].includes(r.phase), "turn becomes available");
+      const player = readPlayers().find(p => p.seat === r.seat);
+      assert.ok(player);
+      if (r.phase === "draw") await act("draw", player);
+      const current = await waitRoom(r => ["play", "play-struck"].includes(r.phase), "draw finishes");
+      if (current.seat === seat && current.epoch > afterEpoch && ["play", "play-struck"].includes(current.phase)) return;
+      assert.ok(["play", "play-struck"].includes(current.phase), `end turn from ${current.phase}`);
+      await act("end_turn", player);
+      const after = await waitRoom(r => r.phase === "discard" || r.epoch > current.epoch && r.phase === "draw", "end turn settles");
+      if (after.phase === "discard") {
+        const p = readPlayers().find(row => row.id === player.id);
+        const excess = p.hand.length - p.hp;
+        assert.ok(excess > 0);
+        const ordered = [...p.hand].sort((a, b) => Number(["♥", "♦"].includes(a.suit)) - Number(["♥", "♦"].includes(b.suit)));
+        await act("discard_cards", p, { cardIds: ordered.slice(0, excess).map(card => card.id) });
+        await waitRoom(r => r.epoch > current.epoch && r.phase === "draw", "discard handoff settles");
+      }
+    }
+    assert.fail("The next living source turn was not reached.");
+  };
+  const redAttack = player => readPlayers().find(p => p.id === player.id).hand.find(c => c.kind === "Attack" && ["♥", "♦"].includes(c.suit));
+  const hit = async (afterEpoch = -1) => {
+    await ready(source.seat, afterEpoch);
+    const card = redAttack(source);
+    assert.ok(card, "a real red physical Attack is available");
+    const hp = readPlayers().find(p => p.id === target.id).hp;
+    const before = privateChoiceControl(room);
+    await act("play_card", source, { cardId: card.id, targetId: target.id });
+    await act("decline_response", target);
+    assert.equal(readPlayers().find(p => p.id === target.id).hp, hp - 1);
+    const view = (await state(room.code, room.token, false, source.id)).data;
+    assert.equal(view.currentAction.actorId, source.id);
+    assert.equal(view.currentAction.triggerOptions[0].effectId, "hua_xiong_triumphant");
+    assert.deepEqual((await state(room.code, room.token, false, target.id)).data.currentAction.triggerOptions, []);
+    return { before, view, card };
+  };
+  const first = await hit();
+  assert.deepEqual(first.view.currentAction.triggerOptions[0].selection.choices.map(c => c.id), ["draw"]);
+  const full = readPlayers().find(p => p.id === source.id);
+  const top = readRoom().deck[0];
+  await act("trigger", source, { providerId: "hua_xiong_triumphant", choice: "draw" });
+  const drawn = readPlayers().find(p => p.id === source.id);
+  assert.equal(drawn.hp, full.hp);
+  assert.equal(drawn.hand.length, full.hand.length + 1);
+  assert.ok(drawn.hand.some(c => c.id === top.id));
+  assert.equal(readRoom().phase, "play-struck");
+  assert.ok(Object.keys(first.before).every(k => privateChoiceControl(room)[k] === first.before[k] + 3));
+  assert.deepEqual(ids(), inventory);
+  const replay = await protectedRoomActAs("trigger", room, source.id, { providerId: "hua_xiong_triumphant", choice: "draw" });
+  assert.equal(replay.status, 409);
+  await ready(target.seat);
+  const counter = readPlayers().find(p => p.id === target.id).hand.find(c => c.kind === "Attack");
+  assert.ok(counter);
+  await act("play_card", target, { cardId: counter.id, targetId: source.id });
+  await act("decline_response", source);
+  assert.equal(readPlayers().find(p => p.id === source.id).hp, full.hp - 1);
+  const second = await hit();
+  assert.deepEqual(second.view.currentAction.triggerOptions[0].selection.choices.map(c => c.id), ["recover", "draw"]);
+  await act("trigger", source, { providerId: "hua_xiong_triumphant", choice: "recover" });
+  assert.equal(readPlayers().find(p => p.id === source.id).hp, full.hp);
+  assert.equal(readRoom().phase, "play-struck");
+  assert.ok(Object.keys(second.before).every(k => privateChoiceControl(room)[k] === second.before[k] + 3));
+  const third = await hit(readRoom().epoch);
+  await act("decline_trigger", source);
+  assert.equal(readRoom().phase, "play-struck");
+  assert.equal(readPlayers().find(p => p.id === source.id).hp, full.hp);
+  assert.ok(Object.keys(third.before).every(k => privateChoiceControl(room)[k] === third.before[k] + 3));
+  assert.deepEqual(ids(), inventory);
+});
 
 registerProtectedRuntimeTest("FND-PORT-04B2 protected turn reactions settle real cards and resume the next turn", {
   timeout: 90_000,
@@ -5514,6 +5624,23 @@ registerProtectedRuntimeTest("FND-PORT-04B2 protected turn reactions settle real
     assert.ok(original.hand.length > original.hp);
     await act("end_turn", composure, composure.lord.id);
     await waitFor(composure, choice("discard_phase", composure.lord.id), "Composure opportunity");
+    const unarmed = readRoom(composure), clockBefore = privateChoiceControl(composure);
+    const revisionBefore = (await state(composure.code, composure.token, false, composure.lord.id)).data.actionRevision;
+    assert.equal(unarmed.pending.deadline, 0, "Composure starts without a human response clock");
+    const clockStarted = Date.now();
+    await act("start_response_timer", composure, composure.lord.id);
+    const clockFinished = Date.now(), armed = readRoom(composure);
+    assert.ok(armed.pending.deadline >= clockStarted + 60_000 && armed.pending.deadline <= clockFinished + 60_000,
+      "the server arms the existing 60-second response clock");
+    assert.deepEqual({ ...armed.pending, deadline: 0 }, unarmed.pending, "arming changes only the deadline");
+    assert.deepEqual({ ...armed, pending: unarmed.pending }, unarmed, "arming preserves the turn and physical cards");
+    assert.equal((await state(composure.code, composure.token, false, composure.lord.id)).data.actionRevision,
+      revisionBefore, "arming does not replace the current decision");
+    await assertSettled(composure, clockBefore, 1);
+    const clockAfter = privateChoiceControl(composure);
+    await act("start_response_timer", composure, composure.lord.id);
+    assert.equal(readRoom(composure).pending.deadline, armed.pending.deadline, "repeated arming cannot extend the clock");
+    assert.deepEqual(privateChoiceControl(composure), clockAfter, "repeated arming does not commit another mutation");
     await act(apply ? "trigger" : "decline_trigger", composure, composure.lord.id,
       apply ? { providerId: "lu_meng_keji" } : {});
     if (!apply) {
@@ -5522,6 +5649,7 @@ registerProtectedRuntimeTest("FND-PORT-04B2 protected turn reactions settle real
       await act("discard_cards", composure, composure.lord.id, { cardIds: cards });
     }
     await next(composure, turn.epoch);
+    await assertSettled(composure, clockBefore, apply ? 3 : 6);
     assert.equal(readPlayer(composure.lord.id).hand.length, apply ? original.hand.length : original.hp);
   }
 });
