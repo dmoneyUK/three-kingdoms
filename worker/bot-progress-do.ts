@@ -38,6 +38,7 @@ import { classifyCanonicalDying, readCanonicalDying, readCanonicalDyingWindow, t
 import { readPaidCheckpoint, readPaidHandLossResume } from "../app/api/rooms/canonical/paid-checkpoint";
 import { classifyCanonicalKirinResume, readCanonicalKirin, type KirinResumeObligation } from "../app/api/rooms/canonical/operations/attack-reactions";
 import { readCanonicalYinYang } from "../app/api/rooms/canonical/operations/yin-yang-swords";
+import { readCanonicalDeflectionChoice } from "../app/api/rooms/canonical/operations/deflection";
 import { readCanonicalGreenDragon } from "../app/api/rooms/canonical/operations/green-dragon-blade";
 import { classifyCanonicalAxeResume, readCanonicalAxe, type AxeResumeObligation } from "../app/api/rooms/canonical/operations/rock-cleaving-axe";
 import { classifyCanonicalFrostSwordResume, readCanonicalFrostSword, type FrostSwordResumeObligation } from "../app/api/rooms/canonical/operations/frost-sword";
@@ -884,7 +885,7 @@ export function hasCanonicalW05Snapshot(snapshot: CanonicalSnapshot): boolean {
     || !snapshot.players.some((player) => player.seat === room.turn_seat && player.alive === 1)) return false;
   if (room.phase?.startsWith("play")) return room.pending_json === null;
   if (room.phase !== "response" || room.pending_json === null) return false;
-  if (readCanonicalYinYang(snapshot) || readCanonicalCavalryTarget(snapshot) || isCanonicalPaidReactionWait(snapshot)) return true;
+  if (readCanonicalYinYang(snapshot) || readCanonicalDeflectionChoice(snapshot) || readCanonicalCavalryTarget(snapshot) || isCanonicalPaidReactionWait(snapshot)) return true;
   if (readCanonicalBorrowedSword(snapshot, "choose") || readCanonicalBorrowedSword(snapshot, "force")
     || readCanonicalBorrowedSword(snapshot, "attack")) return true;
   try {

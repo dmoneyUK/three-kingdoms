@@ -384,6 +384,7 @@ export function canonicalPermitOperationKind(operation: CanonicalOperationInput)
     w11_kirin: "f1.w11.kirin",
     w11_frost: "f1.w11.frost",
     w11_axe: "f1.w11.axe",
+    w05_deflection_choice: "f1.w05.play",
     w05_yin_yang_choice: "f1.w05.yin_yang_choice",
     w11_green_dragon: "f1.w11.green_dragon",
     w05_influencing_attack: "f1.w05.play",
@@ -1023,6 +1024,30 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || typeof operation.pendingJson === "string" && operation.pendingJson.length > 100_000
       || typeof operation.causalEnvelopeJson === "string" && operation.causalEnvelopeJson.length > 100_000) return null;
     return operation as unknown as Extract<CanonicalOperationInput, { kind: "w05_borrowed_sword" }>;
+  }
+  if (operation.kind === "w05_deflection_choice") {
+    if (!exactRecord(operation, ["kind","actorId","tokenHash","actionRevision","expectedTurnSeat","expectedTurnEpoch",
+      "expectedPendingJson","observedAtMs","sourceId","choice","cardId","replacementId","phase","pendingJson",
+      "discardJson","targetHandJson","logJson","causalEnvelopeJson","ids"])
+      || typeof operation.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.actorId)
+      || typeof operation.sourceId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.sourceId) || operation.sourceId === operation.actorId
+      || !validCredentialHash(operation.tokenHash) || typeof operation.actionRevision !== "string"
+      || !operation.actionRevision.length || operation.actionRevision.length > 1024
+      || !safeCounter(operation.expectedTurnSeat) || (operation.expectedTurnSeat as number) >= 6
+      || !safeCounter(operation.expectedTurnEpoch) || !safeCounter(operation.observedAtMs)
+      || !["redirect","decline"].includes(String(operation.choice))
+      || (operation.choice === "redirect" ? typeof operation.cardId !== "string" || !operation.cardId.length || operation.cardId.length > 128
+        || typeof operation.replacementId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.replacementId)
+        || operation.replacementId === operation.actorId || operation.replacementId === operation.sourceId
+        : operation.cardId !== null || operation.replacementId !== null)
+      || operation.phase !== "response"
+      || ["expectedPendingJson","pendingJson","discardJson","targetHandJson","logJson","causalEnvelopeJson"]
+        .some(key => typeof operation[key] !== "string" || !(operation[key] as string).length || (operation[key] as string).length > 200_000)
+      || !operation.ids || typeof operation.ids !== "object" || Array.isArray(operation.ids)
+      || !exactRecord(operation.ids as Record<string, unknown>, ["event","notice","checkpoint"])
+      || Object.values(operation.ids as Record<string, unknown>).some(id => typeof id !== "string" || !/^[0-9a-f-]{36}$/i.test(id))
+      || new Set(Object.values(operation.ids as Record<string, unknown>)).size !== 3) return null;
+    return operation as unknown as Extract<CanonicalOperationInput, { kind: "w05_deflection_choice" }>;
   }
   if (operation.kind === "w05_yin_yang_choice") {
     if (!exactRecord(operation, ["kind","actorId","tokenHash","actionRevision","expectedTurnSeat","expectedTurnEpoch",
