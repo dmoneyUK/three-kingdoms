@@ -149,7 +149,7 @@ export function validServerTransport(value: unknown, roomUuid: string): value is
       } else if (d.operation === "judgement_checkpoint") {
         if (!exactKeys(d, [...common, "observedP", "checkpointId", "stage"])
           || !uuid(d.checkpointId) || !safeCounter(d.observedP) || d.phase !== "resolving"
-          || !["choice_recorded", "destination_committed", "resume_draw", "cavalry_final", "purpose"].includes(String(d.stage))) return false;
+          || !["choice_recorded", "destination_committed", "resume_draw", "cavalry_final", "purpose", "ganglie_final"].includes(String(d.stage))) return false;
       } else if (d.operation !== "normal_automatic_draw" || !exactKeys(d, common)
         || !["draw","draw-skip-play","draw-skip-draw","draw-skip-play-skip-draw"].includes(String(d.phase))) return false;
     }
@@ -937,7 +937,7 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       if (typeof operation.checkpointJson !== "string" || !nullableText(operation.handJson)) return null;
       return operation as unknown as Extract<CanonicalOperationInput, { kind: "w10_judgement_destination" }>;
     }
-    if (!["delayed", "resume_draw", "cavalry_final", "purpose"].includes(String(operation.step)) || typeof operation.phase !== "string"
+    if (!["delayed", "resume_draw", "cavalry_final", "purpose", "ganglie_final"].includes(String(operation.step)) || typeof operation.phase !== "string"
       || operation.step === "purpose" && !safeCounter(operation.purposeNow)
       || !nullableText(operation.pendingJson) || !nullableText(operation.deckJson) || !nullableText(operation.causalEnvelopeJson)
       || !Array.isArray(operation.playerChanges) || operation.playerChanges.length > 1
@@ -1298,7 +1298,7 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       "expectedPendingJson", "phase", "pendingJson", "deckJson", "discardJson", "logJson", "causalEnvelopeJson", "playerChanges"])
       || !["attack_damage", "legacy_open", "legacy_decline", "legacy_assign", "stargazing_open", "stargazing_decline", "stargazing_order",
         "triumphant_recover", "triumphant_draw", "triumphant_decline",
-        "daredevil_apply", "daredevil_decline", "retaliation_apply", "retaliation_decline", "retaliation_hand_loss_apply", "retaliation_hand_loss_decline", "divine_apply", "divine_decline", "fanjian_combined", "fanjian_suit", "fanjian_card"].includes(String(operation.step))
+        "daredevil_apply", "daredevil_decline", "retaliation_apply", "retaliation_decline", "retaliation_hand_loss_apply", "retaliation_hand_loss_decline", "ganglie_discard", "divine_apply", "divine_decline", "fanjian_combined", "fanjian_suit", "fanjian_card"].includes(String(operation.step))
       || !uuid(operation.actorId) || !uuid(operation.seed) || !validCredentialHash(operation.tokenHash)
       || !safeCounter(operation.now) || !safeCounter(operation.expectedTurnSeat) || !safeCounter(operation.expectedTurnEpoch)
       || operation.expectedPhase !== "response"
