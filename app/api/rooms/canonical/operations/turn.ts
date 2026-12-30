@@ -34,7 +34,9 @@ export function readCanonicalTurnHandoff(snapshot: CanonicalSnapshot):
       if (typeof pending.id !== "string" || !uuid.test(pending.id) || pending.lostHand !== undefined
         || !continuation || continuation.kind !== "turn_end_event" || continuation.stage !== "activation"
         || continuation.endingPlayerId !== actor.id || continuation.endingSeat !== actor.seat
-        || !Array.isArray(continuation.resolvedEffectIds) || continuation.resolvedEffectIds.length
+        || !Array.isArray(continuation.resolvedEffectIds)
+        || continuation.resolvedEffectIds.some(id => id !== "yue_jin_dauntless" && id !== "diao_chan_beauty_outshining_moon")
+        || new Set(continuation.resolvedEffectIds).size !== continuation.resolvedEffectIds.length
         || continuation.sourceId !== undefined || continuation.targetId !== undefined) return null;
       stage = "checkpoint"; checkpointId = pending.id; data = obj(continuation.discardHandoff);
     } else if (pending.kind === "discard_turn_handoff" && (pending.state === "waiting" || pending.state === "advancing")) {

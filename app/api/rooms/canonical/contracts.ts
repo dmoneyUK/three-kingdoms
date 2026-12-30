@@ -239,6 +239,7 @@ export type CanonicalOperationKind =
   | "f1.w03.choose_hero"
   | "f1.w03.initial_deal"
   | "f1.w04.transition"
+  | "f1.w13.turn_reaction"
   | "f1.w13.turn_end"
   | "f1.w13.discard_open" | "f1.w13.discard_commit" | "f1.w13.handoff_wait" | "f1.w13.handoff_due" | "f1.w13.handoff_advance"
   | "f1.w05.play"
@@ -382,6 +383,16 @@ export type CanonicalDyingInput = {
     playerId: string; hp: number | null; alive: number; handJson: string | null;
     judgementJson: string | null; equipmentJson: string | null;
   }[];
+};
+
+/** One protected ordinary turn-boundary reaction or checkpoint traversal. */
+export type CanonicalTurnReactionInput = Omit<CanonicalDyingInput,
+  "kind" | "stage" | "providerId" | "cardId" | "expectedPendingJson"> & {
+  kind: "w13_turn_reaction";
+  stage: "open" | "advance" | "apply" | "decline";
+  effectId: string | null;
+  cardId: string | null;
+  expectedPendingJson: string | null;
 };
 
 /** Exact, server-recomputed recovery choice or traversal. */
@@ -736,6 +747,7 @@ export type CanonicalOperationInput =
   | CanonicalJijiangDamageInput
   | CanonicalDyingInput
   | CanonicalRecoveryInput
+  | CanonicalTurnReactionInput
   | CanonicalKirinInput
   | CanonicalFrostSwordInput
   | CanonicalAxeInput
