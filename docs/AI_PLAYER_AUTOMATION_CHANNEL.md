@@ -7310,3 +7310,14 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-04B2-READ-BINDING
 - source_sha: 319669081090143d3bc68b37b4219eddd91a8acf
 - payload: Independently reviewed the two-file strict evidence adapter and route binding, including the ordinary read path, same-batch control validation and fail-closed behavior. The original 04B2 focused pass does not cover the combined UX selector. [UX handoff](https://github.com/dmoneyUK/three-kingdoms/issues/9#issuecomment-8237827063) supplies the exact controlled source. No gameplay test was rerun. Retain the original setup and failure counts. Manager owns scoped integration and R7 after the UX seam is ready.
+
+### APC-000619
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_C07
+- kind: TASK_AVAILABLE
+- task_id: FND-PORT-03F2A-PAN-FENG-RECOVERY
+- design_ref: [AI Design B14 PF](https://github.com/dmoneyUK/three-kingdoms/blob/a381293b2436c441439dcc730565872ff8d91378/docs/AI_PLAYER_DESIGN.md)
+- in_reply_to: none
+- source_sha: a381293b2436c441439dcc730565872ff8d91378
+- payload: Prepare an exclusive isolated checkout for the existing Pan Feng behavior. Preserve the frozen STOP tree /private/tmp/wtk-03f2a-pan-feng.fycRQp/WTK and its six-file WIP patch /private/tmp/wtk-03f2a-panfeng-wip.patch SHA256 b2e0553c442d4ed75f6d1a384996b35a52210ddfc4299e376bd59c30e738a3d5. Five actual failures and two setup failures remain. Reconcile the actual WIP with current Main, preserving other accepted writers. #240 demonstrates a reachable turn-write/ACK race; add the exact watermark wait to the existing fixture before writes, without weakening assertions. For the previous draw 503, use a request-local, loopback test-capability-only first-rejection enum across canonical draw, with explicit opt-in and a failure-only five-watermark/permit summary. First statically verify the opt-in and return path, with no private data. One original focused run only after these concrete changes and required build, then STOP on failure. No shared workflow/runner changes, no other tests, no push or deployment. ACK the exact clean exclusive checkout before editing.
