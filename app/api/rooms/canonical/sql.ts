@@ -139,7 +139,8 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
     const token = input.kind === "w10_judgement_record" ? `AND actor.token_hash = ?${next + 2}` : "";
     if (input.kind === "w10_judgement_record") extra.push(input.tokenHash);
     const phase = input.kind === "w10_judgement_record" ? "response" : "resolving";
-    const hero = input.kind === "w10_judgement_resume" && input.step === "cavalry_final" ? "ma-chao" : "guo-jia";
+    const hero = input.kind === "w10_judgement_resume" && input.step === "cavalry_final" ? "ma-chao"
+      : input.kind === "w10_judgement_resume" && input.step === "purpose" ? "zhen-ji" : "guo-jia";
     operation = `r.status = 'playing' AND r.write_protocol = 1 AND r.phase = '${phase}'
       AND r.pending_json IS ?${next + 1}
       AND EXISTS(SELECT 1 FROM players actor WHERE actor.room_id = r.id AND actor.id = ?${next}

@@ -199,7 +199,8 @@ export type CanonicalJudgementResumeInput = {
   expectedP: number;
   turnEpoch: number;
   turnSeat: number;
-  step: "delayed" | "resume_draw" | "cavalry_final";
+  step: "delayed" | "resume_draw" | "cavalry_final" | "purpose";
+  purposeNow?: number;
   phase: string;
   pendingJson: string | null;
   deckJson: string | null;
