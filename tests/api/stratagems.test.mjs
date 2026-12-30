@@ -1025,6 +1025,109 @@ registerProtectedStratagemTest("FND-PORT-03C2A protected Borrowed Sword settles 
     && controlAfter.reserved === controlAfter.sealed && controlAfter.sealed === controlAfter.acked, true);
 });
 
+registerProtectedStratagemTest("FND-PORT-04A2B protected Borrowed Sword lethal Attack accepts real First Aid and resumes the borrower", { timeout: 120_000 }, async () => {
+  let game;
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const candidate = await createProtectedStratagemFixture("Borrowed rescue", {
+      heroBySeat: { 0: "cao-cao", 1: "sun-shangxiang", 2: "sun-quan", 3: "hua-tuo" },
+      handsBySeat: { 0: ["ZhugeCrossbow", "Attack", "Attack", "Attack"],
+        1: ["BorrowedSword", "Dodge", "Peach", "Dodge"], 2: ["Attack", "Dodge"], 3: ["Attack", "Dodge", "Attack", "Dodge"] },
+    });
+    const roster = JSON.parse(query(`SELECT json_group_array(json_object('seat',seat,'role',role,'hero',hero,'hand',hand_json))
+      FROM (SELECT seat,role,hero,hand_json FROM players WHERE room_id=${quote(candidate.roomId)} ORDER BY seat)`));
+    if (roster[0]?.role !== "Lord" || roster.map(p => p.hero).join(",") !== "cao-cao,sun-shangxiang,sun-quan,hua-tuo"
+      || !JSON.parse(roster[3].hand).some(c => c.kind !== "Peach" && ["♥", "♦"].includes(c.suit))) continue;
+    game = candidate; break;
+  }
+  assert.ok(game, "a legal protected fixture has the exact heroes and a red First Aid material");
+  const [holder, borrower, , doctor] = [...game.view.players].sort((a, b) => a.seat - b.seat);
+  const send = (action, actor, fields = {}) => requestForViewer(action, { code: game.code, token: game.token, ...fields }, actor.id);
+  const hand = id => JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(id)}`));
+  const pending = () => JSON.parse(query(`SELECT COALESCE(pending_json,'null') FROM rooms WHERE id=${quote(game.roomId)}`));
+  const control = () => JSON.parse(query(`SELECT json_object('s',scheduling_revision,'p',projection_revision,
+    'reserved',reserved_high,'sealed',sealed_through,'acked',acked_through) FROM canonical_room_control WHERE room_uuid=${quote(game.roomId)}`));
+  const wait = async predicate => {
+    const until = Date.now() + 15_000;
+    do { if (predicate()) return true; await new Promise(resolve => setTimeout(resolve, 25)); } while (Date.now() < until);
+    return false;
+  };
+  const ok = (result, label) => assert.equal(result.status, 200, label);
+  const inventory = protectedRoomCardIds(game.roomId);
+  ok(await send("draw", holder), "the holder completes the real Draw Phase");
+  const weapon = hand(holder.id).find(c => c.kind === "ZhugeCrossbow");
+  const attacks = hand(holder.id).filter(c => c.kind === "Attack");
+  assert.ok(weapon && attacks.length >= 3, "the holder has the actual Weapon and three Attacks");
+  ok(await send("play_card", holder, { cardId: weapon.id }), "the holder equips the real Weapon");
+  for (const attack of attacks.slice(0, 2)) {
+    ok(await send("play_card", holder, { cardId: attack.id, targetId: borrower.id }), "the holder attacks the borrower");
+    ok(await send("decline_response", borrower), "the borrower takes the first two hits");
+  }
+  assert.equal(Number(query(`SELECT hp FROM players WHERE id=${quote(borrower.id)}`)), 1, "the borrower has one HP");
+  ok(await send("end_turn", holder), "the holder legally ends the turn");
+  assert.equal(await wait(() => query(`SELECT phase='draw' AND turn_seat=${borrower.seat} FROM rooms WHERE id=${quote(game.roomId)}`) === "1"), true);
+  ok(await send("draw", borrower), "the borrower completes the real Draw Phase");
+  const root = hand(borrower.id).find(c => c.kind === "BorrowedSword");
+  const red = hand(doctor.id).find(c => c.kind !== "Peach" && ["♥", "♦"].includes(c.suit));
+  const hidden = hand(doctor.id).find(c => c.id !== red?.id);
+  assert.ok(root && red && hidden, "the exact Borrowed Sword and private First Aid material exist");
+  ok(await send("play_card", borrower, { cardId: root.id, targetId: holder.id }), "the borrower plays the real Sword");
+  const negation = pending();
+  assert.equal(negation?.kind, "negation_window");
+  for (const id of negation.seatOrderPlayerIds) ok(await requestForViewer("decline_response", {
+    code: game.code, token: game.token, windowId: negation.windowId,
+  }, id), "the seats pass the real Negation window");
+  assert.equal(await wait(() => pending()?.kind === "borrowed_sword"), true, "the protected target choice opens");
+  ok(await send("choose_borrowed_sword_target", borrower, { targetId: borrower.id }), "the borrower chooses the legal target");
+  ok(await send("respond", holder, { providerId: "card", cardId: attacks[2].id }), "the holder pays the real forced Attack");
+  const before = control();
+  const lethal = await send("decline_response", borrower);
+  ok(lethal, "the borrower takes the lethal forced Attack");
+  const window = pending();
+  assert.equal(window?.kind === "shared_response_window" && window.continuation?.mode === "DYING_PEACH", true,
+    "the real lethal Attack opens a shared rescue");
+  for (const id of window.priorityPlayerIds) {
+    const actor = game.view.players.find(p => p.id === id);
+    assert.ok(actor, "each rescue participant is seated");
+    ok(await send(id === doctor.id ? "respond" : "skip_rescue", actor, { windowId: window.windowId,
+      ...(id === doctor.id ? { providerId: "hua_tuo_first_aid", cardId: red.id } : {}) }), "the shared rescue records each legal choice");
+  }
+  assert.equal(await wait(() => query(`SELECT phase IN ('play','play-struck') AND pending_json IS NULL AND turn_seat=${borrower.seat}
+    FROM rooms WHERE id=${quote(game.roomId)}`) === "1"), true, "the borrower resumes without replaying damage");
+  const settled = c => c.s === c.p && c.reserved === c.sealed && c.sealed === c.acked && c.s - before.s === 9;
+  let after = control();
+  const acknowledged = await wait(() => {
+    after = control();
+    return settled(after);
+  });
+  let diagnostic = "";
+  if (!acknowledged) {
+    const last = JSON.parse(query(`SELECT COALESCE((SELECT json_object('kind',operation_kind,'state',state,'seq',sequence)
+      FROM canonical_write_permit WHERE room_uuid=${quote(game.roomId)} ORDER BY sequence DESC LIMIT 1),'null')`));
+    const roomState = JSON.parse(query(`SELECT json_object('phase',phase,'kind',json_extract(pending_json,'$.kind'))
+      FROM rooms WHERE id=${quote(game.roomId)}`));
+    const safeKind = value => typeof value === "string" && /^f1\.w\d{2}\.[a-z_]+$/.test(value) ? value : "other";
+    const safeState = value => ["registered", "committed", "acknowledged", "cancelled"].includes(value) ? value : "other";
+    const safePhase = value => ["play", "play-struck", "resolving", "response", "finished"].includes(value) ? value : "other";
+    const safePending = value => ["shared_response_window", "canonical_paid_checkpoint", "dying", "response"].includes(value) ? value : value == null ? null : "other";
+    const delta = Object.fromEntries(Object.keys(before).map(k => [k, after[k] - before[k]]));
+    diagnostic = " " + JSON.stringify({ before, after, delta, phase: safePhase(roomState.phase),
+      pendingKind: safePending(roomState.kind), lastPermit: last && { kind: safeKind(last.kind), state: safeState(last.state), seq: last.seq } });
+  }
+  assert.equal(acknowledged && settled(after), true,
+    "the lethal hit, submissions, claim, settlement, recovery and continuation are acknowledged once" + diagnostic);
+  assert.equal(Number(query(`SELECT hp FROM players WHERE id=${quote(borrower.id)}`)), 1, "First Aid restores exactly one HP");
+  assert.equal(hand(doctor.id).some(c => c.id === red.id), false, "the physical red material left the doctor's Hand");
+  assert.equal(protectedCardIdCount(game.roomId, red.id), "1", "the material occupies one physical zone");
+  assert.equal(JSON.stringify(protectedRoomCardIds(game.roomId)) === JSON.stringify(inventory), true, "physical cards are conserved");
+  const observer = await state(game.code, game.token, false, borrower.id);
+  const proof = observer.data.presentationSnapshot?.publicCardEffects?.find(p => p.effectId === "hua_tuo_first_aid" && p.activationOwnerId === doctor.id);
+  assert.equal(proof?.materials?.[0]?.cardId === red.id && proof?.targetId === borrower.id, true, "the public conversion proves only the paid card");
+  assert.equal(JSON.stringify(observer.data).includes(hidden.id), false, "the doctor's unspent Hand remains private");
+  const replay = await send("skip_rescue", doctor, { windowId: window.windowId });
+  assert.equal([400, 409].includes(replay.status), true, "the old rescue cannot be submitted again");
+  assert.equal(JSON.stringify(control()) === JSON.stringify(after), true, "replay commits no additional revision");
+});
+
 registerProtectedStratagemTest("FND-PORT-03D2 protected Dismantle and Steal resolve a private hand choice", { timeout: 120_000 }, async () => {
   for (const kind of ["Dismantle", "Steal"]) {
     let game = null;

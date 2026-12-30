@@ -1,7 +1,8 @@
 import { cardDefinition } from "../../../../../game/cards";
 import { borrowedSwordLegality } from "../../../../../game/capabilities/borrowed-sword";
 import { CARD_KINDS, type Card, type EquipmentZone } from "../../../../../game/model";
-import type { BorrowedSwordPending, ResponsePending } from "../../../../../game/pending";
+import type { BorrowedSwordAttackOrigin, BorrowedSwordDamageOrigin, BorrowedSwordPending, ResponsePending } from "../../../../../game/pending";
+import type { CausalContext } from "../../../../../game/causal-context";
 import { parseCausalEnvelope } from "../../../../../game/presentation-causality";
 import { parsePublicBorrowedSwordFollowUp, type BorrowedSwordAttackProvider, type PublicBorrowedSwordFollowUp } from "../../../../../game/borrowed-sword-follow-up";
 import { isCanonicalControl, type CanonicalSnapshot } from "../contracts";
@@ -147,6 +148,85 @@ export function readCanonicalBorrowedSword(snapshot: CanonicalSnapshot, stage: "
 export function canTransferBorrowedWeapon(read: NonNullable<ReturnType<typeof readCanonicalBorrowedSword>>) {
   const weapon = read.holderEquipment.weapon;
   return Boolean(read.weaponUnchanged && weapon && !read.sourceHand.some(c => c.id === weapon.id));
+}
+
+/** The W05 writer binds the actual paid choice before replacing its causal envelope. */
+export function makeBorrowedSwordAttackOrigin(snapshot: CanonicalSnapshot,
+  read: NonNullable<ReturnType<typeof readCanonicalBorrowedSword>>, attackEventId: string,
+  attackResolutionId: string, providerId: string, materials: Card[]): BorrowedSwordAttackOrigin | null {
+  const { force, frame, env, source, holder, target } = read;
+  const parent = env.frames.find(f => f.frameId === frame.parentFrameId), ref = frame.origin.originRef;
+  if (!force?.causal || !target || !force.rootEventId || !force.rootResolutionId || !force.rootCardId
+    || !parent || parent.stage !== "SEQUENTIAL_CHOICE" || parent.origin.originSourceId !== source.id
+    || parent.origin.originEffect !== "Borrowed Sword" || parent.origin.originalTargetIds.length !== 1
+    || parent.origin.originalTargetIds[0] !== holder.id || parent.current.currentSourceId !== source.id
+    || parent.current.currentEffect !== "Borrowed Sword" || parent.current.resolvingPlayerId !== source.id
+    || parent.current.currentTargetIds.length !== 1 || parent.current.currentTargetIds[0] !== holder.id
+    || ref?.interactionId !== env.interactionId || ref?.frameId !== parent.frameId
+    || force.causal.interactionId !== env.interactionId || force.causal.frameId !== frame.frameId
+    || !["card", "guan_yu_red_card_attack", "zhao_yun_dodge_as_attack", "serpent_spear_attack"].includes(providerId)
+    || !materials.length || new Set(materials.map(c => c.id)).size !== materials.length
+    || !materials.every(c => read.holderHand.some(h => sameCard(c, h))) || snapshot.room.turn_seat === null) return null;
+  return { roomUuid: snapshot.room.id, turnEpoch: snapshot.room.turn_epoch, turnSeat: snapshot.room.turn_seat,
+    borrowedSwordEventId: force.rootEventId, borrowedSwordResolutionId: force.rootResolutionId,
+    borrowedSwordCardId: force.rootCardId, forcedInteractionId: env.interactionId, forcedFrameId: frame.frameId,
+    borrowerId: source.id, holderId: holder.id, targetId: target.id, attackEventId, attackResolutionId,
+    providerId: providerId as BorrowedSwordAttackOrigin["providerId"], materials: materials.map(c => ({ ...c })) };
+}
+
+/** Recheck the private W05 origin against the current frame, unique physical roots and
+ * actual discard. A public projection is never an authority for this predicate. */
+export function borrowedSwordOriginProven(snapshot: Pick<CanonicalSnapshot, "room" | "players">,
+  origin: BorrowedSwordAttackOrigin | BorrowedSwordDamageOrigin, causal: CausalContext | undefined,
+  stage: "attack" | "dying"): boolean {
+  const { room, players } = snapshot;
+  if (!origin || !causal || origin.roomUuid !== room.id || origin.turnEpoch !== room.turn_epoch
+    || origin.turnSeat !== room.turn_seat || !Array.isArray(origin.materials) || !origin.materials.every(card)
+    || !origin.materials.length || origin.materials.length > 2
+    || !["card", "guan_yu_red_card_attack", "zhao_yun_dodge_as_attack", "serpent_spear_attack"].includes(origin.providerId)
+    || origin.borrowedSwordEventId === origin.attackEventId
+    || new Set(origin.materials.map(c => c.id)).size !== origin.materials.length
+    || origin.holderId === origin.borrowerId || origin.holderId === origin.targetId) return false;
+  const borrower = players.find(p => p.id === origin.borrowerId && p.alive === 1 && p.seat === room.turn_seat);
+  const holder = players.find(p => p.id === origin.holderId && p.alive === 1);
+  const target = players.find(p => p.id === origin.targetId && p.alive === 1);
+  const env = parseCausalEnvelope(room.causal_envelope_json), frame = env?.frames[0];
+  const events = records(parse(room.log_json)), discard = cards(room.discard_json);
+  if (!borrower || !holder || !target || !env || !frame || !events || !discard || env.frames.length !== 1
+    || env.interactionId !== causal.interactionId || env.activeFrameId !== causal.frameId || frame.frameId !== causal.frameId
+    || env.checkpoint.frameId !== frame.frameId || env.checkpoint.stage !== (stage === "attack" ? "ATTACK_RESPONSE" : "DYING")
+    || frame.parentFrameId != null || frame.origin.originEffect !== "borrowed_sword" || frame.origin.originSourceId !== holder.id
+    || frame.origin.originalTargetIds.length !== 1 || frame.origin.originalTargetIds[0] !== target.id
+    || frame.origin.originRef?.interactionId !== origin.forcedInteractionId || frame.origin.originRef?.frameId !== origin.forcedFrameId
+    || frame.current.currentSourceId !== holder.id || frame.current.currentEffect !== "borrowed_sword"
+    || frame.current.currentTargetIds.length !== 1 || frame.current.currentTargetIds[0] !== target.id
+    || frame.current.resolvingPlayerId !== (stage === "attack" ? target.id : null)) return false;
+  const roots = events.filter(e => e.id === origin.borrowedSwordEventId), attacks = events.filter(e => e.id === origin.attackEventId);
+  const root = roots[0], attack = attacks[0];
+  if (roots.length !== 1 || attacks.length !== 1 || !root || !attack || root.action !== "play" || root.presentation === false
+    || root.privateToPlayerId !== undefined || root.playedAs !== undefined || root.player !== borrower.name || root.target !== holder.name
+    || root.resolutionId !== origin.borrowedSwordResolutionId || !card(root.card) || root.card.id !== origin.borrowedSwordCardId
+    || root.card.kind !== "BorrowedSword" || discard.filter(c => sameCard(c, root.card)).length !== 1
+    || origin.materials.some(c => discard.filter(d => sameCard(c, d)).length !== 1)
+    || !borrowedAttackRootProven(attack, origin.materials, holder.id, holder.name, target.id, target.name, origin.attackResolutionId)) return false;
+  const conversions = Array.isArray(attack.publicCardEffects)
+    ? attack.publicCardEffects.map(obj).filter(p => p?.effectClass === "CONVERSION") : [];
+  if (origin.providerId === "card" ? conversions.length !== 0 : conversions.length !== 1 || conversions[0]?.effectId !== origin.providerId) return false;
+  if (stage === "dying") {
+    if (!("damageEventId" in origin)) return false;
+    const damage = events.filter(e => e.id === origin.damageEventId), event = damage[0];
+    const proof = obj(event?.publicAttackHitSettlement), fact = obj(event?.publicFact), outcome = obj(fact?.committedOutcome);
+    const changes = Array.isArray(outcome?.changes) ? outcome.changes.map(obj) : [];
+    if (damage.length !== 1 || !event || origin.damageEventId === origin.attackEventId
+      || event.resolutionId !== origin.attackResolutionId || event.actorId !== holder.id
+      || proof?.semantics !== "PROVEN" || proof.rootEventId !== origin.attackEventId || proof.rootResolutionId !== origin.attackResolutionId
+      || proof.sourceId !== holder.id || proof.targetId !== target.id || proof.outcome !== "ATTACK_DAMAGE_APPLIED"
+      || fact?.semantics !== "PROVEN" || fact.visibility !== "PUBLIC" || fact.category !== "DAMAGE_APPLIED"
+      || fact.interactionId !== causal.interactionId || fact.frameId !== causal.frameId || !obj(fact.committedIdentity)
+      || fact.rootEventId !== origin.attackEventId || fact.actorId !== holder.id || changes.length !== 1
+      || changes[0]?.kind !== "DAMAGE_APPLIED" || changes[0].playerId !== target.id || changes[0].amount !== 1) return false;
+  }
+  return true;
 }
 export { readCanonicalBorrowedSwordWindow };
 

@@ -5,6 +5,7 @@ import { judgementRosterIsHumanOrControlledTest } from "./judgement-checkpoint";
 import { sharedResponsePriority } from "../../../../../game/shared-response-strategies";
 import { SHARED_RESPONSE_WINDOW_MS } from "../../../../../game/shared-response-window";
 import { parseCausalEnvelope } from "../../../../../game/presentation-causality";
+import { borrowedSwordOriginProven } from "./borrowed-sword";
 
 function ordinary(snapshot: CanonicalSnapshot) {
   const { room, protocol } = snapshot;
@@ -74,15 +75,21 @@ function provenFanjianDamage(snapshot: Pick<CanonicalSnapshot, "room" | "players
 }
 
 function directPending(snapshot: Pick<CanonicalSnapshot, "room" | "players">, pending: DyingPending, shared = false) {
+  const borrowed = pending.origin === "borrowed_sword" ? pending.borrowedSwordOrigin : null;
   const fanjian = shared && pending.origin === undefined && provenFanjianDamage(snapshot, pending);
   if (pending.kind !== "dying" || !shared && pending.sharedRescue || pending.resumePending || pending.resumeTrigger || pending.resumeEffect
-    || pending.origin !== "card" && !fanjian || !pending.rootEventId || !pending.sourceId
+    || pending.origin !== "card" && !borrowed && !fanjian || pending.origin !== "borrowed_sword" && pending.borrowedSwordOrigin
+    || !pending.rootEventId || !pending.sourceId
     || !["play", "play-struck"].includes(pending.resumePhase ?? "")) return false;
   const { room, players } = snapshot;
   const target = players.find(p => p.id === pending.targetId);
   const source = players.find(p => p.id === pending.sourceId);
   const actor = players.find(p => p.id === pending.actorId);
   if (!target || !source || !actor || !pending.causal) return false;
+  if (borrowed) return Boolean(borrowed.holderId === source.id && borrowed.targetId === target.id
+    && borrowed.borrowerId === pending.resumePlayerId && borrowed.attackEventId === pending.rootEventId
+    && actor.id === target.id && actor.alive === 1 && (!shared || pending.remainingIds.length === 0)
+    && borrowedSwordOriginProven(snapshot, borrowed, pending.causal, "dying"));
   const envelope = parseCausalEnvelope(room.causal_envelope_json);
   const frame = envelope?.frames[0];
   if (!envelope || envelope.frames.length !== 1 || !frame || envelope.interactionId !== pending.causal.interactionId
@@ -183,7 +190,7 @@ export async function classifyCanonicalDying(snapshot: CanonicalSnapshot): Promi
     const log: unknown = JSON.parse(room.log_json ?? "[]");
     if (!Array.isArray(log)) return null;
     const events = log.flatMap((entry: unknown) => {
-      if (typeof entry !== "string" || !/^@(event|card):/.test(entry)) return [];
+      if (typeof entry !== "string" || !/^@(event|card|cards):/.test(entry)) return [];
       try { return [JSON.parse(entry.slice(entry.indexOf(":") + 1)) as { id?: string }]; } catch { return []; }
     });
     if (events.filter(e => e?.id === checkpoint.paidEventId).length !== 1
