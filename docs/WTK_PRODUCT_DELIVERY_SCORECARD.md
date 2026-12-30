@@ -1,6 +1,6 @@
 # WTK 产品交付清单与进度
 
-**R10 · 2026-12-30 · 基线 Main 03666e9f**
+**R11 · 2026-12-30 · 基线 Main ed84f7b7**
 
 本清单衡量现有 Master 路线图的独立交付结果。原 53 个 AI 和 19 个 UX 技术项仍作为设计与执行合同，不再用其整项关闭数代表产品进度。清单把已交付的有限行为和剩余范围分开，技术项映射见文末。
 
@@ -42,6 +42,8 @@ R8 [#227](https://github.com/dmoneyUK/three-kingdoms/pull/227) 合入华雄受�
 R9 [#233](https://github.com/dmoneyUK/three-kingdoms/pull/233) 增加吕蒙克己选择后的授权时钟与下一活座续读。UX-08 的其余游戏写后刷新组尚未完整覆盖，UX-03 已计分，本次无新增固定分。该 Main 的 [CI](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52815919264) 在 C07 超时后取消 API，部署跳过。
 
 R10 [#232](https://github.com/dmoneyUK/three-kingdoms/pull/232) 增加陆逊打出桃园结义或无懈可击后的连营接续。嵌套来源的私有凭据和其余手牌变化后继仍开放。 [#235](https://github.com/dmoneyUK/three-kingdoms/pull/235) 调整 C07 观察读与测试竞态，计零产品分。当前固定分保持 21.5833/38，Main 自动流程核对时运行中。
+
+R11 核对 [#242](https://github.com/dmoneyUK/three-kingdoms/pull/242) 的桃园结义回复公开结果与同实例时钟续读。该范围补充 UX-08 的写后恢复证据，其他适用场景尚未覆盖，固定分保持 4/6。[#241](https://github.com/dmoneyUK/three-kingdoms/pull/241) 将现有 API 测试分作业执行，保留必需汇总门槛，计零产品分。其精确头 CI 的 C07 通过，历史偶发超时根因仍未证实。两项均已合 Main，自动发布结果单独核实。
 
 ## AI Player 主责
 
@@ -119,7 +121,7 @@ R10 [#232](https://github.com/dmoneyUK/three-kingdoms/pull/232) 增加陆逊打�
 | UX-05 | [限定大厅同次授权读取](https://github.com/dmoneyUK/three-kingdoms/pull/88) | 实际游戏读取的元数据与画面一致、权限变更后重读 | 1/2 |
 | UX-06 | — | 进行中授权画面与原展示一致 / 进行中画面仅在当前权限与版本匹配时复用 | 0/2 |
 | UX-07 | — | 其余技能与判定的私牌到达及计时（[#142](https://github.com/dmoneyUK/three-kingdoms/pull/142) 已覆盖限定郭嘉遗计，[#147](https://github.com/dmoneyUK/three-kingdoms/pull/147) 已覆盖限定观星私有排序与续读） / 救援等后继的私有展示与计时（[#161](https://github.com/dmoneyUK/three-kingdoms/pull/161) 仅覆盖普通受保护救援） | 0/2 |
-| UX-08 | [激将出闪续读](https://github.com/dmoneyUK/three-kingdoms/pull/108) / [激将伤害续读](https://github.com/dmoneyUK/three-kingdoms/pull/116) / [无中生有续读](https://github.com/dmoneyUK/three-kingdoms/pull/111) / [郭嘉判定取牌续读](https://github.com/dmoneyUK/three-kingdoms/pull/118) | 进行中房间的条件刷新、权限与实例隔离 / 其余受支持游戏路径的写后刷新与恢复，其中 [#123](https://github.com/dmoneyUK/three-kingdoms/pull/123) 已覆盖选定闪电、八卦与麒麟弓，[#130](https://github.com/dmoneyUK/three-kingdoms/pull/130) 已覆盖选定寒冰剑，[#134](https://github.com/dmoneyUK/three-kingdoms/pull/134) 已覆盖选定贯石斧，[#138](https://github.com/dmoneyUK/three-kingdoms/pull/138) 已覆盖选定拆迁、偷取手牌及雌雄双股剑，[#139](https://github.com/dmoneyUK/three-kingdoms/pull/139) 已覆盖选定青龙偃月刀，整组尚未完成 | 4/6 |
+| UX-08 | [激将出闪续读](https://github.com/dmoneyUK/three-kingdoms/pull/108) / [激将伤害续读](https://github.com/dmoneyUK/three-kingdoms/pull/116) / [无中生有续读](https://github.com/dmoneyUK/three-kingdoms/pull/111) / [郭嘉判定取牌续读](https://github.com/dmoneyUK/three-kingdoms/pull/118) | 进行中房间的条件刷新、权限与实例隔离 / 其余受支持游戏路径的写后刷新与恢复，其中 [#123](https://github.com/dmoneyUK/three-kingdoms/pull/123) 已覆盖选定闪电、八卦与麒麟弓，[#130](https://github.com/dmoneyUK/three-kingdoms/pull/130) 已覆盖选定寒冰剑，[#134](https://github.com/dmoneyUK/three-kingdoms/pull/134) 已覆盖选定贯石斧，[#138](https://github.com/dmoneyUK/three-kingdoms/pull/138) 已覆盖选定拆迁、偷取手牌及雌雄双股剑，[#139](https://github.com/dmoneyUK/three-kingdoms/pull/139) 已覆盖选定青龙偃月刀，[#242](https://github.com/dmoneyUK/three-kingdoms/pull/242) 补充选定桃园结义回复后的公开结果与同实例续读，整组尚未完成 | 4/6 |
 | UX-09 | [选定无中生有无懈窗口由服务器到期](https://github.com/dmoneyUK/three-kingdoms/pull/106) | 其余共享响应由正确一方结束 / 五谷牌池到期与收尾（[#127](https://github.com/dmoneyUK/three-kingdoms/pull/127) 已覆盖选定最终结果保留与续读，其他到期路径仍待完成） / 其余无懈窗口由正确一方结束 | 1/4 |
 | UX-10 | — | 救援计时兼容（[#161](https://github.com/dmoneyUK/three-kingdoms/pull/161) 已覆盖普通受保护救援，其余救援路径仍待完成） / 强制选择计时兼容 / 普通摸牌计时兼容 | 0/3 |
 | UX-11 | — | 真实浏览器游戏组合与待设备验收范围交付 | 0/1 |
