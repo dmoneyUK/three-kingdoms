@@ -9,7 +9,7 @@ import { isLocalGreenDragonPostHint, isLocalGreenDragonSuccessor } from "./local
 import { isLocalBorrowedSwordPostHint, isLocalBorrowedSwordRead, isLocalBorrowedSwordSuccessor, isLocalTargetHandPostHint, isLocalTargetHandSuccessor, isLocalYinYangPostHint, isLocalYinYangSuccessor } from "./local-room-read-capability";
 import { isLocalDeflectionRead, isLocalDeflectionSuccessor, localDeflectionPostIntent } from "./local-room-read-capability";
 import { isLocalTargetPublicRead, isLocalTargetPublicPostHint, isLocalTargetPublicSuccessor } from "./local-room-read-capability";
-import { isLocalDrawTwoNegation, isLocalDrawTwoPostHint, isLocalDrawTwoSuccessor, isLocalEightTrigramsPostHint, isLocalEightTrigramsResponsePostHint, isLocalEightTrigramsResponseSuccessor, isLocalEightTrigramsSuccessor, isLocalEightTrigramsWindow, isLocalGuoJiaPostHint, isLocalGuoJiaSuccessor, isLocalJijiangDamagePostHint, isLocalJijiangDamageSuccessor, isLocalJijiangDodge, isLocalJijiangDodgeSuccessor, isLocalLightningPostHint, isLocalLightningSuccessor, localRoomReadCapability, isLocalKirinPending, isLocalKirinPostHint, isLocalKirinSuccessor, isLocalBumperHarvestFinalHold, isLocalBumperHarvestSuccessor, localBumperHarvestFinalHoldIdentity, isLocalFrostPending, isLocalFrostPostHint, isLocalFrostSuccessor } from "./local-room-read-capability";
+import { isLocalOathNegation, isLocalOathSuccessor, isLocalDrawTwoNegation, isLocalDrawTwoPostHint, isLocalDrawTwoSuccessor, isLocalEightTrigramsPostHint, isLocalEightTrigramsResponsePostHint, isLocalEightTrigramsResponseSuccessor, isLocalEightTrigramsSuccessor, isLocalEightTrigramsWindow, isLocalGuoJiaPostHint, isLocalGuoJiaSuccessor, isLocalJijiangDamagePostHint, isLocalJijiangDamageSuccessor, isLocalJijiangDodge, isLocalJijiangDodgeSuccessor, isLocalLightningPostHint, isLocalLightningSuccessor, localRoomReadCapability, isLocalKirinPending, isLocalKirinPostHint, isLocalKirinSuccessor, isLocalBumperHarvestFinalHold, isLocalBumperHarvestSuccessor, localBumperHarvestFinalHoldIdentity, isLocalFrostPending, isLocalFrostPostHint, isLocalFrostSuccessor } from "./local-room-read-capability";
 import { isLocalAxePending, isLocalAxePostHint, isLocalAxeSuccessor } from "./local-room-read-capability";
 import { isLocalDyingPostHint, isLocalDyingWindowRead, ownsCanonicalDyingExpiry } from "./local-room-read-capability";
 import { isLocalComposureRead, isLocalComposureSuccessor, isLocalComposureTurnRead, isLocalOrdinaryDiscardRead, localComposurePostIntent } from "./local-room-read-capability";
@@ -170,6 +170,7 @@ export function useRoomEntrySession(): RoomEntrySession {
       allowLegacyDrawTwoRead: (candidate) => isLocalDrawTwoNegation(candidate ?? null),
       allowLegacyEightTrigramsRead: (candidate) => isLocalEightTrigramsWindow(candidate ?? null),
       allowLegacyHarvestRead: (candidate) => isLocalBumperHarvestFinalHold(candidate ?? null),
+      allowLegacyOathRead: (candidate) => isLocalOathNegation(candidate ?? null),
       allowLegacyDyingRead: (candidate) => isLocalDyingWindowRead(candidate ?? null),
       allowLegacyOrdinaryDiscardRead: (candidate) => isLocalOrdinaryDiscardRead(candidate ?? null),
       allowLegacyComposureRead: (candidate) => isLocalComposureTurnRead(candidate ?? null) || isLocalComposureRead(candidate ?? null),
@@ -462,7 +463,7 @@ export function useRoomEntrySession(): RoomEntrySession {
         return Boolean(view.instance && view.active && view.viewerId === current?.meId && view.roomCode === current?.code
           && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
           && pair.sessionView.viewerId === view.viewerId)
-          && (isLocalJijiangDodgeSuccessor(current, candidate) || isLocalDrawTwoSuccessor(current, candidate)
+          && (isLocalOathSuccessor(current, candidate) || isLocalJijiangDodgeSuccessor(current, candidate) || isLocalDrawTwoSuccessor(current, candidate)
             || isLocalBumperHarvestSuccessor(current, candidate));
       },
     });
@@ -695,7 +696,7 @@ export function useRoomEntrySession(): RoomEntrySession {
   const refreshClock = useCallback(() => fetchRoom({ forceFresh: true, reason: "room-clock-recovery" }), [fetchRoom]);
   const { clock: actionClock } = useRoomActionClock(
     roomSessionStore, sessionView, refreshClock, localRoomReadCapability(room) === "local-coherent"
-      && (!(isLocalDrawTwoNegation(room) || isLocalBumperHarvestFinalHold(room) || isLocalDyingWindowRead(room))
+      && (!(isLocalOathNegation(room) || isLocalDrawTwoNegation(room) || isLocalBumperHarvestFinalHold(room) || isLocalDyingWindowRead(room))
         || sessionView.instance !== null),
   );
 
