@@ -1,6 +1,6 @@
 # WTK Game Product Planner — 当前项目状态
 
-**2026-12-30 19:09 UTC · Main `580e1678` · 产品清单 R9**
+**2026-12-30 19:59 UTC · Main `03666e9f` · 产品清单 R10**
 
 [产品交付清单](WTK_PRODUCT_DELIVERY_SCORECARD.md) 的整项完成为 AI 9/27、UX3 4/11、合计 13/38（34.2%）。固定场景覆盖为 AI 16.1667/27、UX3 5.4167/11、合计 21.5833/38（56.8%）。相对 R4 增加 1.1667 分、约 3.1 个百分点，整项数未变。比例不代表剩余工时。
 
@@ -15,7 +15,9 @@
 
 - #227 的 PR 检查全绿，[Main 自动流程](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52811763993) 已成功并自动发布。DrawTwo 展示诊断 [#231](https://github.com/dmoneyUK/three-kingdoms/pull/231) 的 Browser/Lint 通过，API 因 C07 超时取消，已交 AI Manager 核查。
 
-- [#233](https://github.com/dmoneyUK/three-kingdoms/pull/233) 合入克己选择后的授权时钟续读。其 [Main CI](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52815919264) API 在 C07 超时后取消，部署跳过。AI Manager 正处理诊断，尚无根因结论。
+- [#233](https://github.com/dmoneyUK/three-kingdoms/pull/233) 合入克己选择后的授权时钟续读。其 [Main CI](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52815919264) API 在 C07 超时后取消，部署跳过。该次失败已由 [#235](https://github.com/dmoneyUK/three-kingdoms/pull/235) 的观察读与测试竞态修正处理，PR 检查全绿，Main 自动流程待结果。
+
+- [#232](https://github.com/dmoneyUK/three-kingdoms/pull/232) 补陆逊打出桃园结义或无懈可击后的连营接续。 [#237](https://github.com/dmoneyUK/three-kingdoms/pull/237) 刚烈客户端续读仍等必需 CI，未合入。
 
 ## 后续工作
 

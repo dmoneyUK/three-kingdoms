@@ -1,6 +1,6 @@
 # WTK GPP 会话交接
 
-**2026-12-30 19:09 UTC · Main `580e1678` · 计分表 R9**
+**2026-12-30 19:59 UTC · Main `03666e9f` · 计分表 R10**
 
 GPP 自己维护本文件。恢复时先读 [GPP Guide](GAME_PRODUCT_PLANNER_GUIDE.md)、[状态](GAME_PRODUCT_PLANNER_STATUS.md)、[产品计分表](WTK_PRODUCT_DELIVERY_SCORECARD.md) 和 [Master](WTK_MASTER_ROADMAP.md)。跨域集成按 [R7](../INTEGRATION_PLAN.md)。领域 Manager 维护各自的设计、交接和验收，GPP 不接管其写入权。
 
@@ -10,7 +10,8 @@ GPP 自己维护本文件。恢复时先读 [GPP Guide](GAME_PRODUCT_PLANNER_GUI
 - AI 9/27 整项、16.1667/27 固定场景；UX3 4/11 整项、5.4167/11 固定场景；合计 13/38 整项、21.5833/38 固定场景。相对 R4 增加普通反间、回合边界和回复后技能三个场景。其余已合行为的边界和未完成范围见计分表。
 - [#226](https://github.com/dmoneyUK/three-kingdoms/pull/226) 已合入夏侯惇刚烈造成濒死后的普通救援或败亡接续。PR 检查全绿。其 [Main 流水线](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52780669808) 的 API/Lint 成功，Browser 在无中生有双人私牌展示用例失败，部署跳过。失败归属和修复由 AI/UX Manager 直接核对，尚未确认根因。
 - AI [#221](https://github.com/dmoneyUK/three-kingdoms/pull/221) 已合入桃园结义后的回复及谨慎选择，PR 检查全绿，AI-16 的回合开始与回复后技能组现已覆盖。其 [Main 流水线](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52805167176) 已成功并自动发布。UX [#227](https://github.com/dmoneyUK/three-kingdoms/pull/227) 已合入华雄受红色杀伤害后，来源者回血或摸牌的授权续读，PR 检查全绿。[Main 流水线](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52811763993) 已成功并自动发布。
-- UX [#233](https://github.com/dmoneyUK/three-kingdoms/pull/233) 已合入吕蒙克己选择后的时钟续读与下一活座验证。其 [Main 流水线](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52815919264) 的 API 在 C07 超时后取消，部署跳过。AI Manager 正核对诊断，根因未证。
+- UX [#233](https://github.com/dmoneyUK/three-kingdoms/pull/233) 已合入吕蒙克己选择后的时钟续读与下一活座验证。其 [Main 流水线](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52815919264) 的 API 在 C07 超时后取消，部署跳过。
+- AI [#232](https://github.com/dmoneyUK/three-kingdoms/pull/232) 已合入陆逊打出桃园结义或无懈可击后触发连营并恢复原窗口；嵌套来源给 UX 的凭据仍待后续。 [#235](https://github.com/dmoneyUK/three-kingdoms/pull/235) 合入 C07 观察读及 02C 竞态修正，PR 检查全绿，[Main 流水线](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52828605802) 核对时运行中。
 - [#237](https://github.com/dmoneyUK/three-kingdoms/pull/237) 刚烈客户端续读和后续候选保留在独立树，API 检查因 C07 取消，尚未合入。
 - [#231](https://github.com/dmoneyUK/three-kingdoms/pull/231) 是 DrawTwo 展示失败的诊断候选，Browser/Lint 通过，API 因 C07 超时取消。AI/UX Manager 直接处理相关证据，未确认根因。
 - [#213](https://github.com/dmoneyUK/three-kingdoms/pull/213)、[#215](https://github.com/dmoneyUK/three-kingdoms/pull/215) 尚有 CI 失败或取消，领域 Manager 应核对是否被后续范围取代，未合范围不计分。
