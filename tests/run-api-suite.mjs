@@ -37,6 +37,13 @@ console.log(`[api-suite] profile=legacy-api discovered=${files.length} automatic
 for (const path of files) console.log(`[api-suite-file] ${path}${manualOnlyFiles.includes(path) ? " (manual-only)" : ""}`);
 
 const startedAt = performance.now();
+const lane = process.argv[2] ?? "--all";
+if (process.argv.length > 3 || !["--all", "--legacy", "--runtime"].includes(lane)) {
+  throw new Error("Expected --all, --legacy, or --runtime");
+}
+const runLegacy = lane !== "--runtime";
+const runRuntime = lane !== "--legacy";
+console.log(`[api-suite] lane=${lane.slice(2)}`);
 const apiLogBasePath = process.env.WRANGLER_LOG_PATH
   ? resolve(process.env.WRANGLER_LOG_PATH)
   : resolve(root, ".wrangler/api-logs");
@@ -86,87 +93,91 @@ function runShard(shardFiles, index, attempt, { label = `api-shard-${index + 1}`
 }
 
 const results = [];
-for (const [index, shardFiles] of shardGroups.entries()) {
-  if (shardFiles.includes("tests/api/bot-runtime-integration.test.mjs")) continue;
-  const isolatedFourBotMode = shardFiles.includes("tests/api/four-bot-test-mode.test.mjs");
-  let result = await runShard(shardFiles, index, 1, {
-    envOverrides: { GAME_TEST_BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT: isolatedFourBotMode ? "true" : "false" },
-  });
-  if (shouldRetryApiShard({
-    code: result.code,
-    wasReady: result.output.includes("[api-test-worker] ready"),
-    log: result.wranglerLog,
-    isCI: process.env.CI === "true",
-    attempt: 1,
-  })) {
-    console.error(`[api-shard-${index + 1}] Retrying the full shard once after Wrangler's known ProxyWorker network disconnect; a new local D1 is created.`);
-    result = await runShard(shardFiles, index, 2, {
+if (runLegacy) {
+  for (const [index, shardFiles] of shardGroups.entries()) {
+    if (shardFiles.includes("tests/api/bot-runtime-integration.test.mjs")) continue;
+    const isolatedFourBotMode = shardFiles.includes("tests/api/four-bot-test-mode.test.mjs");
+    let result = await runShard(shardFiles, index, 1, {
       envOverrides: { GAME_TEST_BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT: isolatedFourBotMode ? "true" : "false" },
     });
+    if (shouldRetryApiShard({
+      code: result.code,
+      wasReady: result.output.includes("[api-test-worker] ready"),
+      log: result.wranglerLog,
+      isCI: process.env.CI === "true",
+      attempt: 1,
+    })) {
+      console.error(`[api-shard-${index + 1}] Retrying the full shard once after Wrangler's known ProxyWorker network disconnect; a new local D1 is created.`);
+      result = await runShard(shardFiles, index, 2, {
+        envOverrides: { GAME_TEST_BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT: isolatedFourBotMode ? "true" : "false" },
+      });
+    }
+    results.push(result);
   }
-  results.push(result);
-}
-// Exercise the explicit local quota opt-out against a fresh local D1.
-// The full API shards above keep the flag absent and prove the default 12/hour cap.
-const optOutLabel = "bot-hourly-limit-opt-out";
-let optOutResult = await runShard(["tests/api/bot-scheduler.test.mjs"], 3, 1, {
-  label: optOutLabel,
-  envOverrides: { GAME_TEST_BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT: "true" },
-});
-if (shouldRetryApiShard({
-  code: optOutResult.code,
-  wasReady: optOutResult.output.includes("[api-test-worker] ready"),
-  log: optOutResult.wranglerLog,
-  isCI: process.env.CI === "true",
-  attempt: 1,
-})) {
-  console.error(`[${optOutLabel}] Retrying the focused opt-out regression once after Wrangler's known ProxyWorker network disconnect; a new local D1 is created.`);
-  optOutResult = await runShard(["tests/api/bot-scheduler.test.mjs"], 3, 2, {
+  // Exercise the explicit local quota opt-out against a fresh local D1.
+  // The full API shards above keep the flag absent and prove the default 12/hour cap.
+  const optOutLabel = "bot-hourly-limit-opt-out";
+  let optOutResult = await runShard(["tests/api/bot-scheduler.test.mjs"], 3, 1, {
     label: optOutLabel,
     envOverrides: { GAME_TEST_BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT: "true" },
   });
+  if (shouldRetryApiShard({
+    code: optOutResult.code,
+    wasReady: optOutResult.output.includes("[api-test-worker] ready"),
+    log: optOutResult.wranglerLog,
+    isCI: process.env.CI === "true",
+    attempt: 1,
+  })) {
+    console.error(`[${optOutLabel}] Retrying the focused opt-out regression once after Wrangler's known ProxyWorker network disconnect; a new local D1 is created.`);
+    optOutResult = await runShard(["tests/api/bot-scheduler.test.mjs"], 3, 2, {
+      label: optOutLabel,
+      envOverrides: { GAME_TEST_BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT: "true" },
+    });
+  }
+  results.push(optOutResult);
 }
-results.push(optOutResult);
 
-// This dedicated shard runs the default Production build with isolated local
-// D1, SQLite Durable Object, Queue consumer and DLQ bindings.
-const botRuntimeStartedAt = performance.now();
-const botRuntime = spawn(process.execPath, ["tests/run-bot-runtime-tests.mjs", "--all"], {
-  cwd: root,
-  env: { ...process.env, GAME_TEST_PROFILE: "bot-runtime", GAME_TEST_PORT: "3157", GAME_TEST_INSPECTOR_PORT: "9257" },
-  stdio: ["ignore", "pipe", "pipe"],
-});
-let botRuntimeOutput = "";
-for (const stream of [botRuntime.stdout, botRuntime.stderr]) stream.on("data", (chunk) => {
-  const text = chunk.toString();
-  botRuntimeOutput += text;
-  process.stdout.write(`[bot-runtime] ${text.replaceAll("\n", "\n[bot-runtime] ")}`);
-});
-const botRuntimeCode = await new Promise((resolve) => botRuntime.on("exit", (code, signal) => resolve(code ?? (signal ? 1 : 0))));
-results.push({ index: shardGroups.length, label: "bot-runtime", code: Number(botRuntimeCode), output: botRuntimeOutput, wranglerLog: "" });
-console.log(`Bot runtime shard elapsed=${((performance.now() - botRuntimeStartedAt) / 1000).toFixed(2)}s`);
+if (runRuntime) {
+  // This dedicated shard runs the default Production build with isolated local
+  // D1, SQLite Durable Object, Queue consumer and DLQ bindings.
+  const botRuntimeStartedAt = performance.now();
+  const botRuntime = spawn(process.execPath, ["tests/run-bot-runtime-tests.mjs", "--all"], {
+    cwd: root,
+    env: { ...process.env, GAME_TEST_PROFILE: "bot-runtime", GAME_TEST_PORT: "3157", GAME_TEST_INSPECTOR_PORT: "9257" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let botRuntimeOutput = "";
+  for (const stream of [botRuntime.stdout, botRuntime.stderr]) stream.on("data", (chunk) => {
+    const text = chunk.toString();
+    botRuntimeOutput += text;
+    process.stdout.write(`[bot-runtime] ${text.replaceAll("\n", "\n[bot-runtime] ")}`);
+  });
+  const botRuntimeCode = await new Promise((resolve) => botRuntime.on("exit", (code, signal) => resolve(code ?? (signal ? 1 : 0))));
+  results.push({ index: shardGroups.length, label: "bot-runtime", code: Number(botRuntimeCode), output: botRuntimeOutput, wranglerLog: "" });
+  console.log(`Bot runtime shard elapsed=${((performance.now() - botRuntimeStartedAt) / 1000).toFixed(2)}s`);
 
-// D95 observes the short server-owned target_card checkpoint between a Bot
-// action and its Queue continuation. Run this one regression with real sampled
-// pacing so the test can inspect that committed state without changing the
-// shared fast-profile contract for the rest of API CI.
-const d95StartedAt = performance.now();
-const d95NormalPaced = spawn(process.execPath, ["tests/run-bot-runtime-tests.mjs", "--hero-normal-paced"], {
-  cwd: root,
-  env: { ...process.env, GAME_TEST_PROFILE: "bot-runtime",
-    GAME_TEST_NAME_PATTERN: "^(?:D95 mixed human and genuine Bots automatically settle Lü Bu Dismantle target_card without client polling|D95 screenshot repro: Lord Bot automatically settles Burning Bridges target_card against the human)$",
-    GAME_TEST_PORT: "3157", GAME_TEST_INSPECTOR_PORT: "9257" },
-  stdio: ["ignore", "pipe", "pipe"],
-});
-let d95Output = "";
-for (const stream of [d95NormalPaced.stdout, d95NormalPaced.stderr]) stream.on("data", (chunk) => {
-  const text = chunk.toString();
-  d95Output += text;
-  process.stdout.write(`[bot-runtime-d95-normal-paced] ${text.replaceAll("\n", "\n[bot-runtime-d95-normal-paced] ")}`);
-});
-const d95Code = await new Promise((resolve) => d95NormalPaced.on("exit", (code, signal) => resolve(code ?? (signal ? 1 : 0))));
-results.push({ index: shardGroups.length + 1, label: "bot-runtime-d95-normal-paced", code: Number(d95Code), output: d95Output, wranglerLog: "" });
-console.log(`D95 normal-paced regression elapsed=${((performance.now() - d95StartedAt) / 1000).toFixed(2)}s`);
+  // D95 observes the short server-owned target_card checkpoint between a Bot
+  // action and its Queue continuation. Run this one regression with real sampled
+  // pacing so the test can inspect that committed state without changing the
+  // shared fast-profile contract for the rest of API CI.
+  const d95StartedAt = performance.now();
+  const d95NormalPaced = spawn(process.execPath, ["tests/run-bot-runtime-tests.mjs", "--hero-normal-paced"], {
+    cwd: root,
+    env: { ...process.env, GAME_TEST_PROFILE: "bot-runtime",
+      GAME_TEST_NAME_PATTERN: "^(?:D95 mixed human and genuine Bots automatically settle Lü Bu Dismantle target_card without client polling|D95 screenshot repro: Lord Bot automatically settles Burning Bridges target_card against the human)$",
+      GAME_TEST_PORT: "3157", GAME_TEST_INSPECTOR_PORT: "9257" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let d95Output = "";
+  for (const stream of [d95NormalPaced.stdout, d95NormalPaced.stderr]) stream.on("data", (chunk) => {
+    const text = chunk.toString();
+    d95Output += text;
+    process.stdout.write(`[bot-runtime-d95-normal-paced] ${text.replaceAll("\n", "\n[bot-runtime-d95-normal-paced] ")}`);
+  });
+  const d95Code = await new Promise((resolve) => d95NormalPaced.on("exit", (code, signal) => resolve(code ?? (signal ? 1 : 0))));
+  results.push({ index: shardGroups.length + 1, label: "bot-runtime-d95-normal-paced", code: Number(d95Code), output: d95Output, wranglerLog: "" });
+  console.log(`D95 normal-paced regression elapsed=${((performance.now() - d95StartedAt) / 1000).toFixed(2)}s`);
+}
 
 const durationMs = performance.now() - startedAt;
 const aggregateCount = (label) => results.reduce((total, result) => {
@@ -175,7 +186,7 @@ const aggregateCount = (label) => results.reduce((total, result) => {
 }, 0);
 const testCount = aggregateCount("tests");
 console.log(`[api-suite-summary] tests=${testCount} pass=${aggregateCount("pass")} fail=${aggregateCount("fail")} skipped=${aggregateCount("skipped")} todo=${aggregateCount("todo")}`);
-console.log(`\nTiming: API tests=${testCount}, duration=${(durationMs / 1000).toFixed(2)}s, registered-files=${files.length}, automatic-files=${files.length - manualOnlyFiles.length}, shards=${shardGroups.length} plus local quota opt-out and bot-runtime`);
+console.log(`\nTiming: API tests=${testCount}, duration=${(durationMs / 1000).toFixed(2)}s, registered-files=${files.length}, automatic-files=${files.length - manualOnlyFiles.length}, lane=${lane.slice(2)}, completed-shards=${results.length}`);
 const timings = results.flatMap((result) => parseTestTimings(result.output)).sort((a, b) => b.duration - a.duration);
 console.log("Top 10 slowest API tests across shards:");
 for (const entry of timings.slice(0, 10)) console.log(`  ${(entry.duration / 1000).toFixed(2)}s  ${entry.name}`);

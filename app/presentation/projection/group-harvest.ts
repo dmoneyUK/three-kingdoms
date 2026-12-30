@@ -123,6 +123,55 @@ export function projectOathSimultaneousRootCandidate(input: {
     responses,
   };
 }
+
+/** Oath has simultaneous recoveries, not an ordered group settlement. */
+export function projectOathRecoveryCandidate(input: {
+  snapshot: PresentationSnapshot | null;
+  timeline: readonly GameEvent[];
+  players: readonly GroupHarvestPlayerProjection[];
+}) {
+  const facts = [...(input.snapshot?.publicEventFacts ?? []), ...(input.snapshot?.retainedPublicEventFacts ?? [])];
+  const matches = facts.filter(fact => fact.category === "EFFECT_APPLIED"
+    && fact.semantics === "PROVEN" && fact.visibility === "PUBLIC"
+    && fact.committedOutcome?.source.kind === "card" && fact.committedOutcome.source.label === CARD_DEFINITIONS.Oath.name);
+  if (matches.length !== 1) return null;
+  const fact = matches[0], outcome = fact.committedOutcome!;
+  if (!fact.rootEventId || !fact.actorId || !fact.frameId || fact.parentFrameId
+    || fact.identity.rootFrameId !== fact.frameId || outcome.semantics !== "PROVEN" || outcome.visibility !== "PUBLIC"
+    || outcome.eventId !== fact.eventId || outcome.rootEventId !== fact.rootEventId || outcome.frameId !== fact.frameId
+    || outcome.parentFrameId || outcome.category !== fact.category || outcome.actorId !== fact.actorId
+    || outcome.identity.interactionId !== fact.identity.interactionId || outcome.identity.rootFrameId !== fact.frameId
+    || outcome.identity.presentationRevision > fact.identity.presentationRevision
+    || !outcome.changes.length || outcome.changes.length !== fact.affectedPlayerIds.length
+    || outcome.changes.length !== outcome.affectedPlayerIds.length) return null;
+  const recipientIds = outcome.changes.flatMap(change => change.kind === "HP_RECOVERED" && change.amount === 1 ? [change.playerId] : []);
+  const sameSet = (ids: readonly string[]) => ids.length === recipientIds.length && new Set(ids).size === ids.length
+    && recipientIds.every(id => ids.includes(id));
+  if (new Set(recipientIds).size !== outcome.changes.length || !sameSet(fact.affectedPlayerIds)
+    || !sameSet(outcome.affectedPlayerIds)) return null;
+  const roots = input.timeline.filter(event => event.id === fact.rootEventId);
+  const results = input.timeline.filter(event => event.id === fact.eventId);
+  if (roots.length !== 1 || results.length !== 1) return null;
+  const root = roots[0], result = results[0], proof = result.publicFact, committed = proof?.committedIdentity;
+  const source = input.players.find(player => player.id === fact.actorId);
+  if (!source?.name || root.type !== "card" || root.action !== "play" || root.presentation === false || root.privateToPlayerId
+    || root.playedAs !== undefined || root.card?.kind !== "Oath" || !root.card.id || !root.resolutionId || root.player !== source.name
+    || result.type !== "message" || result.presentation === false || result.privateToPlayerId || result.finalResult !== true
+    || result.resolutionId !== root.resolutionId || proof?.semantics !== "PROVEN" || proof.visibility !== "PUBLIC"
+    || proof.category !== fact.category || proof.rootEventId !== root.id || proof.frameId !== fact.frameId
+    || proof.parentFrameId || proof.actorId !== source.id || !proof.affectedPlayerIds || !sameSet(proof.affectedPlayerIds)
+    || proof.committedOutcome?.source.kind !== "card" || proof.committedOutcome.source.label !== outcome.source.label
+    || proof.committedOutcome.changes.length !== recipientIds.length
+    || !sameSet(proof.committedOutcome.changes.flatMap(change => change.kind === "HP_RECOVERED" && change.amount === 1 ? [change.playerId] : [])) || !committed
+    || committed.interactionId !== outcome.identity.interactionId || committed.rootFrameId !== fact.frameId
+    || committed.checkpointId !== outcome.identity.checkpointId || committed.presentationRevision !== outcome.identity.presentationRevision) return null;
+  const recipients = recipientIds.map(id => input.players.find(player => player.id === id));
+  if (recipients.some(player => !player?.name)) return null;
+  const latest = !facts.some(other => other.order > fact.order)
+    && !input.timeline.some(event => (event.publicSequence ?? -1) > fact.order && event.presentation !== false
+      && (event.type === "card" && event.action === "play" || Boolean(event.publicFact)));
+  return { root, source, fact, recipientIds, recipients: recipients as GroupHarvestPlayerProjection[], latest };
+}
 export type BumperHarvestRootCandidate = {
   progress: PresentationSnapshotBumperHarvestProgress;
   rootEvent: Extract<GameEvent, { type: "card" }>;
