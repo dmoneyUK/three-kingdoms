@@ -1,5 +1,5 @@
 import { readCanonicalRecovery } from "./operations/recovery";
-import { readCanonicalOathWindow } from "./operations/oath";
+import { readCanonicalOathWindow, readCanonicalOathHandLoss } from "./operations/oath";
 import { resolvePassiveAttackModifiers } from "../../../../game/capabilities/passive";
 import { appendSequencedLogRecord } from "../../../../game/public-log-sequence";
 import { applySuccessfulNegation } from "../../../../game/decisions/negation";
@@ -98,6 +98,7 @@ const OPERATION_KIND: Record<CanonicalOperationInput["kind"], CanonicalOperation
   w11_green_dragon: "f1.w11.green_dragon",
   w05_influencing_attack: "f1.w05.play",
   w05_fanjian: "f1.w05.play",
+  w05_self_sacrifice: "f1.w05.play",
   w08_window_claim: "f1.w08.window_claim",
   w09_window_settle: "f1.w09.window_settle",
   w09_harvest_step: "f1.w09.harvest_step",
@@ -1231,9 +1232,15 @@ function w05StratagemRootAllowed(snapshot: CanonicalSnapshot, input: CanonicalW0
     || input.effectiveCard.id !== input.physicalCard.id || input.effectiveCard.suit !== input.physicalCard.suit
     || input.effectiveCard.rank !== input.physicalCard.rank
     || !sameOrderedCards(nextHand, hand.filter((card) => card.id !== input.physicalCard.id))) return false;
-  // A last-card Oath needs the suspended hand-loss continuation before its
-  // Negation window. Do not commit that unimplemented combination as a normal window.
-  if (input.effectKind === "oath" && actor.hero === "lu-xun" && nextHand.length === 0) return false;
+  // A last-card Oath must carry the actual suspended window, never an open
+  // Negation window that bypasses Second Wind.
+  const oathLossRequired = input.effectKind === "oath" && actor.hero === "lu-xun" && hand.length === 1;
+  const oathLoss = oathLossRequired ? readCanonicalOathHandLoss({ ...snapshot, submissions: [],
+    room: { ...room, phase: input.phase, pending_json: input.pendingJson, deck_json: input.deckJson,
+      discard_json: input.discardJson, log_json: input.logJson, causal_envelope_json: input.causalEnvelopeJson },
+    players: players.map(p => p.id === actor.id ? { ...p, hand_json: input.handJson } : p) }) : null;
+  if (oathLossRequired && (!oathLoss || oathLoss.actor.id !== actor.id
+    || !sameOrderedCards([oathLoss.lost], hand))) return false;
   const cardByEffect: Record<CanonicalW05StratagemRootInput["effectKind"], readonly string[]> = {
     draw_two: ["DrawTwo"], oath: ["Oath"], harvest: ["BumperHarvest"], borrowed_sword: ["BorrowedSword"],
     dismantle: ["Dismantle"], steal: ["Steal"], duel: ["Duel"], group: ["BarbarianInvasion", "RainingArrows"],
@@ -1282,7 +1289,8 @@ function w05StratagemRootAllowed(snapshot: CanonicalSnapshot, input: CanonicalW0
   if (!Array.isArray(oldLog) || !Array.isArray(nextLog) || nextLog.length <= oldLog.length
     || !oldLog.every((entry, index) => nextLog[index] === entry) || !input.logJson.includes(input.physicalCard.id)) return false;
 
-  const pending = parsePending(input.pendingJson);
+  const suppliedPending = parsePending(input.pendingJson);
+  const pending = oathLoss?.window ?? suppliedPending;
   const trigger = pending?.kind === "trigger" && pending.event === "stratagem_used"
     ? pending.continuation as Record<string, unknown> | undefined : undefined;
   const triggerEffect = trigger?.effect && typeof trigger.effect === "object"
@@ -1999,11 +2007,8 @@ function submissionAllowed(snapshot: CanonicalSnapshot, input: Extract<Canonical
   const choice = privateChoice(input.choice);
   if (!choice || choice.kind !== input.choice.kind) return false;
   if (choice.kind === "intent") {
-    // A last-card Negation by Lu Xun must suspend the reopened Oath window
-    // for Second Wind. Until that combined continuation is available, reject
-    // the submission before claiming or paying the card.
-    if (input.kind === "w07_negation_submission" && effect?.kind === "oath" && player.hero === "lu-xun"
-      && cardsFromJson(player.hand_json)?.length === 1) return false;
+    // The winning last-card Negation is suspended by the W09 settlement,
+    // after the actual private submission and before the reopened window.
     const context = responseContextFor(snapshot, input.actorId);
     if (!context) return false;
     const decision = responseDecisionFor(response, context);
@@ -2414,7 +2419,7 @@ function buildCanonicalW09NegationWinnerSettleInput(snapshot: CanonicalSnapshot,
   const deck = cardsFromJson(snapshot.room.deck_json);
   const discard = cardsFromJson(snapshot.room.discard_json);
   const selected = hand?.find((card) => card.id === winner.cardIds[0]);
-  if (oath && actor?.hero === "lu-xun" && hand?.length === 1) return null;
+
   if (!actor || !hand || !deck || !discard || !selected || selected.kind !== "Negation"
     || hand.filter((card) => card.id === selected.id).length !== 1
     || deck.some((card) => card.id === selected.id) || discard.some((card) => card.id === selected.id)
@@ -2427,7 +2432,8 @@ function buildCanonicalW09NegationWinnerSettleInput(snapshot: CanonicalSnapshot,
   const nextWindowId = derivedWindowEventId(claimId, 3);
   const winnerCheckpointId = derivedWindowEventId(claimId, 4);
   const reopenedCheckpointId = derivedWindowEventId(claimId, 5);
-  const eventIds = [claimId, cardEventId, historyEventId];
+  const eventIds = [claimId, cardEventId, historyEventId,
+    ...(oath && actor?.hero === "lu-xun" && hand?.length === 1 ? [derivedWindowEventId(claimId, 6)] : [])];
   if (!Array.isArray(oldLog) || oldLog.some((entry) => typeof entry !== "string")
     || new Set([...eventIds, nextWindowId, winnerCheckpointId, reopenedCheckpointId]).size !== eventIds.length + 3
     || nextWindowId === windowId
@@ -2638,8 +2644,20 @@ export async function buildCanonicalW09NegationSettleInput(snapshot: CanonicalSn
   claimId: string, now: number): Promise<CanonicalW09WindowSettleInput | null> {
   const context = claimedW09Window(snapshot, windowId, claimId, now);
   if (!context || context.pending.kind !== "negation_window") return null;
-  if (canonicalWindowWinner(context.openSnapshot, context.window)) {
-    return buildCanonicalW09NegationWinnerSettleInput(snapshot, context, windowId, claimId, now);
+  const winner = canonicalWindowWinner(context.openSnapshot, context.window);
+  if (winner) {
+    const result = buildCanonicalW09NegationWinnerSettleInput(snapshot, context, windowId, claimId, now);
+    const continuation = context.pending.continuation as NegationContinuation;
+    const actor = snapshot.players.find(p => p.id === winner.playerId);
+    const before = actor ? cardsFromJson(actor.hand_json) : null;
+    if (!result || continuation.effect.kind !== "oath" || actor?.hero !== "lu-xun" || before?.length !== 1) return result;
+    const after = cardsFromJson(result.playerChanges[0]?.handJson ?? null);
+    const window = parsePending(result.pendingJson);
+    if (!after || after.length || window?.kind !== "negation_window") return null;
+    const { suspendCanonicalOathWindowForHandLoss } = await import("../route");
+    const suspended = suspendCanonicalOathWindowForHandLoss(actor as unknown as Parameters<typeof suspendCanonicalOathWindowForHandLoss>[0], before, after,
+      snapshot.room.turn_seat!, window, JSON.parse(result.logJson), derivedWindowEventId(claimId, 6));
+    return suspended ? { ...result, pendingJson: JSON.stringify(suspended.pending), logJson: JSON.stringify(suspended.log) } : null;
   }
   const continuation = context.pending.continuation as NegationContinuation;
   if (readCanonicalOathWindow(snapshot, continuation)) {
@@ -3011,6 +3029,12 @@ async function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPe
       return expected && canonicalJson(expected) === canonicalJson(input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
     }
     return canonicalJudgementResumeAllowed(snapshot, input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
+  }
+  if (input.kind === "w05_self_sacrifice") {
+    const { buildCanonicalSelfSacrifice } = await import("../route");
+    const expected = buildCanonicalSelfSacrifice(snapshot, input.actorId, input.tokenHash,
+      input.actionRevision, input.seed, input.observedAtMs);
+    return expected && canonicalJson(expected) === canonicalJson(input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
   }
   if (input.kind === "w05_fanjian") {
     const { buildCanonicalFanjianOpen } = await import("../route");
@@ -3401,7 +3425,7 @@ function digestSnapshot(snapshot: CanonicalSnapshot, permit: CanonicalPermit): u
 
 function normalizedInput(input: CanonicalOperationInput): unknown {
   if (input.kind === "w14_idle_expiry") return { ...input };
-  if (input.kind === "w13_turn_reaction" || input.kind === "w06_recovery" || input.kind === "w11_ordinary_damage" || input.kind === "w12_dying" || input.kind === "w12_continue" || input.kind === "w09_private_choice" || input.kind === "w11_green_dragon" || input.kind === "w05_deflection_choice" || input.kind === "w05_yin_yang_choice" || input.kind === "w11_yin_yang_damage" || input.kind === "w05_influencing_attack" || input.kind === "w05_fanjian" || input.kind === "w08_window_claim" || input.kind === "w11_jijiang_damage" || input.kind === "w11_kirin" || input.kind === "w09_harvest_step" || input.kind === "w11_frost" || input.kind === "w11_axe" || input.kind === "w09_target_hand" || input.kind === "w09_target_card") return { ...input };
+  if (input.kind === "w13_turn_reaction" || input.kind === "w06_recovery" || input.kind === "w11_ordinary_damage" || input.kind === "w12_dying" || input.kind === "w12_continue" || input.kind === "w09_private_choice" || input.kind === "w11_green_dragon" || input.kind === "w05_deflection_choice" || input.kind === "w05_yin_yang_choice" || input.kind === "w11_yin_yang_damage" || input.kind === "w05_influencing_attack" || input.kind === "w05_fanjian" || input.kind === "w05_self_sacrifice" || input.kind === "w08_window_claim" || input.kind === "w11_jijiang_damage" || input.kind === "w11_kirin" || input.kind === "w09_harvest_step" || input.kind === "w11_frost" || input.kind === "w11_axe" || input.kind === "w09_target_hand" || input.kind === "w09_target_card") return { ...input };
   if (input.kind === "w09_window_settle") return { ...input, playerChanges: input.playerChanges.map(change => ({ ...change })) };
   if (input.kind === "w06_paid_hand_loss_restore" || input.kind === "w10_judgement_record") return omitFields(input, ["tokenHash"]);
   if (input.kind === "w10_judgement_step") return omitFields(input, ["tokenHash"]);

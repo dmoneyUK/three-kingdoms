@@ -65,7 +65,7 @@ import { executeCanonicalHeroStart, executeCanonicalHeroChoice, executeCanonical
 import { executeCanonicalDrawTransition } from "./canonical/draw";
 import { executeCanonicalPlayTransition } from "./canonical/play";
 import { readCanonicalRecovery, readCanonicalRecoveryChoice, planCanonicalRecoveryTraversal, canonicalRecoveryAuthority, suspendCanonicalRecovery } from "./canonical/operations/recovery";
-import { readCanonicalOathWindow } from "./canonical/operations/oath";
+import { readCanonicalOathWindow, readCanonicalOathHandLoss } from "./canonical/operations/oath";
 import { readCanonicalKirin } from "./canonical/operations/attack-reactions";
 import { isCanonicalPaidReactionWait, selectCanonicalRetaliationCard } from "./canonical/operations/paid-reactions";
 import { readCanonicalFrostSword, selectCanonicalFrostSwordCards, FROST_SWORD_PROVIDER } from "./canonical/operations/frost-sword";
@@ -83,7 +83,7 @@ import { executeCanonicalPaidHandLossRestore } from "./canonical/writer";
 import { hasPaidHandLossResume, isPaidCheckpointRecord, readPaidCheckpoint, removePrivatePaidContinuations, suspendPaidCheckpoint, type PaidCheckpoint } from "./canonical/paid-checkpoint";
 import { executeCanonicalHeartbeat } from "./canonical/heartbeat";
 import { executeCanonicalInfluencingAttackTransition } from "./canonical/operations/hero-active";
-import { judgementLogRecords, judgementRosterIsHumanOrControlledTest, readCanonicalDelayedJudgementWindow, readCanonicalDelayedPlacementWindow, parseJudgementEffectiveCheckpoint, readCanonicalJudgementCheckpoint, supportsCanonicalJudgementCheckpoint, type JudgementEffectiveCheckpoint } from "./canonical/operations/judgement-checkpoint";
+import { judgementCardLocations, judgementLogRecords, judgementRosterIsHumanOrControlledTest, readCanonicalDelayedJudgementWindow, readCanonicalDelayedPlacementWindow, parseJudgementEffectiveCheckpoint, readCanonicalJudgementCheckpoint, supportsCanonicalJudgementCheckpoint, type JudgementEffectiveCheckpoint } from "./canonical/operations/judgement-checkpoint";
 import type { CanonicalPrivateChoiceInput, CanonicalJudgementRecordInput, CanonicalJudgementStepInput, CanonicalJudgementDestinationInput, CanonicalJudgementResumeInput, CanonicalW09WindowSettleInput, CanonicalHarvestStepInput, CanonicalTargetHandInput, CanonicalTargetCardInput } from "./canonical/contracts";
 import { readCanonicalHarvestChoice, readCanonicalHarvestWindow } from "./canonical/operations/choices";
 import { readCanonicalBorrowedSwordWindow, readCanonicalTargetWindow, selectCanonicalTargetHand, selectCanonicalTargetCard } from "./canonical/operations/target-choice";
@@ -94,6 +94,7 @@ import { executeRegisteredCanonicalOperation } from "./canonical/writer";
 import { createCanonicalPermitTransport, hasCanonicalDyingWindowOwner, hasCanonicalTriggerOriginOwner } from "../../../worker/canonical-permits";
 import type { TriggerOrigin } from "../../../game/pending";
 import { readCanonicalDyingWindowEvidence, readCanonicalDyingWindow, isCanonicalGanglieDying } from "./canonical/operations/dying";
+import { isCanonicalSelfSacrificeDying, readCanonicalSelfSacrificeDraw } from "./canonical/operations/self-sacrifice";
 import { bindCanonicalLossOrigin, readCanonicalLossOriginEvidence } from "./canonical/operations/loss-origin";
 import { executeCanonicalWindowSubmission } from "./canonical/operations/window-submission";
 import { readCanonicalSnapshot } from "./canonical/room-snapshot";
@@ -5400,6 +5401,17 @@ function afterCanonicalPaidEquipment(room: RoomRow, losses: EquipmentLostRecord[
   return afterCanonicalPaidHandLoss(next, players, room.turn_seat!, resume.handLoss, eventId);
 }
 
+/** Suspend only an actual Oath/Negation payment which empties Lu Xun's hand.
+ * The original window remains private until the Second Wind choice completes. */
+export function suspendCanonicalOathWindowForHandLoss(actor: PlayerRow, before: Card[], after: Card[],
+  turnSeat: number, window: import("../../../game/pending").NegationWindowPending, log: string[], noticeId?: string) {
+  if (actor.hero !== "lu-xun" || before.length !== 1 || after.length !== 0
+    || !["Oath", "Negation"].includes(before[0]!.kind)) return null;
+  const loss = handLossTriggerTransition(actor, before, after, { phase: "response", turnSeat, pending: window, log },
+    undefined, noticeId);
+  return loss ? { ...loss, pending: { ...loss.pending, causal: window.continuation.causal } } : null;
+}
+
 function isCanonicalRetaliationHandLoss(log: string[], actorId: string, lostCards: Card[]) {
   if (lostCards.length !== 1) return false;
   return log.some(entry => {
@@ -5415,6 +5427,71 @@ function isCanonicalRetaliationHandLoss(log: string[], actorId: string, lostCard
 }
 
 /** Open Fanjian only from the actor's actual legal Play action. */
+/** Self Sacrifice pays HP once in W05. The draw is a separate, proved continuation,
+ * including when a real Peach first has to save the payer. */
+export function buildCanonicalSelfSacrifice(snapshot: CanonicalSnapshot, actorId: string, tokenHash: string,
+  actionRevision: string, seed: string, now: number): import("./canonical/contracts").CanonicalSelfSacrificeInput | null {
+  const { room, protocol } = snapshot;
+  const log = parse<string[]>(room.log_json, []);
+  if (protocol.kind !== "protected" || protocol.control.lifecycle !== "active" || protocol.control.scheduler_initialized !== 1
+    || room.status !== "playing" || room.write_protocol !== 1 || !["play", "play-struck"].includes(room.phase ?? "")
+    || room.pending_json !== null || room.causal_envelope_json !== null || room.turn_seat === null
+    || snapshot.work.length || snapshot.scheduler || snapshot.scratchCount || snapshot.submissions.length
+    || room.shared_response_commit_id || !judgementRosterIsHumanOrControlledTest(snapshot)
+    || !/^[0-9a-f]{64}$/.test(tokenHash) || !actionRevision || actionRevision.length > 512
+    || !Number.isSafeInteger(now) || now < 0 || !harvestStepIdsAvailable(log, seed, 14)
+    || !harvestStepIdsAvailable(log, seed, 15)) return null;
+  const players = snapshot.players as PlayerRow[];
+  const actor = players.find(p => p.id === actorId && p.alive === 1 && p.token_hash === tokenHash && p.seat === room.turn_seat);
+  if (!actor || actor.hero !== "huang-gai" || actor.hp === null || !Number.isSafeInteger(actor.hp) || actor.hp < 1
+    || !activeHeroSkillOptions(actor, { ...room, last_activity_at: null }, players)
+      .some(option => option.effectId === "huang_gai_kurou" && option.selection === null)) return null;
+  const id = (n: number) => harvestStepId(seed, n);
+  const hp = actor.hp - 1, frameId = id(1), rootEventId = id(4);
+  const frame = createCausalFrame({ frameId, stage: "SETTLEMENT",
+    origin: { originSourceId: actor.id, originEffect: "Self Sacrifice", originalTargetIds: [actor.id] },
+    current: { currentSourceId: actor.id, currentEffect: "Self Sacrifice", currentTargetIds: [actor.id], resolvingPlayerId: actor.id } });
+  const envelope = createCausalEnvelope({ interactionId: id(2), frames: [frame], activeFrameId: frameId,
+    checkpoint: { checkpointId: id(3), frameId, stage: "SETTLEMENT" } });
+  const causal = contextFor(envelope, frameId);
+  const fact = withCommittedPublicOutcome(publicFactFor(causal, "SKILL_USED", { rootEventId, actorId: actor.id,
+    affectedPlayerIds: [actor.id], label: "Self Sacrifice", effect: { kind: "skill_use" } }, envelope), {
+    source: { kind: "skill", label: "Self Sacrifice" }, outcomeLabel: "lost 1 HP to the skill cost",
+    changes: [{ kind: "HP_COST_LOST", playerId: actor.id, amount: 1 }],
+  });
+  if (!fact?.committedIdentity || !fact.committedOutcome) return null;
+  const presentation = addLogWithId(log, `${actor.name} uses Self Sacrifice and loses 1 HP.`, undefined,
+    { actorId: actor.id, importance: "essential", publicFact: fact }, rootEventId);
+  const effect: DyingResumeEffect = { kind: "draw_cards", playerId: actor.id, amount: 2, label: "uses Self Sacrifice",
+    publicOutcome: { eventId: id(5), rootEventId, skillLabel: "Self Sacrifice", hpCostLost: 1 } };
+  let phase: "resolving" | "dying" = "resolving", pendingJson: string, causalEnvelopeJson = JSON.stringify(envelope);
+  if (hp > 0) {
+    const checkpoint: PaidCheckpoint = { kind: "canonical_paid_checkpoint", version: 1, id: id(3), roomUuid: room.id,
+      turnEpoch: room.turn_epoch, turnSeat: room.turn_seat, rootEventId, paidEventId: rootEventId, stage: "dying_draw",
+      task: { effect, causal, resumePhase: room.phase as "play" | "play-struck" } };
+    pendingJson = JSON.stringify(checkpoint);
+  } else {
+    const dying: DyingPending = { kind: "dying", sourceId: null, targetId: actor.id, actorId: actor.id,
+      remainingIds: [], deadline: 0, resumePlayerId: actor.id, resumePhase: room.phase!, rootEventId,
+      resumeEffect: effect, causal, reason: `Decide whether to give Peach to ${actor.name}` };
+    const updated = players.map(p => p.id === actor.id ? { ...p, hp } : p);
+    const window = createSharedResponseWindow(updated, actor.id, actor.id, { mode: "DYING_PEACH", dying }, now, room.turn_seat);
+    const dyingEnvelope = causalEnvelopeAtStage({ ...room, last_activity_at: null, causal_envelope_json: causalEnvelopeJson }, causal,
+      "DYING", { currentSourceId: null, currentEffect: "Self Sacrifice", currentTargetIds: [actor.id], resolvingPlayerId: null }, id(15));
+    if (!window || !dyingEnvelope) return null;
+    window.windowId = id(14);
+    phase = "dying"; pendingJson = serializePending(window); causalEnvelopeJson = JSON.stringify(dyingEnvelope);
+  }
+  const projected: CanonicalSnapshot = { ...snapshot, players: players.map(p => p.id === actor.id ? { ...p, hp } : p),
+    room: { ...room, phase, pending_json: pendingJson, log_json: JSON.stringify(presentation.log), causal_envelope_json: causalEnvelopeJson } };
+  if (hp > 0 ? !readCanonicalSelfSacrificeDraw(projected) : !readCanonicalDyingWindow(projected)) return null;
+  const state = { ...parse<KingSkillState>(room.skill_state_json, {}), turnPlayerId: actor.id };
+  return { kind: "w05_self_sacrifice", actorId, targetId: actor.id, tokenHash, actionRevision, seed,
+    expectedTurnSeat: actor.seat, expectedTurnEpoch: room.turn_epoch, expectedPhase: room.phase!,
+    expectedPendingJson: null, observedAtMs: now, hp, phase, pendingJson, logJson: JSON.stringify(presentation.log),
+    skillStateJson: JSON.stringify(state), causalEnvelopeJson };
+}
+
 export function buildCanonicalFanjianOpen(snapshot: CanonicalSnapshot, actorId: string, tokenHash: string,
   targetId: string, actionRevision: string, seed: string, now: number): import("./canonical/contracts").CanonicalFanjianOpenInput | null {
   const { room, protocol } = snapshot;
@@ -5729,6 +5806,27 @@ export function buildCanonicalPrivateChoice(snapshot: CanonicalSnapshot, step: C
       resumed.pending = bound;
     }
     phase = resumed.phase; nextPending = resumed.pending; log = resumed.log; envelope = resumed.keepCausal ? room.causal_envelope_json : null;
+  } else if (step === "oath_hand_loss_apply" || step === "oath_hand_loss_decline") {
+    const proof = readCanonicalOathHandLoss(snapshot);
+    if (!proof || proof.actor.id !== actor.id) return null;
+    const context = triggerContextFor(proof.trigger, players, { ...room, last_activity_at: null });
+    const options = triggerOptionsFor(proof.trigger, players, { ...room, last_activity_at: null });
+    if (!context || options.length !== 1 || options[0]?.effectId !== "lu_xun_second_wind") return null;
+    if (step === "oath_hand_loss_apply") {
+      const drawn = take(1);
+      const fact = withCommittedPublicTriggerOutcome(publicTriggerFactFor(proof.trigger, players, "lu_xun_second_wind",
+        { kind: "draw_cards" }, parseCausalEnvelope(room.causal_envelope_json), { ...room, last_activity_at: null }), {
+        outcomeLabel: drawn.length ? "drew 1 card" : "used a draw effect; no cards were drawn",
+        changes: drawn.length ? [{ kind: "CARD_DRAWN", playerId: actor.id, amount: drawn.length, fromZone: "DECK", toZone: "HAND" }] : [],
+      });
+      log = addTriggeredEffectNotice(log, actor.name, "Second Wind", fact, eventId()).log;
+      for (const card of drawn) log = addPrivateHandArrivalEvent(log, actor, card, { sourceZone: "deck" },
+        { action: "draw", eventId: eventId(), committedAt: now });
+      if (drawn.length) changes.push({ playerId: actor.id, handJson: JSON.stringify(drawn), hp: actor.hp });
+    } else note(`${actor.name} declines Second Wind.`);
+    if (now > Number.MAX_SAFE_INTEGER - NEGATION_WINDOW_MS) return null;
+    const restored = { ...proof.window, openedAt: now, deadline: now + NEGATION_WINDOW_MS };
+    phase = "response"; nextPending = restored; envelope = room.causal_envelope_json;
   } else if (step === "retaliation_hand_loss_apply" || step === "retaliation_hand_loss_decline") {
     const trigger = asTriggerPending(pending);
     if (!trigger || trigger.event !== "hand_lost" || trigger.continuation.kind !== "hand_loss_event"
@@ -8496,7 +8594,8 @@ export function buildCanonicalDying(snapshot: CanonicalSnapshot, command: DyingC
     if (!window) return false;
     window.windowId = id(14);
     const envelope = causalEnvelopeAtStage(r, dying.causal, "DYING", { currentSourceId: dying.sourceId,
-      currentEffect: dying.origin ?? "damage", currentTargetIds: [dying.targetId], resolvingPlayerId: null }, id(15));
+      currentEffect: dying.resumeEffect?.publicOutcome?.skillLabel === "Self Sacrifice" ? "Self Sacrifice" : dying.origin ?? "damage",
+      currentTargetIds: [dying.targetId], resolvingPlayerId: null }, id(15));
     if (dying.causal && !envelope) return false;
     phase = "dying"; pendingJson = serializePending(window);
     causalJson = envelope ? JSON.stringify(envelope) : null;
@@ -8681,7 +8780,34 @@ export function buildCanonicalDying(snapshot: CanonicalSnapshot, command: DyingC
   } else if (command.kind === "w12_continue" && command.stage === "continue") {
     const checkpoint = readPaidCheckpoint(room)?.checkpoint;
     if (!checkpoint || command.providerId !== null || command.cardId !== null) return null;
-    if (checkpoint.stage === "recovery") {
+    if (checkpoint.stage === "dying_draw") {
+      const draw = readCanonicalSelfSacrificeDraw(snapshot);
+      if (!draw || draw.actor.id !== actor.id) return null;
+      const locations = judgementCardLocations(snapshot);
+      if (!locations || !harvestStepIdsAvailable(log, command.seed)) return null;
+      let deck = parse<Card[]>(deckJson, []), discard = parse<Card[]>(discardJson, []);
+      let randomState = Number.parseInt(command.seed.slice(0, 8), 16) >>> 0;
+      const random = () => { randomState = (Math.imul(randomState, 1664525) + 1013904223) >>> 0; return randomState / 4294967296; };
+      const drawn: Card[] = [];
+      while (drawn.length < draw.effect.amount) {
+        if (!deck.length) {
+          if (!discard.length) break;
+          deck = shuffle(discard, random); discard = [];
+          log = addLogWithId(log, "The discard pile is shuffled into a new draw deck.", undefined, undefined, id(1)).log;
+        }
+        drawn.push(deck.shift()!);
+      }
+      drawn.forEach((card, index) => { log = addPrivateHandArrivalEvent(log, actor as PlayerRow, card, { sourceZone: "deck",
+        rootEventId: checkpoint.rootEventId!, interactionId: draw.causal.interactionId, frameId: draw.causal.frameId },
+      { action: "draw", eventId: id(2 + index), committedAt: command.now }); });
+      const completed = appendDyingResumePublicOutcome(log, actor as PlayerRow, draw.effect, draw.causal,
+        parseCausalEnvelope(causalJson), drawn.length);
+      if (drawn.length && completed === log) return null;
+      log = completed;
+      if (drawn.length) change(actor as PlayerRow, { handJson: JSON.stringify([...parse<Card[]>(actor.hand_json, []), ...drawn]) });
+      deckJson = JSON.stringify(deck); discardJson = JSON.stringify(discard);
+      phase = draw.resumePhase; pendingJson = null; causalJson = null;
+    } else if (checkpoint.stage === "recovery") {
       const { records, resume, resolvedEffectIds } = checkpoint.task;
       if (resume.kind !== "dying" || records.length !== 1 || resolvedEffectIds.length) return null;
       const record = records[0], target = rows.find(p => p.id === record.playerId);
@@ -8702,6 +8828,7 @@ export function buildCanonicalDying(snapshot: CanonicalSnapshot, command: DyingC
         } else if (!resumeDying(resume.pending)) return null;
       } else if (!resumeDying(resume.pending)) return null;
     } else if (checkpoint.stage === "dying_resume") {
+      if (checkpoint.task.pending.resumeEffect && !isCanonicalSelfSacrificeDying(snapshot, checkpoint.task.pending)) return null;
       const target = rows.find(player => player.id === checkpoint.task.pending.targetId);
       if (!target || target.alive !== 1 || target.hp === null) return null;
       if (target.hp > 0) {
@@ -8712,6 +8839,7 @@ export function buildCanonicalDying(snapshot: CanonicalSnapshot, command: DyingC
     } else return null;
   } else return null;
   function resumeDying(dying: DyingPending) {
+    if (dying.resumeEffect && !isCanonicalSelfSacrificeDying(snapshot, dying)) return false;
     const target = rows.find(p => p.id === dying.targetId);
     if (!target || target.hp === null || !target.alive) return false;
     if (isDying(target.hp)) {
@@ -8720,6 +8848,16 @@ export function buildCanonicalDying(snapshot: CanonicalSnapshot, command: DyingC
     const outcome = determineMatchOutcome(rows);
     if (outcome) { status = "finished"; phase = "finished"; log = canonicalVictoryLog(log, outcome, id(15)); }
     else {
+      if (isCanonicalSelfSacrificeDying(snapshot, dying)) {
+        const envelope = causalEnvelopeAtStage({ ...r, causal_envelope_json: causalJson }, dying.causal, "SETTLEMENT",
+          { currentSourceId: target.id, currentEffect: "Self Sacrifice", currentTargetIds: [target.id], resolvingPlayerId: target.id }, id(11));
+        if (!envelope || !dying.rootEventId || !dying.resumeEffect || !dying.causal) return false;
+        const checkpoint: PaidCheckpoint = { kind: "canonical_paid_checkpoint", version: 1, id: id(12), roomUuid: room.id,
+          turnEpoch: room.turn_epoch, turnSeat: room.turn_seat!, rootEventId: dying.rootEventId, paidEventId: dying.rootEventId,
+          stage: "dying_draw", task: { effect: dying.resumeEffect, causal: dying.causal, resumePhase: dying.resumePhase as "play" | "play-struck" } };
+        phase = "resolving"; pendingJson = JSON.stringify(checkpoint); causalJson = JSON.stringify(envelope);
+        return true;
+      }
       if (isCanonicalGanglieDying(snapshot, dying)) {
         const next = afterCanonicalPaidDamage({ ...r, causal_envelope_json: causalJson }, dying.resumeTrigger!, rows,
           parse<Card[]>(deckJson, []), parse<Card[]>(discardJson, []), log, () => id(10));
@@ -12014,10 +12152,15 @@ async function startNegation(room: RoomRow, source: PlayerRow, players: PlayerRo
       return [];
     }
     if (!canonicalRoot) throw new CanonicalStratagemRootFailure(503);
+    const beforeHand = parse<Card[]>(source.hand_json, []);
+    const needsSecondWind = effect.kind === "oath" && source.hero === "lu-xun" && beforeHand.length === 1 && !hand.length;
+    const suspended = needsSecondWind
+      ? suspendCanonicalOathWindowForHandLoss(source, beforeHand, hand, room.turn_seat!, pending, log) : null;
+    if (needsSecondWind && !suspended) throw new CanonicalStratagemRootFailure(503);
     await commitCanonicalStratagemRoot(room, source, players, canonicalRoot.principal, {
       physicalCard: canonicalRoot.physicalCard, effectiveCard: canonicalRoot.effectiveCard,
-      effect: canonicalRoot.effect, targetId: canonicalRoot.targetId, phase: "response", pending,
-      deck, discard: sequenceDiscard, log, hand,
+      effect: canonicalRoot.effect, targetId: canonicalRoot.targetId, phase: "response", pending: suspended?.pending ?? pending,
+      deck, discard: sequenceDiscard, log: suspended?.log ?? log, hand,
       judgement: parse<Card[]>(source.judgement_json, []),
       skillStateJson: room.skill_state_json,
       causalEnvelopeJson: JSON.stringify(negationWindowEnvelope(envelope, continuation)),
@@ -16332,7 +16475,6 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
   if (!room || !botDemoEnabled()) return null;
   const players = (playersRead?.results ?? []) as PlayerRow[];
   if (room.test_room && !allBotTestRoom(room, players)) return null;
-  const botIds = players.filter((player) => player.controller_type === "bot" && !player.is_test_player).map(({ id }) => id);
   let invariantError: string | undefined;
   if (advanceExpiredWindows && room.status === "playing") {
     const before = room;
@@ -16394,6 +16536,16 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
     }
   }
 
+  return readBotControllerSnapshotFromRows(room, players, roleBotId, invariantError);
+}
+
+// Read-only derivation for callers that already hold the room and roster.
+// Window submission reads remain unfiltered for the controller's authority.
+async function readBotControllerSnapshotFromRows(
+  room: RoomRow, players: PlayerRow[], roleBotId?: string, invariantError?: string,
+): Promise<Awaited<ReturnType<typeof botControllerSnapshot>>> {
+  if (!botDemoEnabled() || (room.test_room && !allBotTestRoom(room, players))) return null;
+  const botIds = players.filter((player) => player.controller_type === "bot" && !player.is_test_player).map(({ id }) => id);
   const pending = parsePersistedPending(room.pending_json);
   const window = botResponseWindow(pending);
   const responseWindowTable: ResponseSubmissionTable | null = window
@@ -18805,6 +18957,21 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       const lustTargetIds = livePlayers.filter((player) => player.alive && player.id !== liveMe?.id && heroGender(player.hero) === "male" && canTargetCharacter({ sourceId: liveMe?.id ?? "", targetId: player.id, targetHero: player.hero, targetHandCount: parse<Card[]>(player.hand_json, []).length, cardKind: "Duel" })).map((player) => player.id);
       const execution = liveMe && liveRoom && option ? resolveActiveHeroSkill(skillId, { playerId: liveMe.id, hero: liveMe.hero, role: liveMe.role, hand: liveHand, equipment: liveEquipment, livingTargetIds, attackTargetIds, influencingAvailable, targetableTargetIds, overindulgenceTargetIds, betrothmentTargetIds, injuredLivingTargetIds, lustTargetIds, skillState, canDeclareAttack: canDeclareAttackFor({ ...liveMe, ...attackUseLimitContext(liveMe) }, liveRoom.phase) }, { cardIds: body.cardIds, targetId: body.targetId, targetIds: body.targetIds }) : null;
       if (!execution || !liveRoom || !liveMe) return json({ error: "That hero skill is no longer available or its selection is stale.", stale: true, room: await roomState(code, token) }, 409);
+      if (liveRoom.write_protocol === 1 && execution.outcome.kind === "lose_draw") {
+        if (internalBot || botContext || !liveMe.token_hash || execution.outcome.sourceId !== liveMe.id
+          || execution.outcome.lose !== 1 || execution.outcome.draw !== 2)
+          return json({ error: "That protected skill is unavailable." }, 409);
+        const revision = await actionRevisionFor(liveRoom, livePlayers, liveMe.id);
+        if (revision !== expectedRevision) return json({ error: "The turn changed before that hero skill resolved.", stale: true }, 409);
+        const read = await readCanonicalSnapshot(env.DB, room.id, room.code);
+        const input = read.kind === "snapshot" ? buildCanonicalSelfSacrifice(read.snapshot, liveMe.id, liveMe.token_hash,
+          revision, crypto.randomUUID(), Date.now()) : null;
+        if (!input) return json({ error: "That protected skill is no longer available.", stale: true }, 409);
+        const result = await executeCanonicalPlayTransition(env.DB,
+          (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO, room.id, room.code, input);
+        return result.kind === "committed" ? json({ room: await roomState(code, token) })
+          : json({ error: "That protected skill could not be safely opened.", stale: result.status === 409 }, result.status);
+      }
       if (liveRoom.write_protocol === 1 && execution.outcome.kind === "fanjian") {
         if (internalBot || botContext || !liveMe.token_hash) return json({ error: "That protected skill is unavailable." }, 409);
         const revision = await actionRevisionFor(liveRoom, livePlayers, liveMe.id);
@@ -19316,6 +19483,13 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
   if (room.write_protocol === 1 && me && (action === "apply_trigger" || action === "decline_trigger_effect")) {
     const paidTrigger = asTriggerPending(parse<Pending | null>(room.pending_json, null));
     const applying = action === "apply_trigger";
+    if (paidTrigger?.actorId === me.id && paidTrigger.continuation.kind === "hand_loss_event"
+      && me.hero === "lu-xun" && paidTrigger.continuation.resumePending?.kind === "negation_window"
+      && (!applying || triggerExecution?.effectId === "lu_xun_second_wind")) {
+      if (internalBot || applying && (triggerExecution?.outcome.kind !== "draw_cards" || triggerExecution.outcome.amount !== 1))
+        return json({ error: "That protected Second Wind choice is unavailable." }, 409);
+      return commitPrivateChoice(room, me, token, isTestController, applying ? "oath_hand_loss_apply" : "oath_hand_loss_decline");
+    }
     if (paidTrigger?.actorId === me.id && paidTrigger.continuation.kind === "equipment_lost_event"
       && me.hero === "sun-shangxiang" && (!applying || triggerExecution?.effectId === "sun_shangxiang_daredevil")) {
       if (internalBot || applying && (triggerExecution?.outcome.kind !== "draw_cards" || triggerExecution.outcome.amount !== 2))
@@ -22440,20 +22614,29 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
 
 async function botRuntimeObserverView(code: string, token: string, expectedRoomId?: string) {
   if (!/^[A-Z0-9]{1,5}$/.test(code) || !token) return json({ error: "An authenticated Test Mode controller is required." }, 403);
-  const room = await env.DB.prepare("SELECT * FROM rooms WHERE code = ? AND (? IS NULL OR id = ?)")
-    .bind(code, expectedRoomId ?? null, expectedRoomId ?? null).first<RoomRow>();
-  if (!room) return json({ error: "Room not found." }, 404);
-  const players = (await env.DB.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>()).results ?? [];
   const tokenHash = await hash(token);
+  const readInput = { code, expectedRoomId, credentialHash: tokenHash };
+  let read = await loadRoomReadSnapshot<RoomRow, PlayerRow>(env.DB, readInput);
+  if (!read) return json({ error: "Room not found." }, 404);
+  // Borrowed Sword projection needs canonical evidence from the same room UUID.
+  if (read.room.write_protocol === 1 && read.room.log_json?.includes("canonicalBorrowedSwordFollowUp")) {
+    read = await loadRoomReadSnapshot<RoomRow, PlayerRow>(env.DB, {
+      ...readInput, expectedRoomId: read.room.id, canonicalEvidence: true,
+    });
+    if (!read) return json({ error: "The Test Mode room could not be projected." }, 409);
+  }
+  const { room, players } = read;
+  // Revalidate the real controller against the final snapshot, including after a reload.
   const controller = players.find((player) => player.id === room.host_player_id && player.controller_type === "test"
     && player.is_test_player === 1 && player.seat < 0 && player.token_hash === tokenHash);
   if (!controller || !room.test_room || !allBotTestRoom(room, players)) return json({ error: "Observer access is limited to the authenticated all-Bot Test Mode controller." }, 403);
-  const snapshot = await botControllerSnapshot(code, false, undefined, room.id);
+  const snapshot = await readBotControllerSnapshotFromRows(room, players);
   if (!snapshot) return json({ error: "The Test Mode room is not available to the Bot runtime." }, 409);
   const progressNamespace = (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
   if (!progressNamespace) return json({ error: "The Bot runtime observer is unavailable." }, 503);
   const progress = await createBotProgressRecovery(progressNamespace).status({ roomId: room.id, roomCode: room.code });
-  const projection = await roomState(code, token, false, undefined, { credentialHash: tokenHash, expectedRoomId: room.id });
+  // The observer discards players[].botStatus, so it needs no latest-status overlay.
+  const projection = await buildRoomProjection(read, { credentialHash: tokenHash, latestBotWorkStatus: new Map() }, Date.now());
   if (!projection) return json({ error: "The Test Mode room could not be projected." }, 409);
   const botSeats = players.filter((player) => player.seat >= 0
     && player.controller_type === "bot" && player.is_test_player === 0);

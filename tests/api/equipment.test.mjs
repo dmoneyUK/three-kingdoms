@@ -1469,9 +1469,9 @@ async function requestOnce(action, values) {
   return { status: response.status, data };
 }
 
-async function requestLocalCanonical(action, game) {
+async function requestLocalCanonical(action, game, options = {}) {
   const response = await fetch(`${baseUrl}/__test/canonical`, { method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ action, roomUuid: game.roomId, code: game.code }) });
+    body: JSON.stringify({ action, roomUuid: game.roomId, code: game.code, ...options }) });
   const text = await response.text();
   let data = null;
   if (text) { try { data = JSON.parse(text); } catch { /* Local fixture diagnostics include status only. */ } }
@@ -1919,16 +1919,35 @@ registerProtectedRuntimeTest("FND-PORT-02C PROTECTED: lost committed response is
     .find((held) => held.kind === "Attack");
   assert.ok(attack, "the active player holds a genuine Attack");
   const before = protectedCounters(game.roomId).split(":").map(Number);
-  const armed = await requestLocalCanonical("arm-w05-play-commit-response-loss", game);
+  const token = game.tokensByPlayer.get(actor.id);
+  const armed = await requestLocalCanonical("arm-w05-play-commit-response-loss", game, { token, holdAfterCommit: true });
   assert.equal(armed.status === 200 && armed.data?.armed === true, true, "the local trusted seam arms one W05 post-commit response loss");
 
-  const [played, ended] = await Promise.all([
-    requestOnce("play_card", { code: game.code, token: game.tokensByPlayer.get(actor.id), cardId: attack.id, targetId: target.id }),
-    requestOnce("end_turn", { code: game.code, token: game.tokensByPlayer.get(actor.id) }),
-  ]);
+  const playRequest = requestOnce("play_card", { code: game.code, token, cardId: attack.id, targetId: target.id });
+  void playRequest.catch(() => {});
+  let played, ended, released, injection;
+  try {
+    const deadline = Date.now() + 8_000;
+    let waiting = false;
+    do {
+      const status = await requestLocalCanonical("w05-play-commit-response-loss-status", game, { token });
+      waiting = status.status === 200 && status.data?.state === "committed_waiting";
+      if (!waiting) await new Promise((resolve) => setTimeout(resolve, 20));
+    } while (!waiting && Date.now() < deadline);
+    assert.equal(waiting, true, "the genuine W05 batch commits before the concurrent end_turn starts");
+    ended = await requestOnce("end_turn", { code: game.code, token });
+    const held = await requestLocalCanonical("w05-play-commit-response-loss-status", game, { token });
+    assert.equal(held.status === 200 && held.data?.state === "committed_waiting", true,
+      "the committed Attack response remains held through the competing end_turn");
+  } finally {
+    released = await requestLocalCanonical("release-w05-play-commit-response-loss", game, { token });
+    played = await playRequest;
+    injection = await requestLocalCanonical("w05-play-commit-response-loss-status", game, { token, consume: true });
+  }
+  assert.equal(released.status === 200 && released.data?.state === "release_requested", true,
+    "the local post-commit barrier is released");
   assert.equal(played.status, 200, protectedDiagnostic("committed Attack with ambiguous batch response", played));
   assert.equal([409, 503].includes(ended.status), true, protectedDiagnostic("concurrent protected end_turn", ended));
-  const injection = await requestLocalCanonical("w05-play-commit-response-loss-status", game);
   assert.equal(injection.status === 200 && injection.data?.state === "response_lost_after_commit", true,
     "the exact W05 D1 batch committed before its receipt was deliberately lost");
   const after = protectedCounters(game.roomId).split(":").map(Number);
@@ -3447,4 +3466,343 @@ registerProtectedRuntimeTest("FND-PORT-03F2B PROTECTED: Fanjian and Divine Wisdo
   assert.equal(hand(source.id).length, sourceHand.length + (sourceHand.length ? 1 : 2));
   ok(await send(game, "draw", lady), "resume the actual Draw Phase");
   assert.equal(query(`SELECT phase FROM rooms WHERE id=${quote(game.roomId)}`), "play");
+});
+
+registerProtectedRuntimeTest("FND-PORT-03F2C protected Oath and Negation suspend for actual Second Wind", {
+  timeout: 120_000,
+  skip: process.env.GAME_TEST_BOT_DECK_SEED !== "aip-d76-c07-v1" && "requires the isolated lawful deck fixture",
+}, async () => {
+  const heroes = { 0: "lu-xun", 1: "zhang-fei", 2: "guan-yu", 3: "zhao-yun" };
+  const weapons = ["ZhugeCrossbow", "BlueSteelSword", "FrostSword"];
+  const hand = id => JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(id)}`));
+  const room = (id, column) => {
+    const value = query(`SELECT COALESCE(${column},'null') FROM rooms WHERE id=${quote(id)}`);
+    return column === "phase" ? value : JSON.parse(value);
+  };
+  const settled = async game => {
+    const until = Date.now() + 15_000;
+    let counters;
+    do {
+      counters = protectedCounters(game.roomId).split(":").map(Number);
+      if (counters[2] === counters[3] && counters[3] === counters[4]) return counters;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    } while (Date.now() < until);
+    assert.fail("the protected receipt was not acknowledged");
+  };
+  const send = (game, actor, action, values = {}) => requestForViewer(action,
+    { code: game.code, token: game.tokensByPlayer.get(actor.id), ...values }, actor.id);
+  const ok = (result, label) => assert.equal(result.status, 200, protectedDiagnostic(label, result));
+  const waitPending = async (game, predicate, label) => {
+    const until = Date.now() + 15_000;
+    let pending;
+    do {
+      pending = room(game.roomId, "pending_json");
+      if (predicate(pending)) return pending;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    } while (Date.now() < until);
+    const raw = JSON.parse(query(`SELECT json_object('phase',phase,'kind',json_extract(pending_json,'$.kind'),
+      'event',json_extract(pending_json,'$.event'),'stage',json_extract(pending_json,'$.stage'),
+      'seat',turn_seat) FROM rooms WHERE id=${quote(game.roomId)}`));
+    const allowed = (value, choices) => choices.includes(value) ? value : value == null ? null : "other";
+    const detail = {
+      phase: allowed(raw.phase, ["play", "play-struck", "response", "resolving", "draw", "dying", "finished"]),
+      kind: allowed(raw.kind, ["response", "trigger", "negation_window", "shared_response_window", "canonical_paid_checkpoint"]),
+      event: allowed(raw.event, ["damage_suffered", "hand_lost", "equipment_lost"]),
+      stage: allowed(raw.stage, ["phase_resume", "damage_about_to_apply", "dying_resume", "recovery"]),
+      seat: Number.isSafeInteger(raw.seat) ? raw.seat : null,
+      counters: protectedCounters(game.roomId).split(":").map(Number),
+    };
+    assert.fail(`${label} did not reach its protected checkpoint: ${JSON.stringify(detail)}`);
+  };
+  const passWindow = async (game, pending, rows, except = null) => {
+    for (const id of pending.seatOrderPlayerIds) {
+      if (id === except) continue;
+      const actor = rows.find(row => row.id === id);
+      assert.ok(actor);
+      ok(await send(game, actor, "decline_response", { windowId: pending.windowId }), "pass the actual Negation window");
+    }
+  };
+  for (const mode of ["Oath", "Negation"]) {
+    // The fixed runtime deck seed deals two real Attacks after these legal
+    // opening allocations. No game rows or physical cards are synthesized.
+    const hands = mode === "Oath" ? { 0: [mode, ...weapons] }
+      : { 0: [mode, ...weapons], 1: ["Oath", "RainingArrows", "Steal", "Lightning"],
+        2: ["Dodge", "Overindulgence", "YellowHoofedFlyingLightning", "Duel"],
+        3: ["Dodge", "Dodge", "EightTrigrams", "Peach"] };
+    let game, rows;
+    for (let attempt = 0; attempt < 24; attempt++) {
+      game = await createProtectedPlayGame("Oath Second Wind", hands, heroes);
+      rows = protectedRows(game.roomId);
+      if (rows[0].role === "Lord") break;
+    }
+    assert.equal(rows[0].role, "Lord", "the lawful source begins the turn");
+    const [lu, next, , other] = rows;
+    assert.equal(query(`SELECT hero FROM players WHERE id=${quote(lu.id)}`), "lu-xun");
+    const inventory = JSON.parse(query(`SELECT json_group_array(card_id) FROM (
+      SELECT json_extract(c.value,'$.id') AS card_id FROM rooms r, json_each(r.deck_json) c WHERE r.id=${quote(game.roomId)}
+      UNION ALL SELECT json_extract(c.value,'$.id') FROM rooms r, json_each(r.discard_json) c WHERE r.id=${quote(game.roomId)}
+      UNION ALL SELECT json_extract(c.value,'$.id') FROM players p, json_each(p.hand_json) c WHERE p.room_id=${quote(game.roomId)}
+      UNION ALL SELECT json_extract(c.value,'$.id') FROM players p, json_each(p.equipment_json) c WHERE p.room_id=${quote(game.roomId)}
+      UNION ALL SELECT json_extract(c.value,'$.id') FROM players p, json_each(p.judgement_json) c WHERE p.room_id=${quote(game.roomId)}
+    )`)).sort();
+    assert.equal(new Set(inventory).size, inventory.length, "physical cards begin in unique zones");
+    await enterProtectedPlayPhase(game, lu.id);
+    const attacks = hand(lu.id).filter(card => card.kind === "Attack");
+    assert.equal(attacks.length, 2, "the lawful seeded Draw supplies two Attacks");
+    for (const kind of ["BlueSteelSword", "FrostSword", "ZhugeCrossbow"]) {
+      const card = hand(lu.id).find(item => item.kind === kind);
+      assert.ok(card);
+      ok(await send(game, lu, "play_card", { cardId: card.id }), "equip the actual weapon");
+    }
+    for (const [index, target] of [next, other].entries()) {
+      ok(await send(game, lu, "play_card", { cardId: attacks[index].id, targetId: target.id }), "play a real Attack");
+      ok(await send(game, target, "decline_response"), "decline the actual Dodge");
+      await waitPending(game, () => query(`SELECT phase IN ('play','play-struck') AND pending_json IS NULL
+        AND turn_seat=${lu.seat} FROM rooms WHERE id=${quote(game.roomId)}`) === "1", "the paid Attack");
+      await settled(game);
+    }
+    const last = hand(lu.id);
+    assert.equal(last.length, 1);
+    assert.equal(last[0].kind, mode);
+    let original;
+    if (mode === "Oath") {
+      ok(await send(game, lu, "play_card", { cardId: last[0].id }), "pay the last Oath");
+    } else {
+      ok(await send(game, lu, "end_turn"), "end the real turn with Negation retained");
+      await waitPending(game, () => query(`SELECT phase='draw' AND pending_json IS NULL AND turn_seat=${next.seat}
+        FROM rooms WHERE id=${quote(game.roomId)}`) === "1", "next turn");
+      await enterProtectedPlayPhase(game, next.id);
+      const oath = hand(next.id).find(card => card.kind === "Oath");
+      assert.ok(oath);
+      ok(await send(game, next, "play_card", { cardId: oath.id }), "open the next actor's real Oath");
+      original = room(game.roomId, "pending_json");
+      assert.equal(original.kind, "negation_window");
+      ok(await send(game, lu, "respond", { windowId: original.windowId, providerId: "negation_card", cardId: last[0].id }),
+        "submit the last physical Negation");
+      await passWindow(game, original, rows, lu.id);
+    }
+    const trigger = await waitPending(game, pending => pending?.kind === "trigger" && pending.event === "hand_lost", "Second Wind");
+    assert.equal(trigger.actorId, lu.id);
+    assert.equal(trigger.continuation.lostCards[0].id, last[0].id);
+    assert.equal(hand(lu.id).length, 0);
+    const window = trigger.continuation.resumePending;
+    assert.equal(window.kind, "negation_window");
+    if (original) {
+      assert.notEqual(window.windowId, original.windowId, "the winning Negation opens a new window");
+      assert.equal(window.continuation.latestNegationCardId, last[0].id);
+    } else assert.equal(window.continuation.rootCardId, last[0].id);
+    const owner = await state(game.code, game.tokensByPlayer.get(lu.id), false, lu.id);
+    const observer = await state(game.code, game.tokensByPlayer.get(next.id), false, next.id);
+    assert.equal(owner.data.currentAction?.triggerEvent, "hand_lost");
+    assert.ok(owner.data.currentAction?.triggerOptions?.some(option => option.effectId === "lu_xun_second_wind"));
+    assert.ok(!observer.data.currentAction?.triggerOptions?.some(option => option.effectId === "lu_xun_second_wind"));
+    const before = await settled(game);
+    const top = room(game.roomId, "deck_json")[0];
+    assert.ok(top, "the real deck contains the next card");
+    if (mode === "Oath") ok(await send(game, lu, "trigger", { providerId: "lu_xun_second_wind" }), "apply Second Wind");
+    else ok(await send(game, lu, "decline_trigger"), "decline Second Wind");
+    const after = await settled(game);
+    assert.deepEqual(after.map((n, i) => n - before[i]), [1, 1, 1, 1, 1], "the choice commits and acknowledges once");
+    const restored = room(game.roomId, "pending_json");
+    assert.equal(restored.kind, "negation_window");
+    assert.equal(restored.windowId, window.windowId, "the exact suspended window resumes");
+    assert.equal(restored.continuation.rootEventId, window.continuation.rootEventId);
+    assert.equal(restored.continuation.negated, window.continuation.negated);
+    assert.equal(hand(lu.id).length, mode === "Oath" ? 1 : 0);
+    if (mode === "Oath") assert.equal(hand(lu.id)[0].id, top.id, "Second Wind draws the real top card");
+    assert.equal(protectedCardCount(game.roomId, last[0].id, "discard"), 1);
+    const stale = await send(game, lu, mode === "Oath" ? "trigger" : "decline_trigger",
+      mode === "Oath" ? { providerId: "lu_xun_second_wind" } : {});
+    assert.ok([400, 409].includes(stale.status), "the old trigger cannot replay");
+    assert.deepEqual(await settled(game), after);
+    await passWindow(game, restored, rows);
+    await waitPending(game, pending => pending === null, "the restored Oath window");
+    const final = await settled(game);
+    assert.ok(final.every((n, i) => n >= after[i]), "the original window settles through acknowledged writes");
+    const finalInventory = JSON.parse(query(`SELECT json_group_array(card_id) FROM (
+      SELECT json_extract(c.value,'$.id') AS card_id FROM rooms r, json_each(r.deck_json) c WHERE r.id=${quote(game.roomId)}
+      UNION ALL SELECT json_extract(c.value,'$.id') FROM rooms r, json_each(r.discard_json) c WHERE r.id=${quote(game.roomId)}
+      UNION ALL SELECT json_extract(c.value,'$.id') FROM players p, json_each(p.hand_json) c WHERE p.room_id=${quote(game.roomId)}
+      UNION ALL SELECT json_extract(c.value,'$.id') FROM players p, json_each(p.equipment_json) c WHERE p.room_id=${quote(game.roomId)}
+      UNION ALL SELECT json_extract(c.value,'$.id') FROM players p, json_each(p.judgement_json) c WHERE p.room_id=${quote(game.roomId)}
+    )`)).sort();
+    assert.deepEqual(finalInventory, inventory, "every physical card is conserved");
+    assert.equal(room(game.roomId, "phase") === "play" || room(game.roomId, "phase") === "play-struck", true,
+      "the original turn resumes");
+  }
+});
+
+registerProtectedRuntimeTest("FND-PORT-02D2B PROTECTED: Self Sacrifice pays HP once before its physical draw", { timeout: 120_000 }, async () => {
+  let lordSeat = -1;
+  const hands = Object.fromEntries([0, 1, 2, 3].map(seat => [seat, ["Attack", "Dodge", "Peach", "Steal"]]));
+  const game = await createProtectedPlayGame("Protected Self Sacrifice", hands, (actor, selected) => {
+    if (actor.role === "Lord") { lordSeat = actor.seat; return "zhang-fei"; }
+    if (actor.seat === (lordSeat + 1) % 4) return "huang-gai";
+    return ["guan-yu", "zhao-yun", "ma-chao"].find(hero => !selected.has(hero));
+  });
+  const rows = protectedRows(game.roomId);
+  const lord = rows.find(row => row.role === "Lord");
+  const source = rows.find(row => row.seat === (lord.seat + 1) % 4);
+  const hand = id => JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(id)}`));
+  const room = () => JSON.parse(query(`SELECT json_object('phase',phase,'pending',pending_json,'deck',deck_json,'discard',discard_json,'seat',turn_seat)
+    FROM rooms WHERE id=${quote(game.roomId)}`));
+  const send = async (action, actor, values = {}) => {
+    const token = game.tokensByPlayer.get(actor.id);
+    const view = await state(game.code, token, false, actor.id);
+    assert.equal(view.status, 200);
+    return requestOnce(action, { code: game.code, token, ...values, context: {
+      actionRevision: view.data.actionRevision, meId: actor.id, phase: view.data.phase,
+      pendingKind: view.data.pending?.kind ?? null, actorId: view.data.actionPlayerId } });
+  };
+  const ok = (result, label) => assert.equal(result.status, 200, protectedDiagnostic(label, result));
+  await enterProtectedPlayPhase(game, lord.id);
+  ok(await send("end_turn", lord), "advance to Huang Gai");
+  const turnUntil = Date.now() + 15_000;
+  do {
+    const current = room();
+    if (current.seat === source.seat && current.phase === "draw") break;
+    if (current.seat === lord.seat && current.phase === "discard") {
+      const excess = hand(lord.id).length - lord.hp;
+      assert.equal(excess > 0, true, "the Lord has a real excess to discard");
+      ok(await send("discard_cards", lord, { cardIds: hand(lord.id).slice(0, excess).map(card => card.id) }), "discard the Lord's excess");
+    }
+    await new Promise(resolve => setTimeout(resolve, 25));
+  } while (Date.now() < turnUntil);
+  assert.equal(room().seat === source.seat && room().phase === "draw", true, "Huang Gai owns the next Draw");
+  const draw = await send("draw", source);
+  ok(draw, "draw for Huang Gai");
+  const before = protectedCounters(game.roomId).split(":").map(Number);
+  const oldHand = hand(source.id), oldRoom = room();
+  const oldView = await state(game.code, game.tokensByPlayer.get(source.id), false, source.id);
+  const payload = { code: game.code, token: game.tokensByPlayer.get(source.id), providerId: "huang_gai_kurou",
+    context: { actionRevision: oldView.data.actionRevision, meId: source.id, phase: oldView.data.phase,
+      pendingKind: oldView.data.pending?.kind ?? null, actorId: oldView.data.actionPlayerId } };
+  ok(await requestOnce("trigger", payload), "pay Self Sacrifice");
+  let settled = false, after = [];
+  const until = Date.now() + 15_000;
+  do {
+    after = protectedCounters(game.roomId).split(":").map(Number);
+    const current = room();
+    settled = current.phase === "play" && current.pending === null && after.every((v, i) => v - before[i] === 2);
+    if (!settled) await new Promise(resolve => setTimeout(resolve, 25));
+  } while (!settled && Date.now() < until);
+  assert.equal(settled, true, "the cost and physical draw both commit and ACK exactly once");
+  const newHand = hand(source.id), newRoom = room();
+  assert.equal(Number(query(`SELECT hp FROM players WHERE id=${quote(source.id)}`)), source.hp - 1);
+  assert.deepEqual(newHand, [...oldHand, ...JSON.parse(oldRoom.deck).slice(0, 2)], "the actual top two cards enter the hand");
+  assert.deepEqual(JSON.parse(newRoom.deck), JSON.parse(oldRoom.deck).slice(2));
+  assert.deepEqual(JSON.parse(newRoom.discard), JSON.parse(oldRoom.discard));
+  const replay = await requestOnce("trigger", payload);
+  assert.equal([400, 403, 409].includes(replay.status), true, "the old action cannot charge HP again");
+  assert.equal(protectedCounters(game.roomId), after.join(":"), "the replay commits nothing");
+});
+
+registerProtectedRuntimeTest("FND-PORT-02D2B PROTECTED: lethal Self Sacrifice resolves real rescue or defeat without a second cost", { timeout: 120_000 }, async () => {
+  for (const rescue of [true, false]) {
+    let lordSeat = -1;
+    const hands = Object.fromEntries([0, 1, 2, 3].map(seat => [seat, ["Attack", "Attack", "Attack", "Peach"]]));
+    const game = await createProtectedPlayGame("Lethal Self Sacrifice", hands, (actor, selected) => {
+      if (actor.role === "Lord") { lordSeat = actor.seat; return "zhang-fei"; }
+      if (actor.seat === (lordSeat + 1) % 4) return "huang-gai";
+      return ["guan-yu", "zhao-yun", "ma-chao"].find(hero => !selected.has(hero));
+    });
+    const rows = protectedRows(game.roomId);
+    const lord = rows.find(row => row.role === "Lord");
+    const source = rows.find(row => row.seat === (lord.seat + 1) % 4);
+    const hand = id => JSON.parse(query(`SELECT hand_json FROM players WHERE id=${quote(id)}`));
+    const hp = id => Number(query(`SELECT hp FROM players WHERE id=${quote(id)}`));
+    const room = () => JSON.parse(query(`SELECT json_object('phase',phase,'pending',pending_json,'seat',turn_seat,'deck',deck_json)
+      FROM rooms WHERE id=${quote(game.roomId)}`));
+    const inventoryIds = () => {
+      const r = JSON.parse(query(`SELECT json_object('deck',deck_json,'discard',discard_json) FROM rooms WHERE id=${quote(game.roomId)}`));
+      const players = JSON.parse(protectedPlayerState(game.roomId));
+      return [...JSON.parse(r.deck), ...JSON.parse(r.discard), ...players.flatMap(p => [
+        ...JSON.parse(p.hand ?? "[]"), ...JSON.parse(p.judgement ?? "[]"),
+        ...Object.values(JSON.parse(p.equipment ?? "{}")).filter(Boolean),
+      ])].map(card => card.id).sort();
+    };
+    const send = async (action, actor, values = {}) => {
+      const token = game.tokensByPlayer.get(actor.id);
+      const view = await state(game.code, token, false, actor.id);
+      assert.equal(view.status, 200);
+      return requestOnce(action, { code: game.code, token,
+        ...(view.data.currentAction?.sharedWindow?.windowId ? { windowId: view.data.currentAction.sharedWindow.windowId } : {}),
+        ...values, context: { actionRevision: view.data.actionRevision, meId: actor.id, phase: view.data.phase,
+          pendingKind: view.data.pending?.kind ?? null, actorId: view.data.actionPlayerId } });
+    };
+    const ok = (result, label) => assert.equal(result.status, 200, protectedDiagnostic(label, result));
+    const wait = async predicate => {
+      const until = Date.now() + 15_000;
+      do { if (predicate()) return true; await new Promise(resolve => setTimeout(resolve, 25)); } while (Date.now() < until);
+      return false;
+    };
+    await enterProtectedPlayPhase(game, lord.id);
+    const attacks = hand(lord.id).filter(card => card.kind === "Attack");
+    assert.ok(attacks.length >= 3);
+    for (const attack of attacks.slice(0, 3)) {
+      ok(await send("play_card", lord, { cardId: attack.id, targetId: source.id }), "open a real Attack");
+      ok(await send("decline_response", source), "Huang Gai takes the hit");
+    }
+    assert.equal(hp(source.id), 1, "the real hits leave exactly one HP");
+    ok(await send("end_turn", lord), "end the Lord's turn");
+    assert.equal(await wait(() => room().phase === "draw" && room().seat === source.seat), true, "Huang Gai receives the turn");
+    await enterProtectedPlayPhase(game, source.id);
+    const before = protectedCounters(game.roomId).split(":").map(Number);
+    const inventory = JSON.stringify(inventoryIds());
+    const oldHand = hand(source.id), top = JSON.parse(room().deck).slice(0, 2);
+    const peach = oldHand.find(card => card.kind === "Peach");
+    assert.ok(peach);
+    const beforeView = (await state(game.code, game.tokensByPlayer.get(source.id), false, source.id)).data;
+    const original = { code: game.code, token: game.tokensByPlayer.get(source.id), providerId: "huang_gai_kurou",
+      context: { actionRevision: beforeView.actionRevision, meId: source.id, phase: beforeView.phase,
+        pendingKind: beforeView.pending?.kind ?? null, actorId: beforeView.actionPlayerId } };
+    ok(await requestOnce("trigger", original), "pay the lethal HP cost");
+    const window = JSON.parse(room().pending ?? "null");
+    assert.equal(window?.kind === "shared_response_window" && window.continuation?.mode === "DYING_PEACH", true,
+      "the actual cost opens a protected Peach window");
+    assert.equal(hp(source.id), 0);
+    assert.equal(JSON.stringify(hand(source.id)) === JSON.stringify(oldHand), true, "no draw precedes rescue");
+    if (rescue && process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL) {
+      const savedPending = room().pending, savedControl = protectedCounters(game.roomId);
+      const response = await fetch(process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL, {
+        method: "POST", headers: { authorization: `Bearer ${process.env.GAME_TEST_WORKER_RESTART_CONTROL_TOKEN}` },
+      });
+      const restarted = await response.json();
+      assert.equal(response.status, 200, "the isolated Worker restarts with the same store");
+      assert.equal(restarted.state === "restarted" && restarted.persistPathStable, true);
+      assert.equal(room().pending === savedPending, true, "the real rescue window survives restart");
+      assert.equal(protectedCounters(game.roomId), savedControl, "restart does not pay the cost again");
+    }
+    for (const id of window.priorityPlayerIds) {
+      const responder = rows.find(row => row.id === id);
+      assert.ok(responder);
+      ok(await send(rescue && id === source.id ? "respond" : "skip_rescue", responder, { windowId: window.windowId,
+        ...(rescue && id === source.id ? { providerId: "card", cardId: peach.id } : {}) }), "submit real Peach or pass");
+    }
+    const expectedDelta = window.priorityPlayerIds.length + (rescue ? 6 : 4);
+    let after = [];
+    const settled = await wait(() => {
+      after = protectedCounters(game.roomId).split(":").map(Number);
+      const current = room();
+      const finished = rescue ? current.phase === "play" && current.pending === null && current.seat === source.seat
+        : query(`SELECT alive=0 FROM players WHERE id=${quote(source.id)}`) === "1";
+      return finished && after.every((value, i) => value - before[i] === expectedDelta);
+    });
+    assert.equal(settled, true, `the real rescue or defeat and its continuation are acknowledged: rescue=${rescue}, delta=${after.map((v, i) => v - before[i]).join(":")}, phase=${room().phase}`);
+    assert.equal(hp(source.id), rescue ? 1 : 0, "the HP cost is never charged twice");
+    if (rescue) {
+      assert.deepEqual(hand(source.id), [...oldHand.filter(card => card.id !== peach.id), ...top], "only the Peach and actual draw change the hand");
+    } else {
+      assert.equal(hand(source.id).length, 0, "defeat moves the actual hand to Discard");
+      assert.equal(room().seat === source.seat, false, "the defeated player does not resume the turn");
+    }
+    assert.equal(JSON.stringify(inventoryIds()) === inventory, true, "all physical cards are conserved");
+    if (rescue) {
+      const observer = (await state(game.code, game.tokensByPlayer.get(lord.id), false, lord.id)).data;
+      assert.equal(top.some(card => JSON.stringify(observer).includes(card.id)), false, "the drawn cards remain private");
+    }
+    const replay = await requestOnce("trigger", original);
+    assert.equal([400, 403, 409].includes(replay.status), true, "the original paid action cannot be replayed");
+    assert.equal(protectedCounters(game.roomId), after.join(":"), "the replay does not change the control watermarks");
+  }
 });

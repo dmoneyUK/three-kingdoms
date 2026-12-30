@@ -12,11 +12,13 @@ import { isLocalTargetPublicRead, isLocalTargetPublicPostHint, isLocalTargetPubl
 import { isLocalDrawTwoNegation, isLocalDrawTwoPostHint, isLocalDrawTwoSuccessor, isLocalEightTrigramsPostHint, isLocalEightTrigramsResponsePostHint, isLocalEightTrigramsResponseSuccessor, isLocalEightTrigramsSuccessor, isLocalEightTrigramsWindow, isLocalGuoJiaPostHint, isLocalGuoJiaSuccessor, isLocalJijiangDamagePostHint, isLocalJijiangDamageSuccessor, isLocalJijiangDodge, isLocalJijiangDodgeSuccessor, isLocalLightningPostHint, isLocalLightningSuccessor, localRoomReadCapability, isLocalKirinPending, isLocalKirinPostHint, isLocalKirinSuccessor, isLocalBumperHarvestFinalHold, isLocalBumperHarvestSuccessor, localBumperHarvestFinalHoldIdentity, isLocalFrostPending, isLocalFrostPostHint, isLocalFrostSuccessor } from "./local-room-read-capability";
 import { isLocalAxePending, isLocalAxePostHint, isLocalAxeSuccessor } from "./local-room-read-capability";
 import { isLocalDyingPostHint, isLocalDyingWindowRead, ownsCanonicalDyingExpiry } from "./local-room-read-capability";
-import { isLocalOrdinaryDiscardRead } from "./local-room-read-capability";
+import { isLocalComposureRead, isLocalComposureSuccessor, isLocalComposureTurnRead, isLocalOrdinaryDiscardRead, localComposurePostIntent } from "./local-room-read-capability";
 import { isLocalCommittedLossWindow, isLocalCommittedLossSuccessor, localCommittedLossPostIntent } from "./local-room-read-capability";
+import { isLocalTriumphantRead, isLocalTriumphantPostHint, isLocalTriumphantSuccessor } from "./local-room-read-capability";
 import { isLocalRetaliationRead, isLocalRetaliationSuccessor, localRetaliationPostIntent, type LocalRetaliationReadIntent } from "./local-room-read-capability";
 import { resolveTestControllerHeroViewer, RoomCommandGateway, type RoomSessionView, type TestControllerHeroViewerReturn } from "./room-command-gateway";
 import { RoomSessionStore, useRoomActionClock, type RoomActionClock } from "./room-session-store";
+import { estimateRoomClock } from "./room-clock";
 import { reducePublicGameHistory } from "./public-game-history";
 import { PUBLIC_NEGATION_COUNTER_READ_MS } from "../presentation/lifecycle/use-negation-read";
 import { beginAttackDodgeUxTraceSession, getAttackDodgeUxTraceId, getAttackDodgeUxTraceServerSnapshot, hasAttackDodgeUxTrace, recordAttackDodgeUxTrace, recordPublicGameRoomSnapshot, resumeAttackDodgeUxTraceSession, sanitizeAttackDodgeUxTraceData, stopAttackDodgeUxTrace, subscribeToAttackDodgeUxTraceActive } from "../attack-dodge-ux-trace";
@@ -64,6 +66,7 @@ type RoomEntrySession = {
 
 type OrdinaryDiscardRead = { roomCode: string; viewerId: string; epoch: number; instance: string; turnEpoch: number };
 type CommittedLossRead = { roomCode: string; viewerId: string; epoch: number; instance: string; revision: string; intent: NonNullable<ReturnType<typeof localCommittedLossPostIntent>> };
+type TriumphantRead = Omit<CommittedLossRead, "intent">;
 type RetaliationRead = { roomCode: string; viewerId: string; epoch: number; instance: string; revision: string; intent: LocalRetaliationReadIntent };
 
 function createOrdinaryDiscardReadScope() {
@@ -77,6 +80,11 @@ function createOrdinaryDiscardReadScope() {
 function createCommittedLossReadScope() {
   let scope: CommittedLossRead | null = null;
   return { get: () => scope, set: (next: CommittedLossRead | null) => { scope = next; } };
+}
+
+function createTriumphantReadScope() {
+  let scope: TriumphantRead | null = null;
+  return { get: () => scope, set: (next: TriumphantRead | null) => { scope = next; } };
 }
 
 function createRetaliationReadScope() {
@@ -135,6 +143,7 @@ export function useRoomEntrySession(): RoomEntrySession {
   const [ordinaryDiscardRead] = useState(createOrdinaryDiscardReadScope);
   const [retaliationRead] = useState(createRetaliationReadScope);
   const [committedLossRead] = useState(createCommittedLossReadScope);
+  const [triumphantRead] = useState(createTriumphantReadScope);
   const lastPublicCounterReadIdentity = useRef<string | null>(null);
   const pendingTestViewerFocusIdRef = useRef<string | null>(null);
   const automaticHeroViewerReturnRef = useRef<TestControllerHeroViewerReturn | null>(null);
@@ -163,7 +172,50 @@ export function useRoomEntrySession(): RoomEntrySession {
       allowLegacyHarvestRead: (candidate) => isLocalBumperHarvestFinalHold(candidate ?? null),
       allowLegacyDyingRead: (candidate) => isLocalDyingWindowRead(candidate ?? null),
       allowLegacyOrdinaryDiscardRead: (candidate) => isLocalOrdinaryDiscardRead(candidate ?? null),
-      allowLegacyRetaliationRead: (candidate) => isLocalRetaliationRead(candidate ?? null) || isLocalCommittedLossWindow(candidate ?? null),
+      allowLegacyComposureRead: (candidate) => isLocalComposureTurnRead(candidate ?? null) || isLocalComposureRead(candidate ?? null),
+      localComposurePostIntent: (current, view, action, extra) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        return pair.room === current && view.active && view.roomCode === current.code && view.viewerId === current.meId
+          && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
+          && pair.sessionView.viewerId === view.viewerId ? localComposurePostIntent(current, action, extra) : null;
+      },
+      isLocalComposureClockReady: (view) => {
+        const clock = roomSessionStore.getClockSnapshot();
+        return Boolean(view.active && view.instance && clock && clock.epoch === view.epoch
+          && clock.instance === view.instance && clock.viewerId === view.viewerId
+          && estimateRoomClock(clock, performance.now(), typeof document === "undefined" || document.visibilityState !== "hidden"));
+      },
+      retainLocalComposureResult: (current, candidate, view, intent) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        if (!view.active || !view.instance || view.roomCode !== current.code || view.viewerId !== current.meId
+          || pair.room?.code !== view.roomCode || pair.room.meId !== view.viewerId
+          || pair.sessionView.epoch !== view.epoch || pair.sessionView.instance !== view.instance
+          || pair.sessionView.viewerId !== view.viewerId || !isLocalComposureSuccessor(current, candidate, intent)) return null;
+        return intent === "apply" && candidate.publicPresentationTurn?.epoch === current.publicPresentationTurn?.epoch
+          ? "continuing" : "complete";
+      },
+      allowLegacyRetaliationRead: (candidate) => isLocalRetaliationRead(candidate ?? null) || isLocalCommittedLossWindow(candidate ?? null) || isLocalTriumphantRead(candidate ?? null),
+      validateLocalTriumphantResult: (candidate, view) => {
+        const scope = triumphantRead.get();
+        if (!scope) return null;
+        const pair = roomSessionStore.getPairedSnapshot();
+        return Boolean(view.active && view.roomCode === scope.roomCode && view.viewerId === scope.viewerId
+          && view.epoch === scope.epoch && view.instance === scope.instance
+          && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
+          && pair.sessionView.viewerId === view.viewerId && pair.room?.actionRevision === scope.revision
+          && pair.room.code === view.roomCode && pair.room.meId === view.viewerId
+          && isLocalTriumphantSuccessor(pair.room, candidate));
+      },
+      canRefreshLocalTriumphantFromPost: (current, candidate, view, action, provider, choice) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        if (!current.actionRevision || !view.active || !view.instance || !view.viewerId || pair.room !== current
+          || view.roomCode !== current.code || view.viewerId !== current.meId
+          || pair.sessionView.epoch !== view.epoch || pair.sessionView.instance !== view.instance
+          || pair.sessionView.viewerId !== view.viewerId || !isLocalTriumphantPostHint(current, candidate, action, provider, choice)) return false;
+        triumphantRead.set({ roomCode: current.code, viewerId: current.meId, epoch: view.epoch,
+          instance: view.instance, revision: current.actionRevision });
+        return true;
+      },
       validateLocalCommittedLossResult: (candidate, view) => {
         const loss = committedLossRead.get();
         if (!loss) return null;
@@ -421,6 +473,7 @@ export function useRoomEntrySession(): RoomEntrySession {
         ordinaryDiscardRead.set(null);
         retaliationRead.set(null);
         committedLossRead.set(null);
+        triumphantRead.set(null);
         latestTurnPresentationScope.current = null;
         roomRef.current = null;
         if (view.instance !== null && view.instance !== previous.instance) {
@@ -439,6 +492,7 @@ export function useRoomEntrySession(): RoomEntrySession {
         if (!roomSessionStore.publish(nextRoom, view) || roomSessionStore.getSnapshot() !== nextRoom) return false;
         if (retaliationRead.get() && nextRoom.actionRevision !== retaliationRead.get()?.revision) retaliationRead.set(null);
         if (committedLossRead.get() && nextRoom.actionRevision !== committedLossRead.get()?.revision) committedLossRead.set(null);
+        if (triumphantRead.get() && nextRoom.actionRevision !== triumphantRead.get()?.revision) triumphantRead.set(null);
         const discard = ordinaryDiscardRead.get();
         if (discard && (nextRoom.status !== "playing" || (nextRoom.publicPresentationTurn?.epoch ?? -1) > discard.turnEpoch)) {
           ordinaryDiscardRead.set(null);
@@ -479,7 +533,7 @@ export function useRoomEntrySession(): RoomEntrySession {
         ) as Record<string, unknown>);
       },
     });
-  }, [gateway, acceptPublicPresentationTurn, ordinaryDiscardRead, retaliationRead, committedLossRead, roomSessionStore]);
+  }, [gateway, acceptPublicPresentationTurn, ordinaryDiscardRead, retaliationRead, committedLossRead, triumphantRead, roomSessionStore]);
 
   const fetchRoom = useCallback((options: { viewerId?: string | null; forceFresh?: boolean; reason?: string } = {}) => gateway.refresh(options), [gateway]);
 
