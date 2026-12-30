@@ -8,7 +8,7 @@ GPP 自己维护本文件。恢复时先读 [GPP Guide](GAME_PRODUCT_PLANNER_GUI
 
 - Main 已合入普通反间与神智接续、借刀致命救援、回合边界选择、武器反应、判定与伤害技能，以及对应客户端续读。最近 [#224](https://github.com/dmoneyUK/three-kingdoms/pull/224) 合入装备支付后的流离续读。精确头 PR 的 Lint/API/Browser 已通过；[Main 自动流程](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52776079204) 核对时仍在运行，部署结果待核实。
 - AI 9/27 整项、15.8333/27 固定场景；UX3 4/11 整项、5.4167/11 固定场景；合计 13/38 整项、21.25/38 固定场景。相对 R4 增加普通反间与回合边界两个场景。其余已合行为的边界和未完成范围见计分表。
-- AI [#221](https://github.com/dmoneyUK/three-kingdoms/pull/221) 誓仇、[#226](https://github.com/dmoneyUK/three-kingdoms/pull/226) 刚烈濒死后继尚未合入。UX [#227](https://github.com/dmoneyUK/three-kingdoms/pull/227) 华雄受红色杀伤害后，来源者回血或摸牌的授权续读仍在审核。以实际技能源和 PR 最新精确头为准。当前不把这些候选算进完成数。
+- AI [#221](https://github.com/dmoneyUK/three-kingdoms/pull/221) 桃园结义后的回复接续、[#226](https://github.com/dmoneyUK/three-kingdoms/pull/226) 刚烈濒死后继尚未合入。UX [#227](https://github.com/dmoneyUK/three-kingdoms/pull/227) 华雄受红色杀伤害后，来源者回血或摸牌的授权续读仍在审核。以实际技能源和 PR 最新精确头为准。当前不把这些候选算进完成数。
 - [#213](https://github.com/dmoneyUK/three-kingdoms/pull/213)、[#215](https://github.com/dmoneyUK/three-kingdoms/pull/215) 尚有 CI 失败或取消，领域 Manager 应核对是否被后续范围取代，未合范围不计分。
 
 ## 后续路线与结合点

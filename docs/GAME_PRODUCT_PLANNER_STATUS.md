@@ -13,7 +13,7 @@
 
 ## 后续工作
 
-1. AI 继续 [#221](https://github.com/dmoneyUK/three-kingdoms/pull/221) 誓仇、[#226](https://github.com/dmoneyUK/three-kingdoms/pull/226) 刚烈濒死后继；UX 独立跟进 [#227](https://github.com/dmoneyUK/three-kingdoms/pull/227) 并在实际接口合入后接续相应私牌和时钟。PR 以实时头和检查为准。
+1. AI 继续 [#221](https://github.com/dmoneyUK/three-kingdoms/pull/221) 桃园结义后的回复接续、[#226](https://github.com/dmoneyUK/three-kingdoms/pull/226) 刚烈濒死后继；UX 独立跟进 [#227](https://github.com/dmoneyUK/three-kingdoms/pull/227) 并在实际接口合入后接续相应私牌和时钟。PR 以实时头和检查为准。
 2. 后续补群体响应、选牌与公共牌分配、嵌套伤害/救援、回合边界等仍未完成的玩家行为。已交付普通路径可独立使用，嵌套仍按原合同。
 3. 无客户端续接、计时、写入版本与授权覆盖到位后，扩展进行中画面的条件刷新和缓存。机器人工作与正式迁移、启用依各自前置及授权推进。
 4. 双域按 R7 集成，核对真实浏览器组合、自动发布和回退边界。Owner 设备验收另行确认。
