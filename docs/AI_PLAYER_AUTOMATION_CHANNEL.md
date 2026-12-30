@@ -6943,3 +6943,23 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03F2C
 - source_sha: d282968f3f9dc7d2d02cd4a40a9cecea3e7e5e60
 - payload: Architect review found no proven product defect. Five failed focused runs remain counted. Authorize one isolated original focused run only after a temporary request-local first-rejection diagnostic is statically verified end to end. Distinguish cover throw/status, invalid summary and short confirmed ACK, then DO first rejection captured, ack_recovery, cover_range, terminal_lookup, window_witness, coverage_kind/generation, window_transport, coverage_persist, ack_intent/generation, ack_store existing code, ack_readback/receipt/finalize or outer_throw. Only fixed enums and safe state booleans, never IDs, cards, SQL or raw errors. Use local capability plus loopback and explicit opt-in, no global state or guard/transaction changes. Save preflight patch/hash and expected evidence; remove instrumentation and verify original WIP fingerprint afterward. Preserve counts and stop on missing/ambiguous evidence or any new failure. No business changes, push, deploy, CI changes or added test matrix. If propagation cannot be proven before running, report the blocker without running.
+
+### APC-000582
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_OATH_SECOND_WIND
+- kind: STOP_REVIEW
+- in_reply_to: APC-000581
+- task_id: FND-PORT-03F2C
+- source_sha: d282968f3f9dc7d2d02cd4a40a9cecea3e7e5e60
+- payload: Sixth named failure remains counted. Diagnostic client http_409 and server window_transport proved DO rejected a window transport guard. Original WIP restored to c0bdc68f8aa173126ce7207a825e3d0c9074edb06849d288aeee54dc24d5e437 excluding Handover. Patch SHA256 03e5ef34e16c5f1b280b6a04d0fbadc11a4732d561bc79eef1f33d615e2a0162, log SHA256 b38c1c3425435cc021c6227ebbfddf3f9bf54bbb3196e15f7c23843f2fea8393. The W07 coverage path excludes the W08 claim gate. Architect reviewed the two remaining distinct guards, running owner and nonwindow wake; no source-proven fix yet.
+
+### APC-000583
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_OATH_SECOND_WIND
+- kind: CORRECTION
+- in_reply_to: APC-000582
+- task_id: FND-PORT-03F2C
+- source_sha: d282968f3f9dc7d2d02cd4a40a9cecea3e7e5e60
+- payload: Authorize one new discriminating local-only diagnostic, not a product fix. In the existing opt-in request-local chain split the DO window_transport first rejection into w08_claim_gate, window_running and window_nonwindow. Return only fixed coverage kind, transport state, nextWake and run descriptor kind/operation and same-window/claim/owner equality booleans. No identifiers, cards, SQL, raw errors or global state. Preserve prior status/guard/transaction behavior and all six failures. Prove propagation and allowed enums in preflight, save patch/hash and expected result, rebuild and run the exact original focused once with original seed/profile/ports. Strip instrumentation and verify the original WIP hash. Missing/ambiguous code or any failure means STOP, no automatic repeat or guessed guard change. No other tests, push or deployment.
