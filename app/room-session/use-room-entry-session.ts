@@ -7,6 +7,7 @@ import { isLocalGuoJiaLegacyPostHint, isLocalGuoJiaLegacySuccessor } from "./loc
 import { isLocalStargazingPostHint, isLocalStargazingSuccessor } from "./local-room-read-capability";
 import { isLocalGreenDragonPostHint, isLocalGreenDragonSuccessor } from "./local-room-read-capability";
 import { isLocalBorrowedSwordPostHint, isLocalBorrowedSwordRead, isLocalBorrowedSwordSuccessor, isLocalTargetHandPostHint, isLocalTargetHandSuccessor, isLocalYinYangPostHint, isLocalYinYangSuccessor } from "./local-room-read-capability";
+import { isLocalDeflectionRead, isLocalDeflectionSuccessor, localDeflectionPostIntent } from "./local-room-read-capability";
 import { isLocalTargetPublicRead, isLocalTargetPublicPostHint, isLocalTargetPublicSuccessor } from "./local-room-read-capability";
 import { isLocalDrawTwoNegation, isLocalDrawTwoPostHint, isLocalDrawTwoSuccessor, isLocalEightTrigramsPostHint, isLocalEightTrigramsResponsePostHint, isLocalEightTrigramsResponseSuccessor, isLocalEightTrigramsSuccessor, isLocalEightTrigramsWindow, isLocalGuoJiaPostHint, isLocalGuoJiaSuccessor, isLocalJijiangDamagePostHint, isLocalJijiangDamageSuccessor, isLocalJijiangDodge, isLocalJijiangDodgeSuccessor, isLocalLightningPostHint, isLocalLightningSuccessor, localRoomReadCapability, isLocalKirinPending, isLocalKirinPostHint, isLocalKirinSuccessor, isLocalBumperHarvestFinalHold, isLocalBumperHarvestSuccessor, localBumperHarvestFinalHoldIdentity, isLocalFrostPending, isLocalFrostPostHint, isLocalFrostSuccessor } from "./local-room-read-capability";
 import { isLocalAxePending, isLocalAxePostHint, isLocalAxeSuccessor } from "./local-room-read-capability";
@@ -186,6 +187,7 @@ export function useRoomEntrySession(): RoomEntrySession {
         return true;
       },
       allowLegacyBorrowedSwordRead: (candidate) => isLocalBorrowedSwordRead(candidate ?? null),
+      allowLegacyDeflectionRead: (candidate) => isLocalDeflectionRead(candidate ?? null),
       canRefreshLocalRetaliationFromPost: (current, candidate, view, action, provider, cardKeys) => {
         const pair = roomSessionStore.getPairedSnapshot();
         const intent = localRetaliationPostIntent(current, action, provider, cardKeys);
@@ -303,6 +305,20 @@ export function useRoomEntrySession(): RoomEntrySession {
           && view.viewerId === current.meId && pair.sessionView.epoch === view.epoch
           && pair.sessionView.instance === view.instance && pair.sessionView.viewerId === view.viewerId
           && isLocalBorrowedSwordPostHint(current, candidate, action, extra);
+      },
+      localDeflectionPostIntent: (current, view, action, extra) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        return pair.room === current && view.active && view.roomCode === current.code
+          && view.viewerId === current.meId && pair.sessionView.epoch === view.epoch
+          && pair.sessionView.instance === view.instance && pair.sessionView.viewerId === view.viewerId
+          ? localDeflectionPostIntent(current, action, extra) : null;
+      },
+      retainLocalDeflectionResult: (candidate, view, intent, revision) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        return Boolean(pair.room?.actionRevision === revision && view.active && view.instance
+          && view.viewerId === pair.room?.meId && view.roomCode === pair.room?.code
+          && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
+          && pair.sessionView.viewerId === view.viewerId && isLocalDeflectionSuccessor(pair.room, candidate, intent, revision));
       },
       canRefreshLocalTargetHandFromPost: (current, candidate, view, index) => {
         const pair = roomSessionStore.getPairedSnapshot();
