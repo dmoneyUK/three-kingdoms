@@ -1,6 +1,6 @@
 import type { Room } from "./room-contracts";
 import { isProvenBorrowedSwordAttackFollowUp } from "./borrowed-sword-follow-up";
-import type { LocalAxeReadIntent, LocalBorrowedSwordReadIntent, LocalDeflectionReadIntent, LocalTargetPublicReadIntent, RoomSessionView } from "./room-command-gateway";
+import type { LocalAxeReadIntent, LocalBorrowedSwordReadIntent, LocalComposureReadIntent, LocalDeflectionReadIntent, LocalTargetPublicReadIntent, RoomSessionView } from "./room-command-gateway";
 import { PRIVATE_HAND_REVEAL_DURATION_MS } from "../../game/private-hand.js";
 import { privateProofWindowContains } from "../../game/room-safety.js";
 import { cardDefinition } from "../../game/cards";
@@ -1929,6 +1929,84 @@ export function isLocalBorrowedSwordSuccessor(
     && isProvenBorrowedSwordAttackFollowUp(current, candidate, { providerId: intent.providerId, cardIds: intent.cardIds });
 }
 
+function localComposureOwner(room: Room | null) {
+  if (!localReadEnabled() || room?.status !== "playing" || !room.actionRevision
+    || !Number.isSafeInteger(room.publicPresentationTurn?.epoch)
+    || room.players.some((player) => player.isBot || player.isTestPlayer && (!room.isTestRoom || !room.isTestController))) return null;
+  const owners = room.players.filter((player) => player.id === room.meId && player.alive && player.hero === "lü-meng");
+  return owners.length === 1 && owners[0].seat === room.turnSeat && Number.isSafeInteger(owners[0].hp)
+    && owners[0].hp! > 0 && room.myHand.length > owners[0].hp! ? owners[0] : null;
+}
+
+/** The turn may request a bound read. Only the offered trigger proves Composure eligibility. */
+export function isLocalComposureTurnRead(room: Room | null): boolean {
+  const owner = localComposureOwner(room), action = room?.currentAction;
+  return Boolean(room && owner && (room.phase === "play" || room.phase === "play-struck") && room.isMyTurn && room.isMyAction
+    && room.pending === null && action?.version === 3 && action.kind === "turn" && action.actorId === owner.id
+    && action.legalActions.includes("end_turn"));
+}
+
+export function isLocalComposureRead(room: Room | null): boolean {
+  const owner = localComposureOwner(room), action = room?.currentAction;
+  return Boolean(room && owner && room.phase === "response" && room.isMyAction && room.isMyTurn
+    && room.pending?.kind === "trigger" && action?.version === 3 && action.kind === "trigger" && action.actorId === owner.id
+    && Number.isSafeInteger(action.deadline) && action.deadline >= 0
+    && action.triggerEvent === "discard_phase" && action.legalActions.includes("trigger")
+    && action.legalActions.includes("decline_trigger") && action.declineAction === "decline_trigger"
+    && action.triggerOptions?.length === 1 && action.triggerOptions[0].effectId === "lu_meng_keji"
+    && action.triggerOptions[0].selection === null && action.triggerOptions[0].allowDecline !== false
+    && action.presentation?.readyAfterEventId);
+}
+
+export function localComposurePostIntent(room: Room | null, action: string, extra: Record<string, unknown>): LocalComposureReadIntent | null {
+  if (action === "end_turn" && !Object.keys(extra).length && isLocalComposureTurnRead(room)) return "open";
+  if (!isLocalComposureRead(room)) return null;
+  if (action === "start_response_timer" && !Object.keys(extra).length && room?.currentAction?.deadline === 0) return "arm";
+  if (action === "trigger" && extra.providerId === "lu_meng_keji" && Object.keys(extra).length === 1) return "apply";
+  if (action === "decline_trigger" && !Object.keys(extra).length) return "decline";
+  return null;
+}
+
+/** Accept only the unchanged Hand and the actual offered, discard, or next-turn projection. */
+export function isLocalComposureSuccessor(current: Room | null, candidate: Room, intent: LocalComposureReadIntent): boolean {
+  const owner = localComposureOwner(current), epoch = current?.publicPresentationTurn?.epoch;
+  if (!current || !owner || epoch === undefined || candidate.code !== current.code || candidate.meId !== current.meId
+    || candidate.status !== "playing" || !candidate.actionRevision
+    || (intent === "arm" ? candidate.actionRevision !== current.actionRevision : candidate.actionRevision === current.actionRevision)
+    || candidate.players.filter((player) => player.id === owner.id && player.seat === owner.seat
+      && player.alive && player.hero === owner.hero).length !== 1
+    || candidate.players.some((player) => player.isBot || player.isTestPlayer && (!candidate.isTestRoom || !candidate.isTestController))
+    || candidate.myHand.length !== current.myHand.length || new Set(current.myHand.map((card) => card.id)).size !== current.myHand.length
+    || !current.myHand.every((card) => candidate.myHand.filter((next) => next.id === card.id && next.kind === card.kind
+      && next.suit === card.suit && next.rank === card.rank).length === 1)) return false;
+  if (intent === "open" ? !isLocalComposureTurnRead(current) : !isLocalComposureRead(current)) return false;
+  const nextEpoch = candidate.publicPresentationTurn?.epoch;
+  if (nextEpoch === epoch && candidate.turnSeat === owner.seat) {
+    if (intent === "open") return isLocalComposureRead(candidate) || isLocalOrdinaryDiscardRead(candidate);
+    if (intent === "arm") {
+      // The server excludes the deadline from the action revision when arming.
+      const before = current.currentAction, after = candidate.currentAction;
+      return isLocalComposureRead(candidate) && before?.deadline === 0 && Boolean(after && after.deadline > 0
+        && before.presentation?.readyAfterEventId === after.presentation?.readyAfterEventId
+        && before.presentation?.resolutionId === after.presentation?.resolutionId
+        && candidate.players.find((player) => player.id === owner.id)?.hp === owner.hp);
+    }
+    if (intent === "decline") return isLocalOrdinaryDiscardRead(candidate);
+    return (candidate.phase === "resolving" && candidate.pending === null && !candidate.isMyAction && !candidate.isMyTurn
+      && candidate.currentAction?.kind === "none" && candidate.currentAction.actorId === null
+      && candidate.currentAction.legalActions.length === 0)
+      || (candidate.phase === "response" && candidate.pending?.kind === "trigger" && !candidate.isMyAction
+        && candidate.currentAction?.kind === "trigger" && candidate.currentAction.actorId !== null
+        && candidate.currentAction.actorId !== current.meId && candidate.currentAction.legalActions.length === 0);
+  }
+  if (intent !== "apply" || nextEpoch !== epoch + 1 || candidate.isMyTurn || candidate.isMyAction
+    || !["draw", "play", "play-struck", "response", "resolving"].includes(candidate.phase ?? "")) return false;
+  const alive = current.players.filter((player) => player.alive && player.id !== owner.id).sort((a, b) => a.seat - b.seat);
+  const next = alive.find((player) => player.seat > owner.seat) ?? alive[0];
+  return Boolean(next && candidate.turnSeat === next.seat
+    && candidate.players.some((player) => player.id === next.id && player.seat === next.seat && player.alive));
+}
+
 /** The current viewer's lawful ordinary discard, used only to request a local coherent read. */
 export function isLocalOrdinaryDiscardRead(room: Room | null): boolean {
   if (!localReadEnabled() || room?.status !== "playing" || room.phase !== "discard"
@@ -1944,7 +2022,7 @@ export function localRoomReadCapability(room: Room | null): "v1" | "local-cohere
   if (!localReadEnabled()) return undefined;
   if (room?.status === "lobby" && !room.isTestRoom && !room.isTestController) return "v1";
   if (room?.status !== "playing") return undefined;
-  if (isLocalOrdinaryDiscardRead(room) || isLocalRetaliationRead(room) || isLocalCommittedLossWindow(room) || isLocalTriumphantRead(room) || isLocalBumperHarvestFinalHold(room) || isLocalDyingWindowRead(room)
+  if (isLocalComposureTurnRead(room) || isLocalComposureRead(room) || isLocalOrdinaryDiscardRead(room) || isLocalRetaliationRead(room) || isLocalCommittedLossWindow(room) || isLocalTriumphantRead(room) || isLocalBumperHarvestFinalHold(room) || isLocalDyingWindowRead(room)
     || isLocalBorrowedSwordRead(room)) return "local-coherent";
   if (localZhugeStargazing(room) || localGuoJiaJudgement(room) || localGuoJiaArrival(room) || localGuoJiaLegacyWindow(room) || localGuoJiaLegacyArrival(room) || localLightningJudgement(room) || isLocalEightTrigramsWindow(room)
     || localKirinChoice(room) || localFrostChoice(room) || localAxeChoice(room) || localTargetHandChoice(room) || localYinYangChoice(room) || localGreenDragonChoice(room)
