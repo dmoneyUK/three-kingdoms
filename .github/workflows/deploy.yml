@@ -43,8 +43,8 @@ jobs:
           node --test tests/ai-staging-deployment.test.mjs
           node scripts/verify-shared-staging-contract.mjs check-template
 
-  api:
-    name: API tests
+  api-legacy:
+    name: API legacy tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -55,7 +55,38 @@ jobs:
           cache: "npm"
       - run: npm ci
       - run: npm run build
-      - run: npm run test:api
+      - run: npm run test:api -- --legacy
+
+  api-runtime:
+    name: API bot runtime tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.13.0"
+          cache: "npm"
+      - run: npm ci
+      - run: npm run build
+      - run: npm run test:api -- --runtime
+
+  # Retain the required API check and the existing deployment dependency.
+  # A canceled, skipped, or failed constituent must never pass this gate.
+  api:
+    name: API tests
+    needs: [api-legacy, api-runtime]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Require both API suites to succeed
+        env:
+          LEGACY_RESULT: ${{ needs.api-legacy.result }}
+          RUNTIME_RESULT: ${{ needs.api-runtime.result }}
+        run: |
+          test "$LEGACY_RESULT" = success
+          test "$RUNTIME_RESULT" = success
 
   browser-smoke:
     name: Browser startup and room smoke (1 test)
