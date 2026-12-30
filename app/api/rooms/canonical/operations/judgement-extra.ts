@@ -1,7 +1,7 @@
 import { isCanonicalControl, type CanonicalSnapshot } from "../contracts";
 import { readPaidCheckpoint } from "../paid-checkpoint";
 import type { Card } from "../../../../../game/model";
-import type { JudgementContinuation, JudgementEffectiveTriggerContinuation, TriggerPending } from "../../../../../game/pending";
+import type { JudgementContinuation, JudgementEffectiveTriggerContinuation, ResponsePending, TriggerPending } from "../../../../../game/pending";
 import { judgementResolutionFor, resolveJudgement } from "../../../../../game/decisions/judgement";
 import { parseCausalEnvelope } from "../../../../../game/presentation-causality";
 import { getTriggeredEffects } from "../../../../../game/capabilities/triggers";
@@ -139,6 +139,34 @@ export function readCanonicalExtraJudgementFinal(snapshot: CanonicalSnapshot): b
       : found[0]!.zone === "HAND" && found[0]!.ownerId === task.destinationOwnerId);
 }
 
+/** The paid Cavalry result owns the held judgement, never a second Attack.
+ * The original card, target and frame must still be the same committed ones. */
+export function readCanonicalCavalryFinal(snapshot: CanonicalSnapshot) {
+  if (!readCanonicalExtraJudgementFinal(snapshot)) return null;
+  const checkpoint = readPaidCheckpoint(snapshot.room)?.checkpoint;
+  if (!checkpoint || checkpoint.stage !== "judgement_final") return null;
+  const { task } = checkpoint, judgement = task.judgement;
+  const resume = judgement.resume;
+  if (judgement.purpose !== "cavalry" || resume.kind !== "attack_targeted" || resume.group
+    || task.decision !== "not_required" || task.finalDestination !== "held") return null;
+  const proof = witness(snapshot, judgement, task.finalCard, task.finalEventId);
+  const attack = resume.declaration, source = proof?.target;
+  const target = snapshot.players.find(p => p.id === attack.targetId && p.alive === 1);
+  if (!proof || !source || !target || source.id === target.id || source.hero !== "ma-chao"
+    || source.seat !== snapshot.room.turn_seat || attack.sourceId !== source.id || attack.resumePlayerId !== source.id
+    || attack.origin !== "card" || attack.requiredDodgeCount !== 1 || attack.ignoresArmor || attack.dodgeSuppressed
+    || !["play", "play-struck"].includes(attack.resumePhase) || attack.physicalCards.length !== 1
+    || attack.physicalCards[0]?.kind !== "Attack" || attack.sequenceStartCardId !== attack.physicalCards[0].id
+    || !attack.causal || !judgement.causal || !same(attack.causal, judgement.causal)
+    || proof.envelope.frames.length !== 1 || proof.frame.parentFrameId != null
+    || proof.frame.origin.originSourceId !== source.id || proof.frame.origin.originEffect !== "card"
+    || !same(proof.frame.origin.originalTargetIds, [target.id])
+    || proof.frame.current.currentSourceId !== source.id || proof.frame.current.currentEffect !== "cavalry"
+    || !same(proof.frame.current.currentTargetIds, [source.id]) || proof.frame.current.resolvingPlayerId !== source.id
+    || checkpoint.rootEventId !== attack.rootEventId || checkpoint.paidEventId !== task.finalEventId) return null;
+  return { checkpoint, task, attack, source, target, proof };
+}
+
 /** Bind a physical Attack's source-owned Cavalry prompt before W05 can commit it. */
 export function readCanonicalCavalryTarget(snapshot: CanonicalSnapshot) {
   if (!base(snapshot) || snapshot.room.phase !== "response") return null;
@@ -169,6 +197,61 @@ export function readCanonicalCavalryTarget(snapshot: CanonicalSnapshot) {
     || !object(root.card) || !sameJudgementCard(root.card as Card, card)
     || !locations?.some(location => location.zone === "DISCARD" && sameJudgementCard(location.card, card))) return null;
   return { source, target, attack, pending, envelope, root };
+}
+
+/** The black Cavalry result leaves the original physical Attack open for Dodge.
+ * Bind its response to the committed judgement and physical discard, not a log message. */
+export function readCanonicalCavalryResponse(snapshot: CanonicalSnapshot) {
+  if (!base(snapshot) || snapshot.room.phase !== "response") return null;
+  const pending = object(parse(snapshot.room.pending_json)) as ResponsePending | null;
+  if (pending?.kind !== "response" || pending.delegation || pending.disabledProviderIds?.length
+    || pending.requirement.kind !== "dodge" || pending.continuation.kind !== "attack") return null;
+  const attack = pending.continuation;
+  const source = snapshot.players.find(p => p.id === attack.sourceId && p.alive === 1);
+  const target = snapshot.players.find(p => p.id === attack.targetId && p.alive === 1);
+  const envelope = parseCausalEnvelope(snapshot.room.causal_envelope_json);
+  const frame = envelope?.frames.find(f => f.frameId === envelope.activeFrameId);
+  const events = judgementLogRecords(snapshot.room.log_json), locations = judgementCardLocations(snapshot);
+  const card = attack.damageCards?.[0];
+  const root = events?.find(e => e.id === attack.rootEventId);
+  const result = events?.find(e => e.id === pending.readyAfterEventId);
+  const reveals = events?.filter(e => object(e.publicJudgementPresentation)?.purpose === "cavalry"
+    && object(e.publicJudgementPresentation)?.stage === "FINAL"
+    && object(object(e.publicJudgementPresentation)?.originatingAction)?.eventId === attack.rootEventId) ?? [];
+  const judgement = object(reveals[0]?.publicJudgementPresentation);
+  const finalId = judgement?.replacementEventId ?? reveals[0]?.id;
+  const final = events?.find(e => e.id === finalId), finalCard = object(final?.card) as Card | null;
+  const moves = events?.filter(e => object(e.publicZoneTransition)?.sourceEventId === finalId
+    && object(e.publicZoneTransition)?.rootEventId === attack.rootEventId) ?? [];
+  const move = object(moves[0]?.publicZoneTransition), fact = object(moves[0]?.publicFact);
+  if (!source || !target || source.id === target.id || source.hero !== "ma-chao" || source.seat !== snapshot.room.turn_seat
+    || pending.actorId !== target.id || pending.requirement.sourceId !== source.id || pending.requirement.targetId !== target.id
+    || (pending.requirement.count ?? 1) !== 1 || attack.origin !== "card" || attack.requiredDodgeCount !== 1
+    || attack.ignoresArmor || attack.resumePlayerId !== source.id || !["play", "play-struck"].includes(attack.resumePhase ?? "")
+    || attack.damageCards?.length !== 1 || card?.kind !== "Attack" || attack.sequenceStartCardId !== card.id
+    || attack.physicalCardId !== card.id || !attack.causal || !same(pending.causal, attack.causal)
+    || !envelope || !frame || envelope.frames.length !== 1 || envelope.interactionId !== attack.causal.interactionId
+    || frame.frameId !== attack.causal.frameId || attack.causal.parentFrameId || frame.stage !== "ATTACK_RESPONSE"
+    || frame.origin.originSourceId !== source.id || frame.origin.originEffect !== "card"
+    || !same(frame.origin.originalTargetIds, [target.id]) || frame.current.currentSourceId !== source.id
+    || !same(frame.current.currentTargetIds, [target.id]) || frame.current.resolvingPlayerId !== target.id
+    || !root || root.action !== "play" || root.player !== source.name || root.target !== target.name || !root.resolutionId
+    || !object(root.card) || !sameJudgementCard(root.card as Card, card) || attack.resolutionId !== root.resolutionId
+    || !result || result.finalResult !== true || result.actorId !== source.id || result.resolutionId !== root.resolutionId
+    || reveals.length !== 1 || !judgement || judgement.semantics !== "PROVEN" || judgement.visibility !== "PUBLIC"
+    || judgement.targetId !== source.id || judgement.judgingPlayerId !== source.id || judgement.continuationKind !== "attack_targeted"
+    || judgement.finalStatus !== "unsatisfied" || judgement.resolutionId !== root.resolutionId
+    || object(judgement.originatingAction)?.resolutionId !== root.resolutionId
+    || object(judgement.causal)?.interactionId !== envelope.interactionId || object(judgement.causal)?.frameId !== frame.frameId
+    || final?.action !== "reveal" || final.judgement !== true || !finalCard
+    || resolveJudgement(finalCard, judgementResolutionFor("cavalry")).status !== "unsatisfied"
+    || moves.length !== 1 || move?.semantics !== "PROVEN" || move.visibility !== "PUBLIC" || move.eventId !== moves[0].id
+    || move.physicalCardId !== finalCard.id || object(move.from)?.zone !== "JUDGEMENT" || object(move.from)?.ownerId !== source.id
+    || object(move.to)?.zone !== "DISCARD" || fact?.semantics !== "PROVEN" || fact.rootEventId !== attack.rootEventId
+    || fact.interactionId !== envelope.interactionId || fact.frameId !== frame.frameId || fact.actorId !== source.id
+    || !locations || locations.filter(l => l.zone === "DISCARD" && sameJudgementCard(l.card, card)).length !== 1
+    || locations.filter(l => l.zone === "DISCARD" && sameJudgementCard(l.card, finalCard)).length !== 1) return null;
+  return { source, target, pending, attack, envelope, frame, root };
 }
 
 /** A post-damage Ganglie prompt is owned by the actual damaged player, not the Attack source. */

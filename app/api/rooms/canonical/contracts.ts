@@ -199,7 +199,7 @@ export type CanonicalJudgementResumeInput = {
   expectedP: number;
   turnEpoch: number;
   turnSeat: number;
-  step: "delayed" | "resume_draw";
+  step: "delayed" | "resume_draw" | "cavalry_final";
   phase: string;
   pendingJson: string | null;
   deckJson: string | null;
@@ -329,7 +329,7 @@ export type CanonicalW04TransitionInput = {
 
 export type CanonicalW05PlayInput = {
   kind: "w05_play";
-  mode: "equipment" | "peach" | "attack" | "jijiang_dodge" | "ordinary_dodge" | "yin_yang_dodge";
+  mode: "equipment" | "peach" | "attack" | "jijiang_dodge" | "ordinary_dodge" | "yin_yang_dodge" | "cavalry_dodge";
   actorId: string;
   tokenHash: string;
   actionRevision: string;
