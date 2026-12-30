@@ -7090,3 +7090,32 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-04B2_LETHAL_DISCARD
 - source_sha: 957dda3628d2c410ed5ebbe8fe1281f7ea2854bc
 - payload: Preserve the exclusive STOP tree and all three actual focused failures plus the separate setup failure. The Architect verified the third run stopped at the seat assertion because the filter was applied to the unrelated 03D4B loop. In tests/api/concurrency.test.mjs restore the 03D4B loop to its exact HEAD line, then change only the loop inside exerciseLethalDauntless(paidDiscard) to require Lord at seat 0 and, for paidDiscard, a non-Rebel seat 1. Retain the seat assertion, 48-deal bound, original product guards, all physical, receipt, ACK and restart assertions. Verify the exact function-scoped diff and no free paidDiscard in 03D4B before running. Record command, source/WIP fingerprint and expected observation before one original focused run with restart control. Expected fixture proceeds to real discard and Dauntless rescue/defeat continuation. Stop on any failure with cumulative counts and evidence; do not guess further, push or deploy. Update your own Handover and report actual ACTIVE.
+
+### APC-000597
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_C07_CONSOLIDATION
+- kind: ACK_VERIFIED
+- in_reply_to: APC-000591
+- task_id: C07/D64_OBSERVER_CONSOLIDATION
+- source_sha: ea29ede25e22a0d42b399e88f9307b50a9577421
+- payload: The new exclusive checkout /private/tmp/wtk-c07-observer-consolidation.7D1APV/WTK and its ACK were verified. Proceed only with the source-backed observer snapshot reuse reviewed by Architect. Preserve the exact #235 optimization, protected authentication, borrowed follow-up evidence reload, full submission reads, DO/work aggregate and ordinary roomState. Historical STOP and counts remain. One original focused run only after the relevant source change/build, no threshold or CI change. Stop on failure and report evidence. No push or deployment.
+
+### APC-000598
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_SELF_SACRIFICE
+- kind: TASK_AVAILABLE
+- task_id: FND-PORT-02C_W05_RESPONSE_LOSS_RACE
+- source_sha: ea29ede25e22a0d42b399e88f9307b50a9577421
+- payload: In a new exclusive checkout preserve #235 and add only the bounded local W05 post-commit response-loss barrier to make the original concurrent end-turn test deterministic. #235 head 3ad9d845 C07 passed but 02C failed with Attack 409. The original Promise.all assumes W05 wins without ordering. Preserve actual concurrent end while committed W05 response is held, release in finally, original readback, five counters and physical/replay assertions. Existing local capability/loopback and test room restrictions remain, with bounded timeout and cleanup. Record exact command/source and counts; build and run original focused once after real change. Stop on any failure, no push or deploy. Report ACK and actual ACTIVE.
+
+### APC-000599
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_C07_CONSOLIDATION
+- kind: ACK_VERIFIED
+- in_reply_to: APC-000597
+- task_id: C07/D64_OBSERVER_CONSOLIDATION
+- source_sha: ea29ede25e22a0d42b399e88f9307b50a9577421
+- payload: Matching ACK and the clean exclusive checkout were verified. This is the durable matching record for the current assignment.
