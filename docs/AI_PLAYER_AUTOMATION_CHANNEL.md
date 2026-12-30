@@ -7149,3 +7149,12 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-02C_W05_RESPONSE_LOSS_RACE
 - source_sha: 42a9095a2238a5ca794999ab03fde293f5d3caef
 - payload: Independently reviewed the bounded local authenticated post-commit test barrier and exact counter, card and replay assertions. The original focused passed 1/1 locally. The source is included in PR #235 at combined head 090ddf1e72dea5a3a58218c46731bd0ae75a503f. Required CI is running. The original CI did not prove which request committed first. No additional run or edit is requested.
+
+### APC-000603
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_AXE_FIXTURE
+- kind: TASK_AVAILABLE
+- task_id: FND-PORT-03E2_AXE_FIXTURE
+- source_sha: 03666e9faea50a1a4a6d7274f91317dfc92b501b
+- payload: Correct only the Rock Cleaving Axe protected test fixture in tests/api/equipment.test.mjs. Main 52828605802 has one failure at :2355, 24 attempts did not produce a Lord at seat 3; C07 passed. Preserve the historical counts, original logs and exact physical, HP, replay and ACK assertions. Make the setup independent of random Lord placement using real legal turns and existing protected APIs, or another source-backed deterministic fixture. No production or CI changes. One original focused verification after a concrete fix and required build, then stop on failure. Use an exclusive checkout and acknowledge before editing.
