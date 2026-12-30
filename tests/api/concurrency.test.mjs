@@ -5408,6 +5408,23 @@ registerProtectedRuntimeTest("FND-PORT-04B2 protected turn reactions settle real
     assert.ok(original.hand.length > original.hp);
     await act("end_turn", composure, composure.lord.id);
     await waitFor(composure, choice("discard_phase", composure.lord.id), "Composure opportunity");
+    const unarmed = readRoom(composure), clockBefore = privateChoiceControl(composure);
+    const revisionBefore = (await state(composure.code, composure.token, false, composure.lord.id)).data.actionRevision;
+    assert.equal(unarmed.pending.deadline, 0, "Composure starts without a human response clock");
+    const clockStarted = Date.now();
+    await act("start_response_timer", composure, composure.lord.id);
+    const clockFinished = Date.now(), armed = readRoom(composure);
+    assert.ok(armed.pending.deadline >= clockStarted + 60_000 && armed.pending.deadline <= clockFinished + 60_000,
+      "the server arms the existing 60-second response clock");
+    assert.deepEqual({ ...armed.pending, deadline: 0 }, unarmed.pending, "arming changes only the deadline");
+    assert.deepEqual({ ...armed, pending: unarmed.pending }, unarmed, "arming preserves the turn and physical cards");
+    assert.equal((await state(composure.code, composure.token, false, composure.lord.id)).data.actionRevision,
+      revisionBefore, "arming does not replace the current decision");
+    await assertSettled(composure, clockBefore, 1);
+    const clockAfter = privateChoiceControl(composure);
+    await act("start_response_timer", composure, composure.lord.id);
+    assert.equal(readRoom(composure).pending.deadline, armed.pending.deadline, "repeated arming cannot extend the clock");
+    assert.deepEqual(privateChoiceControl(composure), clockAfter, "repeated arming does not commit another mutation");
     await act(apply ? "trigger" : "decline_trigger", composure, composure.lord.id,
       apply ? { providerId: "lu_meng_keji" } : {});
     if (!apply) {
@@ -5416,6 +5433,7 @@ registerProtectedRuntimeTest("FND-PORT-04B2 protected turn reactions settle real
       await act("discard_cards", composure, composure.lord.id, { cardIds: cards });
     }
     await next(composure, turn.epoch);
+    await assertSettled(composure, clockBefore, apply ? 3 : 6);
     assert.equal(readPlayer(composure.lord.id).hand.length, apply ? original.hand.length : original.hp);
   }
 });
