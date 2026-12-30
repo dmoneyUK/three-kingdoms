@@ -1,0 +1,12 @@
+# AI Player Manager — Current Handover
+
+**Checkpoint 2026-12-30 02:43 UTC.** This is the current Manager recovery view. The [APC channel](https://github.com/dmoneyUK/three-kingdoms/blob/docs/ai-player-channel-pilot-20261210/docs/AI_PLAYER_AUTOMATION_CHANNEL.md) retains dispatch history. Agents own their detailed `AI_PLAYER_HANDOVER.md`. Replace rows at safe checkpoints. This view grants no new scope.
+
+| Owner | Last assignment and observed state | Next responsibility |
+| --- | --- | --- |
+| `c07_recovery` | Eight Trigrams test-only candidate `17a5fc2f` passed original focused 1/1. [#215](https://github.com/dmoneyUK/three-kingdoms/pull/215) exact head `3f3a8c19` synced to #214, required CI running. | Manager verifies all checks and merges under R7. Preserve previous failure counts. |
+| `reactions_takeover` | 03E2 Equipment cost `9b3d02d1` passed focused/build/lint, [#216](https://github.com/dmoneyUK/three-kingdoms/pull/216) exact head `3427fb82` running CI. Separate 03D4B Luoshen in `/private/tmp/wtk-03d4b-purpose-fix.gyqRW3/WTK` STOP after original focused reached repeat_wait timeout. Latest narrow purpose allowlist fix passed replacement but not full focused. | Manager and Architect resolve the next specific continuation failure. At least 9 actual failures and 1 setup retained. No blind rerun. |
+| `recovery_takeover` | ACK/ACTIVE on 03D4B Xiahou Dun Ganglie in `/private/tmp/wtk-03d4b-ganglie.zB1vN6/WTK`, base Main `54dcae0a`. Original Cavalry `9a372d5a` delivered and locally integrated by Manager as `2586116a` atop #216, with build/lint and two original focused tests passing. | Keep Ganglie isolated. Manager promotes Cavalry only after #216 merges and shared-file scope is checked. |
+| Manager | [#212](https://github.com/dmoneyUK/three-kingdoms/pull/212) merged `5d827234`, [Main CI/CD](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52660389771) succeeded, version `682408b1`, health ok. [#214](https://github.com/dmoneyUK/three-kingdoms/pull/214) merged `54dcae0a`, [Main CI/CD](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52663102037) in progress. | Verify exact-head #215/#216 checks and Main health/version after automatic CD. Merge accepted scopes serially and update this view on delivery. |
+
+Keep three-failure and three-repair STOP counts across handoffs. Manager directs tests and acceptance. Architect supplies technical solutions. No manual deployment, new migration, activation, hosted games or additional test matrix is authorized.
