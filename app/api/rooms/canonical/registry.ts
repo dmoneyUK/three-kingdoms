@@ -1,4 +1,5 @@
 import { readCanonicalRecovery } from "./operations/recovery";
+import { readCanonicalOathWindow } from "./operations/oath";
 import { resolvePassiveAttackModifiers } from "../../../../game/capabilities/passive";
 import { appendSequencedLogRecord } from "../../../../game/public-log-sequence";
 import { applySuccessfulNegation } from "../../../../game/decisions/negation";
@@ -1230,6 +1231,9 @@ function w05StratagemRootAllowed(snapshot: CanonicalSnapshot, input: CanonicalW0
     || input.effectiveCard.id !== input.physicalCard.id || input.effectiveCard.suit !== input.physicalCard.suit
     || input.effectiveCard.rank !== input.physicalCard.rank
     || !sameOrderedCards(nextHand, hand.filter((card) => card.id !== input.physicalCard.id))) return false;
+  // A last-card Oath needs the suspended hand-loss continuation before its
+  // Negation window. Do not commit that unimplemented combination as a normal window.
+  if (input.effectKind === "oath" && actor.hero === "lu-xun" && nextHand.length === 0) return false;
   const cardByEffect: Record<CanonicalW05StratagemRootInput["effectKind"], readonly string[]> = {
     draw_two: ["DrawTwo"], oath: ["Oath"], harvest: ["BumperHarvest"], borrowed_sword: ["BorrowedSword"],
     dismantle: ["Dismantle"], steal: ["Steal"], duel: ["Duel"], group: ["BarbarianInvasion", "RainingArrows"],
@@ -1983,6 +1987,7 @@ function submissionAllowed(snapshot: CanonicalSnapshot, input: Extract<Canonical
     && !(continuation?.mode === "ENTOURAGE_DODGE" && readCanonicalEntourageWindow(snapshot, pending))
     && !(continuation?.mode === "DYING_PEACH" && readCanonicalDyingWindow(snapshot))
     || input.kind === "w07_negation_submission" && effect?.kind !== "draw_two"
+      && !readCanonicalOathWindow(snapshot, continuation as unknown as NegationContinuation)
       && !readCanonicalHarvestWindow(snapshot, continuation as unknown as NegationContinuation)
       && !readCanonicalTargetWindow(snapshot, continuation as unknown as NegationContinuation)
       && !readCanonicalBorrowedSwordWindow(snapshot, continuation as unknown as NegationContinuation)
@@ -1994,6 +1999,11 @@ function submissionAllowed(snapshot: CanonicalSnapshot, input: Extract<Canonical
   const choice = privateChoice(input.choice);
   if (!choice || choice.kind !== input.choice.kind) return false;
   if (choice.kind === "intent") {
+    // A last-card Negation by Lu Xun must suspend the reopened Oath window
+    // for Second Wind. Until that combined continuation is available, reject
+    // the submission before claiming or paying the card.
+    if (input.kind === "w07_negation_submission" && effect?.kind === "oath" && player.hero === "lu-xun"
+      && cardsFromJson(player.hand_json)?.length === 1) return false;
     const context = responseContextFor(snapshot, input.actorId);
     if (!context) return false;
     const decision = responseDecisionFor(response, context);
@@ -2037,7 +2047,8 @@ function canonicalWindowForClaim(snapshot: CanonicalSnapshot, input: CanonicalW0
   if (shared && continuation?.mode !== "INFLUENCING_ATTACK"
     && !(continuation?.mode === "ENTOURAGE_DODGE" && readCanonicalEntourageWindow(snapshot, pending))
     && !(continuation?.mode === "DYING_PEACH" && readCanonicalDyingWindow(snapshot)) || negation && effect?.kind !== "draw_two"
-    && !readCanonicalHarvestWindow(snapshot, continuation as unknown as NegationContinuation)
+    && !readCanonicalOathWindow(snapshot, continuation as unknown as NegationContinuation)
+      && !readCanonicalHarvestWindow(snapshot, continuation as unknown as NegationContinuation)
     && !readCanonicalTargetWindow(snapshot, continuation as unknown as NegationContinuation)
     && !readCanonicalBorrowedSwordWindow(snapshot, continuation as unknown as NegationContinuation)
     && !(effect?.kind === "judgement" && readCanonicalDelayedJudgementWindow(snapshot, continuation as unknown as NegationContinuation))
@@ -2381,12 +2392,13 @@ function buildCanonicalW09NegationWinnerSettleInput(snapshot: CanonicalSnapshot,
   context: NonNullable<ReturnType<typeof claimedW09Window>>, windowId: string, claimId: string, now: number): CanonicalW09WindowSettleInput | null {
   if (context.pending.kind !== "negation_window") return null;
   const continuation = context.pending.continuation as NegationContinuation | undefined;
+  const oath = continuation ? readCanonicalOathWindow(snapshot, continuation) : null;
   const harvest = continuation ? readCanonicalHarvestWindow(snapshot, continuation) : null;
   const targetChoice = continuation ? readCanonicalTargetWindow(snapshot, continuation) ?? readCanonicalBorrowedSwordWindow(snapshot, continuation) : null;
   if (!continuation || continuation.kind !== "negation"
     || continuation.effect.kind !== "draw_two" && continuation.effect.kind !== "judgement"
-      && !readCanonicalDelayedPlacementWindow(snapshot, continuation) && !harvest && !targetChoice) return null;
-  const sourceCardId = harvest?.held.id ?? targetChoice?.root.id ?? ("cardId" in continuation.effect ? continuation.effect.cardId : null);
+      && !readCanonicalDelayedPlacementWindow(snapshot, continuation) && !oath && !harvest && !targetChoice) return null;
+  const sourceCardId = oath?.root.id ?? harvest?.held.id ?? targetChoice?.root.id ?? ("cardId" in continuation.effect ? continuation.effect.cardId : null);
   const winner = canonicalWindowWinner(context.openSnapshot, context.window);
   const delayed = continuation?.effect.kind === "judgement" ? readCanonicalDelayedJudgementWindow(snapshot, continuation) : null;
   if ((continuation.effect.kind === "judgement" && !delayed)
@@ -2402,6 +2414,7 @@ function buildCanonicalW09NegationWinnerSettleInput(snapshot: CanonicalSnapshot,
   const deck = cardsFromJson(snapshot.room.deck_json);
   const discard = cardsFromJson(snapshot.room.discard_json);
   const selected = hand?.find((card) => card.id === winner.cardIds[0]);
+  if (oath && actor?.hero === "lu-xun" && hand?.length === 1) return null;
   if (!actor || !hand || !deck || !discard || !selected || selected.kind !== "Negation"
     || hand.filter((card) => card.id === selected.id).length !== 1
     || deck.some((card) => card.id === selected.id) || discard.some((card) => card.id === selected.id)
@@ -2629,6 +2642,10 @@ export async function buildCanonicalW09NegationSettleInput(snapshot: CanonicalSn
     return buildCanonicalW09NegationWinnerSettleInput(snapshot, context, windowId, claimId, now);
   }
   const continuation = context.pending.continuation as NegationContinuation;
+  if (readCanonicalOathWindow(snapshot, continuation)) {
+    const { buildCanonicalOathNegationSettlement } = await import("../route");
+    return buildCanonicalOathNegationSettlement(snapshot, continuation, windowId, claimId, now);
+  }
   if (readCanonicalHarvestWindow(snapshot, continuation)) {
     const { buildCanonicalHarvestNegationSettlement } = await import("../route");
     return buildCanonicalHarvestNegationSettlement(snapshot, continuation, windowId, claimId, now);
