@@ -514,7 +514,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.targetPublicReadIntent = null;
     this.borrowedSwordReadIntent = null;
     this.deflectionReadIntent = null;
-              if (composureResult && this.composureReadIntent === composureIntent) this.composureReadIntent = null;
+    this.composureReadIntent = null;
     this.legacyLocalReadEpoch = null;
     this.validator = null;
     this.needsFreshSync = Boolean(token);
@@ -834,7 +834,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
               if (acceptedPublicTarget && this.targetPublicReadIntent === publicTargetIntent) this.targetPublicReadIntent = null;
               if (swordResult && this.borrowedSwordReadIntent === swordIntent) this.borrowedSwordReadIntent = null;
               if (deflectionResult && this.deflectionReadIntent === deflectionIntent) this.deflectionReadIntent = null;
-    this.composureReadIntent = null;
+              if (composureResult && this.composureReadIntent === composureIntent) this.composureReadIntent = null;
               this.testController = Boolean(room.isTestController);
               this.validator = roomMode === "v1"
                 ? { mode: "v1", tag, instance, scope: this.readScope(acceptedCapture, scope.effectiveViewerId), body: room }
