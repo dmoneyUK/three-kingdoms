@@ -278,7 +278,7 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
       AND NOT EXISTS(SELECT 1 FROM bot_room_scheduler s WHERE s.room_id = r.id)
       AND NOT EXISTS(SELECT 1 FROM negation_window_submissions n WHERE n.room_id = r.id)
       AND NOT EXISTS(SELECT 1 FROM shared_response_window_submissions s WHERE s.room_id = r.id)`;
-  } else if (input.kind === "w05_yin_yang_choice") {
+  } else if (input.kind === "w05_yin_yang_choice" || input.kind === "w05_deflection_choice") {
     const actorIndex = snapshot.players.findIndex(p => p.id === input.actorId);
     const sourceIndex = snapshot.players.findIndex(p => p.id === input.sourceId);
     if (actorIndex < 0 || sourceIndex < 0) throw new TypeError("The Yin-Yang participants are unavailable.");
@@ -854,7 +854,7 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
   const scopedRoom = handoffStep || input.kind === "w03_choose_hero" || input.kind === "w03_initial_deal"
     ? `EXISTS(SELECT 1 FROM canonical_tx_step room_scope WHERE room_scope.room_uuid = ?1
         AND room_scope.sequence = ?2 AND room_scope.step_id = 2 AND room_scope.ok = 1)`
-    : (input.kind === "w11_ordinary_damage" || input.kind === "w12_dying" || input.kind === "w12_continue" || input.kind === "w06_recovery" || input.kind === "w13_turn_reaction") || (input.kind === "w11_jijiang_damage" || input.kind === "w11_yin_yang_damage") || input.kind === "w11_kirin" || input.kind === "w11_frost" || input.kind === "w11_axe" || input.kind === "w11_green_dragon" || input.kind === "w05_borrowed_sword" || input.kind === "w05_yin_yang_choice" || input.kind === "w05_play" || input.kind === "w05_influencing_attack" || input.kind === "w05_fanjian" || input.kind === "w05_stratagem_root" || input.kind === "w05_stratagem_continue"
+    : (input.kind === "w11_ordinary_damage" || input.kind === "w12_dying" || input.kind === "w12_continue" || input.kind === "w06_recovery" || input.kind === "w13_turn_reaction") || (input.kind === "w11_jijiang_damage" || input.kind === "w11_yin_yang_damage") || input.kind === "w11_kirin" || input.kind === "w11_frost" || input.kind === "w11_axe" || input.kind === "w11_green_dragon" || input.kind === "w05_borrowed_sword" || input.kind === "w05_deflection_choice" || input.kind === "w05_yin_yang_choice" || input.kind === "w05_play" || input.kind === "w05_influencing_attack" || input.kind === "w05_fanjian" || input.kind === "w05_stratagem_root" || input.kind === "w05_stratagem_continue"
       ? `EXISTS(SELECT 1 FROM canonical_tx_step room_scope WHERE room_scope.room_uuid = ?1
           AND room_scope.sequence = ?2 AND room_scope.step_id = 2 AND room_scope.ok = 1)`
     : roomEquality;
@@ -1657,6 +1657,28 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
       [value, room.id, player.id, old, permit.sequence]));
       statements.push(guardChanges(room.id, permit.sequence, 40 + index, 1));
     });
+  } else if (input.kind === "w05_deflection_choice") {
+    const room = snapshot.room;
+    const actor = snapshot.players.find(p => p.id === input.actorId);
+    const index = snapshot.players.findIndex(p => p.id === input.actorId);
+    if (!actor || index < 0) throw new TypeError("The Deflection actor is unavailable.");
+    statements.push(spec(`UPDATE rooms SET phase = ?13, pending_json = ?1, discard_json = ?2,
+      log_json = ?3, causal_envelope_json = ?4 WHERE id = ?5 AND code = ?6 AND write_protocol = 1 AND status = 'playing'
+      AND turn_seat IS ?7 AND turn_epoch = ?8 AND phase = 'response' AND pending_json IS ?9
+      AND discard_json IS ?10 AND log_json IS ?11 AND causal_envelope_json IS ?12
+      AND EXISTS(SELECT 1 FROM canonical_tx_step s WHERE s.room_uuid = ?5 AND s.sequence = ?14 AND s.step_id = 0 AND s.ok = 1)
+      AND EXISTS(SELECT 1 FROM canonical_tx_step s WHERE s.room_uuid = ?5 AND s.sequence = ?14 AND s.step_id = 2 AND s.ok = 1)`,
+      [input.pendingJson, input.discardJson, input.logJson, input.causalEnvelopeJson, room.id, room.code,
+        input.expectedTurnSeat, input.expectedTurnEpoch, input.expectedPendingJson, room.discard_json,
+        room.log_json, room.causal_envelope_json, input.phase, permit.sequence]));
+    statements.push(guardChanges(room.id, permit.sequence, 30, 1));
+    if (input.choice === "redirect") {
+      statements.push(spec(`UPDATE players SET hand_json = ?1 WHERE room_id = ?2 AND id = ?3 AND hand_json IS ?4
+        AND EXISTS(SELECT 1 FROM canonical_tx_step s WHERE s.room_uuid = ?2 AND s.sequence = ?5 AND s.step_id = ${10 + index} AND s.ok = 1)
+        AND EXISTS(SELECT 1 FROM canonical_tx_step s WHERE s.room_uuid = ?2 AND s.sequence = ?5 AND s.step_id = 30 AND s.value = 1 AND s.ok = 1)`,
+      [input.targetHandJson, room.id, actor.id, actor.hand_json, permit.sequence]));
+      statements.push(guardChanges(room.id, permit.sequence, 40, 1));
+    }
   } else if (input.kind === "w05_yin_yang_choice") {
     const room = snapshot.room;
     const actor = snapshot.players.find(p => p.id === input.actorId);

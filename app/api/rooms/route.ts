@@ -69,8 +69,9 @@ import { readCanonicalKirin } from "./canonical/operations/attack-reactions";
 import { isCanonicalPaidReactionWait, selectCanonicalRetaliationCard } from "./canonical/operations/paid-reactions";
 import { readCanonicalFrostSword, selectCanonicalFrostSwordCards, FROST_SWORD_PROVIDER } from "./canonical/operations/frost-sword";
 import { YIN_YANG_PROVIDER, readCanonicalYinYang } from "./canonical/operations/yin-yang-swords";
+import { DEFLECTION_PROVIDER, readCanonicalDeflectionChoice, readCanonicalDeflectedAttack } from "./canonical/operations/deflection";
 import { GREEN_DRAGON_PROVIDER, readCanonicalGreenDragon } from "./canonical/operations/green-dragon-blade";
-import type { CanonicalYinYangInput, CanonicalFrostSwordInput, CanonicalAxeInput, CanonicalGreenDragonInput } from "./canonical/contracts";
+import type { CanonicalDeflectionInput, CanonicalYinYangInput, CanonicalFrostSwordInput, CanonicalAxeInput, CanonicalGreenDragonInput } from "./canonical/contracts";
 import { AXE_PROVIDER, readCanonicalAxe, selectCanonicalAxeCards } from "./canonical/operations/rock-cleaving-axe";
 import { buildCanonicalRescuePlan } from "./canonical/operations/rescue";
 import { buildCanonicalDefeatPlan, deriveCanonicalDefeatId } from "./canonical/operations/defeat";
@@ -7715,6 +7716,82 @@ async function commitCanonicalFrostSword(room: RoomRow, actor: PlayerRow, stage:
 
 /** Rebuild the selected physical Kirin transition from its exact protected snapshot.
  * The IDs are allocated once by the caller and are part of the registered intent. */
+/** A direct physical Attack may be redirected only after its real target pays a
+ * Hand card. Unsupported nested target, loss and damage reactions stay closed. */
+export function buildCanonicalDeflection(snapshot: CanonicalSnapshot,
+  command: Pick<CanonicalDeflectionInput, "actorId" | "tokenHash" | "actionRevision" | "observedAtMs"
+    | "choice" | "cardId" | "replacementId" | "ids">): CanonicalDeflectionInput | null {
+  const bound = readCanonicalDeflectionChoice(snapshot);
+  const { room } = snapshot;
+  if (!bound || room.turn_seat === null || !room.pending_json || !room.causal_envelope_json
+    || !/^[0-9a-f]{64}$/.test(command.tokenHash) || !command.actionRevision || command.actionRevision.length > 1024
+    || !Number.isSafeInteger(command.observedAtMs) || command.observedAtMs < 0
+    || Object.values(command.ids).some(id => !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id))
+    || new Set(Object.values(command.ids)).size !== 3) return null;
+  const { source, target, attack, envelope, discard } = bound;
+  if (target.id !== command.actorId || target.token_hash !== command.tokenHash) return null;
+  const sourceRow = source as PlayerRow, targetRow = target as PlayerRow;
+  const players = snapshot.players as PlayerRow[];
+  const context = attackTargetedContext(sourceRow, targetRow, players);
+  const options = getTriggeredEffects(context);
+  if (options.length !== 1 || options[0]?.effectId !== DEFLECTION_PROVIDER || equipmentCards(sourceRow).length) return null;
+  let log = parse<string[]>(room.log_json, []);
+  const nextDiscard = [...discard];
+  const hand = parse<Card[]>(target.hand_json, []);
+  let nextHand = [...hand], nextTarget = targetRow, nextAttack = attack, nextEnvelope = envelope;
+  if (command.choice === "redirect") {
+    const cost = hand.filter(c => c.id === command.cardId);
+    const replacement = players.find(p => p.id === command.replacementId && p.alive);
+    if (cost.length !== 1 || !replacement || replacement.id === source.id || replacement.id === target.id
+      || replacement.hp === null || replacement.hp <= 1 || equipmentCards(replacement).length) return null;
+    const execution = resolveTriggeredEffect(DEFLECTION_PROVIDER, context, { cardIds: [cost[0].id], targetId: replacement.id });
+    if (execution?.outcome.kind !== "redirect_attack" || execution.outcome.discardCardId !== cost[0].id
+      || execution.outcome.targetId !== replacement.id || attackTargetedOptions(sourceRow, replacement, [], players).length
+      || passiveAttackPrevention(replacement, attackPhysicalCard(attack), sourceRow)
+      || damageTriggerOptions(sourceRow, replacement).length) return null;
+    const skill = parse<KingSkillState>(room.skill_state_json, {});
+    const amount = resolveDamageModifiers({ sourceId: source.id, sourceHero: source.hero, cause: "attack", baseAmount: 1, turnState: skill });
+    const hp = applyDamage(replacement.hp, amount), card = attack.physicalCards[0]!;
+    if (amount !== 1 || isDying(hp) || damageSufferedTriggerOptions(sourceRow, { ...replacement, hp }, amount,
+      undefined, [], [card], [], "attack", attackPhysicalSuit(attack), skill, true, [card.id]).length) return null;
+    nextHand = hand.filter(c => c.id !== cost[0].id);
+    const handLoss = handLossTriggerTransition({ ...targetRow, hand_json: JSON.stringify(nextHand) }, hand, nextHand,
+      { phase: "response", turnSeat: room.turn_seat, pending: null, log });
+    if (handLoss) return null;
+    const proof = daQiaoDeflectionActionProofFor({ ...room, last_activity_at: null }, attack, sourceRow, targetRow,
+      replacement, cost[0], command.ids.event, log);
+    if (!proof) return null;
+    log = addCardGroupEventWithId(log, target.name, [cost[0]], "discard", true, target.name, undefined,
+      { resolutionId: proof.rootResolutionId, publicDeflectionAction: proof }, command.ids.event).log;
+    const notice = addLogWithId(log, `${target.name} uses Deflection to transfer the Attack to ${replacement.name}.`,
+      undefined, { resolutionId: proof.rootResolutionId }, command.ids.notice);
+    log = notice.log; nextDiscard.push(cost[0]); nextTarget = replacement;
+    nextAttack = { ...attack, targetId: replacement.id, dodgeSuppressed: undefined };
+    const redirected = causalEnvelopeAtStage({ ...room, last_activity_at: null }, attack.causal, "ATTACK_RESPONSE", {
+      currentSourceId: source.id, currentEffect: attack.origin, currentTargetIds: [replacement.id], resolvingPlayerId: replacement.id,
+    }, command.ids.checkpoint);
+    if (!redirected) return null;
+    nextEnvelope = redirected;
+  } else {
+    if (command.cardId !== null || command.replacementId !== null || passiveAttackPrevention(targetRow, attackPhysicalCard(attack), sourceRow)) return null;
+    const notice = addLogWithId(log, `${target.name} declines Deflection. The Attack continues.`, undefined, undefined, command.ids.notice);
+    log = notice.log;
+  }
+  const pendingNext = withPresentationBarrier(attackResponseDecision(nextAttack, nextTarget), log, command.ids.notice);
+  const pendingJson = serializePending(pendingNext), causalEnvelopeJson = JSON.stringify(nextEnvelope);
+  if (command.choice === "redirect") {
+    const projected = { ...snapshot, players: players.map(p => p.id === target.id ? { ...p, hand_json: JSON.stringify(nextHand) } : p),
+      room: { ...room, pending_json: pendingJson, discard_json: JSON.stringify(nextDiscard), log_json: JSON.stringify(log),
+        causal_envelope_json: causalEnvelopeJson } };
+    if (!readCanonicalDeflectedAttack(projected)) return null;
+  }
+  return { kind: "w05_deflection_choice", actorId: target.id, tokenHash: command.tokenHash, actionRevision: command.actionRevision,
+    expectedTurnSeat: room.turn_seat, expectedTurnEpoch: room.turn_epoch, expectedPendingJson: room.pending_json,
+    observedAtMs: command.observedAtMs, sourceId: source.id, choice: command.choice, cardId: command.cardId,
+    replacementId: command.replacementId, phase: "response", pendingJson, discardJson: JSON.stringify(nextDiscard),
+    targetHandJson: JSON.stringify(nextHand), logJson: JSON.stringify(log), causalEnvelopeJson, ids: command.ids };
+}
+
 export function buildCanonicalYinYang(snapshot: CanonicalSnapshot,
   command: Pick<CanonicalYinYangInput, "actorId" | "tokenHash" | "actionRevision" | "observedAtMs" | "choice" | "cardId" | "ids">): CanonicalYinYangInput | null {
   const bound = readCanonicalYinYang(snapshot);
@@ -8255,8 +8332,12 @@ export function buildCanonicalDying(snapshot: CanonicalSnapshot, command: DyingC
       || (!borrowed && (attack.damageCards.length !== 1 || attack.damageCards[0].kind !== "Attack"))
       || attack.resumePlayerId !== (borrowed ? borrowed.source.id : source.id)
       || !["play", "play-struck"].includes(attack.resumePhase ?? "")) return null;
-    const root = attackHitSettlementProofFor(r, source, target, attack.sequenceStartCardId ?? "",
+    const redirected = readCanonicalDeflectedAttack(snapshot);
+    const directRoot = attackHitSettlementProofFor(r, source, target, attack.sequenceStartCardId ?? "",
       pending.resolutionId ?? attack.resolutionId, attack.causal, log, !!borrowed);
+    const root = directRoot ?? (redirected ? { semantics: "PROVEN" as const, rootEventId: attack.rootEventId!,
+      rootResolutionId: String(redirected.root.resolutionId), sourceId: source.id, targetId: target.id,
+      outcome: "ATTACK_DAMAGE_APPLIED" as const } : undefined);
     if (!root) return null;
     const skill = parse<KingSkillState>(room.skill_state_json, {});
     const amount = resolveDamageModifiers({ sourceId: source.id, sourceHero: source.hero, cause: "attack", baseAmount: 1, turnState: skill });
@@ -15386,12 +15467,16 @@ async function commitCanonicalResponse(input: {
           const ordinaryDodge = continuation.origin === "card" && response?.delegation === undefined
             && response?.disabledProviderIds?.length === 1 && response.disabledProviderIds[0] === "eight_trigrams_dodge"
             && responseExecution?.providerId === "card" && responseExecution.playedAs === undefined;
+          const deflectedDodge = continuation.origin === "card" && response?.delegation === undefined
+            && !response?.disabledProviderIds?.length && responseExecution?.providerId === "card"
+            && responseExecution.playedAs === undefined
+            && parseCausalEnvelope(liveRoom.causal_envelope_json)?.frames[0]?.origin.originalTargetIds[0] !== semanticTarget.id;
           const borrowedDodge = continuation.origin === "borrowed_sword" && response?.delegation === undefined
             && !response?.disabledProviderIds?.length && responseExecution?.providerId === "card" && responseExecution.playedAs === undefined;
           const yinYangDodge = protectedYinYangResponse && response?.delegation === undefined
             && !response?.disabledProviderIds?.length && responseExecution?.providerId === "card"
             && responseExecution.playedAs === undefined;
-          if (botContext || continuation.origin !== "triggered" && !ordinaryDodge && !yinYangDodge && !borrowedDodge || !attackDodgeEvaluation?.proof
+          if (botContext || continuation.origin !== "triggered" && !ordinaryDodge && !yinYangDodge && !borrowedDodge && !deflectedDodge || !attackDodgeEvaluation?.proof
             || dodgeCards.length !== 1 || dodgeCards[0].kind !== "Dodge" || reopened || handLoss || next.pending
             || !next.clearEnvelope || liveRoom.turn_seat === null) {
             return json({ error: "That protected Dodge continuation is unavailable.", stale: true }, 409);
@@ -15400,7 +15485,7 @@ async function commitCanonicalResponse(input: {
           const actionRevision = await actionRevisionFor(liveRoom, roster.results ?? [], me.id);
           const result = await executeCanonicalPlayTransition(db as unknown as D1Database,
             (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO, liveRoom.id, liveRoom.code, {
-              kind: "w05_play", mode: yinYangDodge ? "yin_yang_dodge" : ordinaryDodge || borrowedDodge ? "ordinary_dodge" : "jijiang_dodge", actorId: me.id, tokenHash: me.token_hash, actionRevision,
+              kind: "w05_play", mode: yinYangDodge ? "yin_yang_dodge" : ordinaryDodge || borrowedDodge || deflectedDodge ? "ordinary_dodge" : "jijiang_dodge", actorId: me.id, tokenHash: me.token_hash, actionRevision,
               expectedTurnSeat: liveRoom.turn_seat, expectedTurnEpoch: liveRoom.turn_epoch,
               expectedPhase: "response", expectedPendingJson: liveRoom.pending_json, observedAtMs: Date.now(),
               cardId: dodgeCards[0].id, targetId: null, attackProviderId: null,
@@ -19688,6 +19773,23 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       if (redirect && (!redirectOption || !redirectTarget || redirectTarget.id === source.id || redirectTarget.id === target.id || !redirectTargetIds.includes(redirectTarget.id) || !redirectCost)) {
         return json({ error: "The Deflection card or replacement target is no longer legal.", stale: true, room: await roomState(code, token) }, 409);
       }
+      if (liveRoom.write_protocol === 1 && (execution?.effectId === DEFLECTION_PROVIDER
+        || action === "decline_trigger_effect" && available.length === 1 && available[0]?.effectId === DEFLECTION_PROVIDER)) {
+        if (botContext || !liveRoom.pending_json || action !== "apply_trigger" && action !== "decline_trigger_effect"
+          || action === "apply_trigger" && !redirect) return json({ error: "That protected Deflection is unavailable." }, 409);
+        const read = await readCanonicalSnapshot(env.DB, room.id, room.code);
+        if (read.kind !== "snapshot" || read.snapshot.protocol.kind !== "protected") return json({ error: "The protected choice could not be read." }, 503);
+        const input = buildCanonicalDeflection(read.snapshot, { actorId: me.id, tokenHash,
+          actionRevision: await actionRevisionFor(liveRoom, players, me.id), observedAtMs: Date.now(),
+          choice: action === "decline_trigger_effect" ? "decline" : "redirect",
+          cardId: redirect?.discardCardId ?? null, replacementId: redirect?.targetId ?? null,
+          ids: { event: crypto.randomUUID(), notice: crypto.randomUUID(), checkpoint: crypto.randomUUID() } });
+        if (!input) return json({ error: "That protected Deflection is no longer available." }, 409);
+        const result = await executeCanonicalPlayTransition(env.DB, (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO,
+          room.id, room.code, input);
+        return result.kind === "committed" ? json({ room: await roomState(code, token) })
+          : json({ error: "That protected Deflection could not be safely confirmed." }, result.status);
+      }
       if (liveRoom.write_protocol === 1) {
         if (botContext || action !== "apply_trigger" || execution?.effectId !== YIN_YANG_PROVIDER
           || (execution.outcome.kind !== "target_discard" && execution.outcome.kind !== "attacker_draw") || !liveRoom.pending_json) {
@@ -21576,7 +21678,9 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         const protectedYinYang = protectedTargetOptions.length === 1 && protectedTargetOptions[0]?.effectId === YIN_YANG_PROVIDER && protectedSinglePhysical;
         const protectedCavalry = protectedTargetOptions.length === 1 && protectedTargetOptions[0]?.effectId === "ma_chao_cavalry"
           && me.hero === "ma-chao" && protectedSinglePhysical;
-        if (protectedPlay && (targets.length !== 1 || protectedTargetOptions.length > 0 && !protectedYinYang && !protectedCavalry)) {
+        const protectedDeflection = protectedTargetOptions.length === 1 && protectedTargetOptions[0]?.effectId === DEFLECTION_PROVIDER
+          && target.hero === "daqiao" && protectedSinglePhysical && !equipmentCards(me).length;
+        if (protectedPlay && (targets.length !== 1 || protectedTargetOptions.length > 0 && !protectedYinYang && !protectedCavalry && !protectedDeflection)) {
           return json({ error: "This Attack continuation is held until its optional target effect is supported." }, 503);
         }
         if (!protectedPlay && !await claimTurnAction(room.id, me.seat, liveRoom.phase, liveRoom.turn_epoch)) return json({ error: "The turn changed before that action completed. Refreshing the table." }, 409);
@@ -21614,7 +21718,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         const targetedActor = attackTargetedActor(me, target, [], players);
         let attackState: CausalRoomState & { discard: Card[] };
         if (targetedActor) {
-          if (protectedPlay && !(protectedYinYang && targetedActor.id === target.id || protectedCavalry && targetedActor.id === me.id))
+          if (protectedPlay && !((protectedYinYang || protectedDeflection) && targetedActor.id === target.id || protectedCavalry && targetedActor.id === me.id))
             return json({ error: "This Attack-targeted response is held until its optional effect is supported." }, 503);
           const targeted = addLogWithId(log, `${me.name}'s Attack-targeted abilities open for ${target.name}.`);
           const pending = attackTargetedPending(declaration, targetedActor, targeted.log, targeted.eventId);
