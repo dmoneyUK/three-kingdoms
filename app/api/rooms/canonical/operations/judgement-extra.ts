@@ -167,6 +167,40 @@ export function readCanonicalCavalryFinal(snapshot: CanonicalSnapshot) {
   return { checkpoint, task, attack, source, target, proof };
 }
 
+/** Bind Stauchness to the actual, already committed single Attack damage point. */
+export function readCanonicalGanglieFinal(snapshot: CanonicalSnapshot) {
+  if (!readCanonicalExtraJudgementFinal(snapshot)) return null;
+  const checkpoint = readPaidCheckpoint(snapshot.room)?.checkpoint;
+  if (!checkpoint || checkpoint.stage !== "judgement_final") return null;
+  const { task } = checkpoint, judgement = task.judgement, resume = judgement.resume;
+  if (judgement.purpose !== "ganglie" || resume.kind !== "damage_suffered"
+    || task.decision !== "not_required" || task.finalDestination !== "held") return null;
+  const damage = resume.continuation;
+  const proof = witness(snapshot, judgement, task.finalCard, task.finalEventId);
+  const target = snapshot.players.find(p => p.id === damage.targetId && p.alive === 1);
+  const source = snapshot.players.find(p => p.id === damage.sourceId && p.alive === 1);
+  const card = damage.damageCards?.[0];
+  const facts = proof?.events.map(e => object(e.publicFact)).filter(f => f?.category === "DAMAGE_APPLIED"
+    && f.rootEventId === damage.rootEventId && f.actorId === source?.id && f.amount === 1
+    && same(f.affectedPlayerIds, [target?.id]) && f.interactionId === damage.causal?.interactionId
+    && f.frameId === damage.causal?.frameId) ?? [];
+  if (!proof || !target || !source || source.id === target.id || target.hero !== "xiahou-dun"
+    || source.seat !== snapshot.room.turn_seat || damage.resumePlayerId !== source.id
+    || damage.stage !== "reaction" || damage.amount !== 1 || damage.damagePointIndex !== 0 || damage.damagePointCount !== 1
+    || damage.damageCause !== "attack" || damage.origin !== "card" || damage.resumeGroup || damage.resumeDamageSuffered
+    || damage.resumeTurnEnd || damage.resolvedEffectIds?.length || damage.resolvedDamagePointEffectIds?.length
+    || damage.secondaryEffectId !== "xiahou_dun_ganglie" || damage.judgementCard || damage.damageCards?.length !== 1
+    || card?.kind !== "Attack" || damage.sequenceStartCardId !== card.id || !damage.causal || !same(damage.causal, judgement.causal)
+    || proof.frame.origin.originSourceId !== source.id || proof.frame.origin.originEffect !== "card"
+    || !same(proof.frame.origin.originalTargetIds, [target.id]) || proof.frame.current.currentSourceId !== target.id
+    || !same(proof.frame.current.currentTargetIds, [target.id]) || proof.frame.current.resolvingPlayerId !== target.id
+    || proof.root.player !== source.name || proof.root.target !== target.name || proof.root.resolutionId !== damage.resolutionId
+    || !object(proof.root.card) || !sameJudgementCard(proof.root.card as Card, card)
+    || checkpoint.rootEventId !== damage.rootEventId || checkpoint.paidEventId !== task.finalEventId || facts.length !== 1
+    || proof.locations.filter(l => l.zone === "DISCARD" && sameJudgementCard(l.card, card)).length !== 1) return null;
+  return { checkpoint, task, damage, source, target, proof };
+}
+
 /** Bind a physical Attack's source-owned Cavalry prompt before W05 can commit it. */
 export function readCanonicalCavalryTarget(snapshot: CanonicalSnapshot) {
   if (!base(snapshot) || snapshot.room.phase !== "response") return null;
@@ -283,6 +317,53 @@ export function readCanonicalGanglieTarget(snapshot: CanonicalSnapshot) {
     || !object(root.card) || !sameJudgementCard(root.card as Card, card) || !fact
     || !locations?.some(location => location.zone === "DISCARD" && sameJudgementCard(location.card, card))) return null;
   return { source, target, pending, damage, envelope };
+}
+
+/** A non-Heart result is a mandatory choice belonging to the original damage source. */
+export function readCanonicalGanglieConsequence(snapshot: CanonicalSnapshot) {
+  if (!base(snapshot) || snapshot.room.phase !== "response") return null;
+  const pending = object(parse(snapshot.room.pending_json)) as TriggerPending | null;
+  if (pending?.kind !== "trigger" || pending.event !== "damage_suffered" || pending.continuation?.kind !== "damage_suffered_event") return null;
+  const damage = pending.continuation;
+  const source = snapshot.players.find(p => p.id === damage.sourceId && p.alive === 1);
+  const target = snapshot.players.find(p => p.id === damage.targetId && p.alive === 1);
+  const envelope = parseCausalEnvelope(snapshot.room.causal_envelope_json);
+  const frame = envelope?.frames.find(f => f.frameId === envelope.activeFrameId);
+  const events = judgementLogRecords(snapshot.room.log_json), locations = judgementCardLocations(snapshot);
+  const root = events?.find(e => e.id === damage.rootEventId), notice = events?.find(e => e.id === pending.readyAfterEventId);
+  const judgements = events?.filter(e => object(e.publicJudgementPresentation)?.purpose === "ganglie"
+    && object(e.publicJudgementPresentation)?.stage === "FINAL"
+    && object(object(e.publicJudgementPresentation)?.originatingAction)?.eventId === damage.rootEventId) ?? [];
+  const judgement = object(judgements[0]?.publicJudgementPresentation);
+  const finalId = judgement?.replacementEventId ?? judgements[0]?.id;
+  const final = events?.find(e => e.id === finalId), finalCard = object(final?.card) as Card | null;
+  const card = damage.damageCards?.[0];
+  const facts = events?.map(e => object(e.publicFact)).filter(f => f?.category === "DAMAGE_APPLIED"
+    && f.rootEventId === damage.rootEventId && f.actorId === source?.id && f.amount === 1
+    && same(f.affectedPlayerIds, [target?.id]) && f.interactionId === damage.causal?.interactionId
+    && f.frameId === damage.causal?.frameId) ?? [];
+  if (!source || !target || source.id === target.id || target.hero !== "xiahou-dun" || source.seat !== snapshot.room.turn_seat
+    || pending.actorId !== source.id || damage.stage !== "secondary" || damage.secondaryEffectId !== "xiahou_dun_ganglie"
+    || damage.amount !== 1 || damage.damagePointIndex !== 0 || damage.damagePointCount !== 1 || damage.damageCause !== "attack"
+    || damage.origin !== "card" || damage.resumePlayerId !== source.id || damage.resumeGroup || damage.resumeDamageSuffered
+    || damage.resumeTurnEnd || damage.resolvedEffectIds?.length || damage.resolvedDamagePointEffectIds?.length
+    || damage.damageCards?.length !== 1 || card?.kind !== "Attack" || damage.sequenceStartCardId !== card.id
+    || !damage.causal || !same(pending.causal, damage.causal) || !envelope || !frame || envelope.frames.length !== 1
+    || envelope.interactionId !== damage.causal.interactionId || frame.frameId !== damage.causal.frameId
+    || frame.stage !== "DAMAGE" || frame.origin.originSourceId !== source.id || frame.origin.originEffect !== "card"
+    || !same(frame.origin.originalTargetIds, [target.id]) || frame.current.currentSourceId !== target.id
+    || !same(frame.current.currentTargetIds, [source.id]) || frame.current.resolvingPlayerId !== source.id
+    || !root || root.action !== "play" || root.player !== source.name || root.target !== target.name
+    || root.resolutionId !== damage.resolutionId || !object(root.card) || !sameJudgementCard(root.card as Card, card)
+    || !notice || notice.finalResult !== true || notice.actorId !== target.id || notice.resolutionId !== damage.resolutionId
+    || judgements.length !== 1 || !judgement || judgement.semantics !== "PROVEN" || judgement.visibility !== "PUBLIC"
+    || judgement.targetId !== target.id || judgement.finalStatus !== "satisfied" || judgement.resolutionId !== damage.resolutionId
+    || object(judgement.causal)?.interactionId !== envelope.interactionId || object(judgement.causal)?.frameId !== frame.frameId
+    || final?.action !== "reveal" || final.judgement !== true || !finalCard || !damage.judgementCard
+    || !sameJudgementCard(finalCard, damage.judgementCard) || resolveJudgement(finalCard, judgementResolutionFor("ganglie")).status !== "satisfied"
+    || facts.length !== 1 || !locations || locations.filter(l => l.zone === "DISCARD" && sameJudgementCard(l.card, card)).length !== 1
+    || locations.filter(l => l.zone === "DISCARD" && sameJudgementCard(l.card, finalCard)).length !== 1) return null;
+  return { source, target, pending, damage, envelope, frame, root };
 }
 
 
