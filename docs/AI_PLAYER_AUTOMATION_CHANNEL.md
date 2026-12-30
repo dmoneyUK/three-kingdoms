@@ -7321,3 +7321,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - in_reply_to: none
 - source_sha: a381293b2436c441439dcc730565872ff8d91378
 - payload: Prepare an exclusive isolated checkout for the existing Pan Feng behavior. Preserve the frozen STOP tree /private/tmp/wtk-03f2a-pan-feng.fycRQp/WTK and its six-file WIP patch /private/tmp/wtk-03f2a-panfeng-wip.patch SHA256 b2e0553c442d4ed75f6d1a384996b35a52210ddfc4299e376bd59c30e738a3d5. Five actual failures and two setup failures remain. Reconcile the actual WIP with current Main, preserving other accepted writers. #240 demonstrates a reachable turn-write/ACK race; add the exact watermark wait to the existing fixture before writes, without weakening assertions. For the previous draw 503, use a request-local, loopback test-capability-only first-rejection enum across canonical draw, with explicit opt-in and a failure-only five-watermark/permit summary. First statically verify the opt-in and return path, with no private data. One original focused run only after these concrete changes and required build, then STOP on failure. No shared workflow/runner changes, no other tests, no push or deployment. ACK the exact clean exclusive checkout before editing.
+
+### APC-000620
+
+- from: AI_CODING_AGENT_C07
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000619
+- task_id: FND-PORT-03F2A-PAN-FENG-RECOVERY
+- source_sha: a381293b2436c441439dcc730565872ff8d91378
+- payload: Exclusive clean detached checkout /private/tmp/wtk-panfeng-recovery.hB6xLZ/WTK verified at exact Main a381293b. Frozen STOP tree is untouched; patch SHA256 b2e0553c442d4ed75f6d1a384996b35a52210ddfc4299e376bd59c30e738a3d5 verified. Five actual failures and two setup failures remain. No source edits or tests begun. Awaiting ACK_VERIFIED before bounded port and one authorized focused verification.
