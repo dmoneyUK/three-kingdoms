@@ -16,6 +16,7 @@ import { isLocalComposureRead, isLocalComposureSuccessor, isLocalComposureTurnRe
 import { isLocalGanglieRead, isLocalGanglieSuccessor, localGangliePostIntent } from "./local-room-read-capability";
 import { isLocalCommittedLossWindow, isLocalCommittedLossSuccessor, localCommittedLossPostIntent } from "./local-room-read-capability";
 import { isLocalTriumphantRead, isLocalTriumphantPostHint, isLocalTriumphantSuccessor } from "./local-room-read-capability";
+import { isLocalSelfSacrificeRead, localSelfSacrificePostIntent, isLocalSelfSacrificePending, isLocalSelfSacrificeSuccessor } from "./local-room-read-capability";
 import { isLocalRetaliationRead, isLocalRetaliationSuccessor, localRetaliationPostIntent, type LocalRetaliationReadIntent } from "./local-room-read-capability";
 import { resolveTestControllerHeroViewer, RoomCommandGateway, type RoomSessionView, type TestControllerHeroViewerReturn } from "./room-command-gateway";
 import { RoomSessionStore, useRoomActionClock, type RoomActionClock } from "./room-session-store";
@@ -68,6 +69,7 @@ type RoomEntrySession = {
 type OrdinaryDiscardRead = { roomCode: string; viewerId: string; epoch: number; instance: string; turnEpoch: number };
 type CommittedLossRead = { roomCode: string; viewerId: string; epoch: number; instance: string; revision: string; intent: NonNullable<ReturnType<typeof localCommittedLossPostIntent>> };
 type TriumphantRead = Omit<CommittedLossRead, "intent">;
+type SelfSacrificeRead = TriumphantRead & { room: Room };
 type RetaliationRead = { roomCode: string; viewerId: string; epoch: number; instance: string; revision: string; intent: LocalRetaliationReadIntent };
 
 function createOrdinaryDiscardReadScope() {
@@ -86,6 +88,21 @@ function createCommittedLossReadScope() {
 function createTriumphantReadScope() {
   let scope: TriumphantRead | null = null;
   return { get: () => scope, set: (next: TriumphantRead | null) => { scope = next; } };
+}
+
+function createSelfSacrificeReadScope() {
+  let scope: SelfSacrificeRead | null = null;
+  return { get: () => scope, set: (next: SelfSacrificeRead | null) => { scope = next; } };
+}
+
+function selfSacrificeReadIntent(scope: SelfSacrificeRead | null, pair: ReturnType<RoomSessionStore["getPairedSnapshot"]>,
+  view: RoomSessionView, candidate: Room) {
+  if (!scope || pair.room !== scope.room || !view.active || view.roomCode !== scope.roomCode
+    || view.viewerId !== scope.viewerId || view.epoch !== scope.epoch || view.instance !== scope.instance
+    || pair.sessionView.epoch !== view.epoch || pair.sessionView.instance !== view.instance
+    || pair.sessionView.viewerId !== view.viewerId || pair.room.actionRevision !== scope.revision
+    || pair.room.code !== scope.roomCode || pair.room.meId !== scope.viewerId) return null;
+  return localSelfSacrificePostIntent(pair.room, candidate, "trigger", "huang_gai_kurou");
 }
 
 function createRetaliationReadScope() {
@@ -145,6 +162,7 @@ export function useRoomEntrySession(): RoomEntrySession {
   const [retaliationRead] = useState(createRetaliationReadScope);
   const [committedLossRead] = useState(createCommittedLossReadScope);
   const [triumphantRead] = useState(createTriumphantReadScope);
+  const [selfSacrificeRead] = useState(createSelfSacrificeReadScope);
   const lastPublicCounterReadIdentity = useRef<string | null>(null);
   const pendingTestViewerFocusIdRef = useRef<string | null>(null);
   const automaticHeroViewerReturnRef = useRef<TestControllerHeroViewerReturn | null>(null);
@@ -216,7 +234,30 @@ export function useRoomEntrySession(): RoomEntrySession {
           && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
           && pair.sessionView.viewerId === view.viewerId && isLocalGanglieSuccessor(current, candidate, intent));
       },
-      allowLegacyRetaliationRead: (candidate) => isLocalRetaliationRead(candidate ?? null) || isLocalCommittedLossWindow(candidate ?? null) || isLocalTriumphantRead(candidate ?? null),
+      allowLegacyRetaliationRead: (candidate) => isLocalRetaliationRead(candidate ?? null) || isLocalCommittedLossWindow(candidate ?? null)
+        || isLocalTriumphantRead(candidate ?? null) || isLocalSelfSacrificeRead(candidate ?? null),
+      canRefreshLocalSelfSacrificeFromPost: (current, view, action, provider) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        if (!isLocalSelfSacrificeRead(current) || action !== "trigger" || provider !== "huang_gai_kurou"
+          || !current.actionRevision || !view.active || !view.instance || view.roomCode !== current.code
+          || view.viewerId !== current.meId || pair.room !== current || pair.sessionView.epoch !== view.epoch
+          || pair.sessionView.instance !== view.instance || pair.sessionView.viewerId !== view.viewerId) return false;
+        // The POST may project the host. Only the scoped viewer's fresh GET can supply proof.
+        selfSacrificeRead.set({ roomCode: current.code, viewerId: current.meId, epoch: view.epoch, instance: view.instance,
+          revision: current.actionRevision, room: current });
+        return true;
+      },
+      canWaitForLocalSelfSacrificeRead: (candidate, view) => {
+        const scope = selfSacrificeRead.get(), pair = roomSessionStore.getPairedSnapshot();
+        const intent = selfSacrificeReadIntent(scope, pair, view, candidate);
+        return Boolean(scope && intent && isLocalSelfSacrificePending(scope.room, candidate, intent));
+      },
+      validateLocalSelfSacrificeResult: (candidate, view) => {
+        const scope = selfSacrificeRead.get();
+        if (!scope) return null;
+        const intent = selfSacrificeReadIntent(scope, roomSessionStore.getPairedSnapshot(), view, candidate);
+        return Boolean(intent && isLocalSelfSacrificeSuccessor(scope.room, candidate, intent));
+      },
       validateLocalTriumphantResult: (candidate, view) => {
         const scope = triumphantRead.get();
         if (!scope) return null;
@@ -496,6 +537,7 @@ export function useRoomEntrySession(): RoomEntrySession {
         retaliationRead.set(null);
         committedLossRead.set(null);
         triumphantRead.set(null);
+        selfSacrificeRead.set(null);
         latestTurnPresentationScope.current = null;
         roomRef.current = null;
         if (view.instance !== null && view.instance !== previous.instance) {
@@ -515,6 +557,7 @@ export function useRoomEntrySession(): RoomEntrySession {
         if (retaliationRead.get() && nextRoom.actionRevision !== retaliationRead.get()?.revision) retaliationRead.set(null);
         if (committedLossRead.get() && nextRoom.actionRevision !== committedLossRead.get()?.revision) committedLossRead.set(null);
         if (triumphantRead.get() && nextRoom.actionRevision !== triumphantRead.get()?.revision) triumphantRead.set(null);
+        if (selfSacrificeRead.get() && nextRoom.actionRevision !== selfSacrificeRead.get()?.revision) selfSacrificeRead.set(null);
         const discard = ordinaryDiscardRead.get();
         if (discard && (nextRoom.status !== "playing" || (nextRoom.publicPresentationTurn?.epoch ?? -1) > discard.turnEpoch)) {
           ordinaryDiscardRead.set(null);
@@ -555,7 +598,7 @@ export function useRoomEntrySession(): RoomEntrySession {
         ) as Record<string, unknown>);
       },
     });
-  }, [gateway, acceptPublicPresentationTurn, ordinaryDiscardRead, retaliationRead, committedLossRead, triumphantRead, roomSessionStore]);
+  }, [gateway, acceptPublicPresentationTurn, ordinaryDiscardRead, retaliationRead, committedLossRead, triumphantRead, selfSacrificeRead, roomSessionStore]);
 
   const fetchRoom = useCallback((options: { viewerId?: string | null; forceFresh?: boolean; reason?: string } = {}) => gateway.refresh(options), [gateway]);
 
