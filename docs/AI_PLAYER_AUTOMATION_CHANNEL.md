@@ -7847,3 +7847,12 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03F2C-OATH-ORIGIN-ORDINARY-READ
 - source_sha: 62632a594cd397208dce015d2cad08ce7e5d803b
 - payload: Begin only the Architect-reviewed ordinary GET binding correction and one changed original focused as specified in APC-000670. Preserve the exact privacy and ACK fences. Stop and retain counts if the focused fails.
+
+### APC-000674
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_AXE_FIXTURE
+- kind: TASK_AVAILABLE
+- task_id: FND-PORT-03F2A-JIANXIONG
+- source_sha: 9426aec1a0cf6e7cd8e57688cec36e314244276e
+- payload: Implement the next independent ordinary Human/Test Cao Cao Jianxiong outcome under X §9, based on the Architect's bounded source review. Create a new clean isolated tree on the exact Main. Preserve the completed Oath and 04B2 trees and the pending #252 PR. Use real non-dying single physical Attack damage, the actual unique discard card and original root/causal/damage fact. Add only the strict protected W09 offer/choice and existing continuation/receipt/ACK coverage needed for accept or decline. Require global physical uniqueness and move the card once to the owner's hand on apply, with public generic result and owner-private arrival; decline moves no card. Preserve all CAS, S/P, privacy, replay and conservation fences. Do not use legacy naked writes or extend to converted, borrowed, group-held, dying or nested cases. Verify exact code dependencies with the existing Guo Jia/Triumphant path, retaining their narrower checks. One focused protected BDD based on the existing Treachery scenario, no new matrix or full suite. Record prior related failure counts, exact command and expected observation before running. Stop at the existing failure limit, preserve logs and own Handover. No shared CI edits, source push, migration, deployment or hosted gameplay. Return matching ACK before editing.
