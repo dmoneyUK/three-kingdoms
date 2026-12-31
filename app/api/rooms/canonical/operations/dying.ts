@@ -78,7 +78,60 @@ function provenFanjianDamage(snapshot: Pick<CanonicalSnapshot, "room" | "players
   } catch { return false; }
 }
 
+/** A self HP loss is not damage. The original Attack and the committed skill
+ * outcome must both belong to this exact dying frame before it can resume. */
+function panFengLossPending(snapshot: Pick<CanonicalSnapshot, "room" | "players">, pending: DyingPending, shared: boolean) {
+  const { room, players } = snapshot;
+  const owner = players.find(p => p.id === pending.targetId);
+  if (!owner || owner.hero !== "pan-feng" || owner.alive !== 1 || owner.seat !== room.turn_seat
+    || pending.sourceId !== null || pending.actorId !== owner.id || pending.resumePlayerId !== owner.id
+    || pending.origin || pending.borrowedSwordOrigin || pending.resumePending || pending.resumeTrigger || pending.resumeEffect
+    || !shared && pending.sharedRescue || !pending.rootEventId || !pending.causal
+    || !["play", "play-struck"].includes(pending.resumePhase ?? "")
+    || pending.remainingIds.some(id => !players.some(p => p.id === id && p.alive === 1))
+    || new Set([pending.actorId, ...pending.remainingIds]).size !== 1 + pending.remainingIds.length) return false;
+  const envelope = parseCausalEnvelope(room.causal_envelope_json), frame = envelope?.frames[0];
+  if (!envelope || envelope.frames.length !== 1 || !frame || frame.parentFrameId != null
+    || envelope.interactionId !== pending.causal.interactionId || envelope.activeFrameId !== pending.causal.frameId
+    || envelope.checkpoint.frameId !== frame.frameId || envelope.checkpoint.stage !== "DYING"
+    || frame.frameId !== pending.causal.frameId || frame.origin.originSourceId !== owner.id
+    || frame.origin.originEffect !== "card" || frame.origin.originalTargetIds.length !== 1
+    || frame.origin.originalTargetIds[0] === owner.id || frame.current.currentSourceId !== null
+    || frame.current.currentEffect !== "pan_feng_axe_of_insanity" || frame.current.currentTargetIds.length !== 1
+    || frame.current.currentTargetIds[0] !== owner.id || frame.current.resolvingPlayerId !== null) return false;
+  const victim = players.find(p => p.id === frame.origin.originalTargetIds[0] && p.alive === 1);
+  if (!victim) return false;
+  try {
+    const lines: unknown = JSON.parse(room.log_json ?? "[]"), discard: unknown = JSON.parse(room.discard_json ?? "[]");
+    const state = object(JSON.parse(room.skill_state_json ?? "{}"));
+    if (!Array.isArray(lines) || !Array.isArray(discard) || state?.axeOfInsanityUsed !== true) return false;
+    const events = lines.flatMap((line: unknown) => {
+      if (typeof line !== "string" || !/^@(event|card):/.test(line)) return [];
+      try { const value = object(JSON.parse(line.slice(line.indexOf(":") + 1))); return value ? [value] : []; }
+      catch { return []; }
+    });
+    const roots = events.filter(e => e.id === pending.rootEventId), root = roots[0], card = object(root?.card);
+    if (roots.length !== 1 || root?.action !== "play" || root.presentation === false || root.player !== owner.name
+      || root.target !== victim.name || card?.kind !== "Attack" || typeof card.id !== "string"
+      || discard.filter(c => object(c)?.id === card.id && object(c)?.kind === card.kind
+        && object(c)?.suit === card.suit && object(c)?.rank === card.rank).length !== 1) return false;
+    const facts = events.map(e => object(e.publicFact)).filter(f => f?.rootEventId === pending.rootEventId
+      && f.interactionId === pending.causal?.interactionId && f.frameId === pending.causal?.frameId
+      && f.actorId === owner.id && object(f.committedIdentity)?.rootFrameId === frame.frameId
+      && f.semantics === "PROVEN" && f.visibility === "PUBLIC");
+    const damage = facts.filter(f => f?.category === "DAMAGE_APPLIED" && f.amount === 1
+      && Array.isArray(f.affectedPlayerIds) && f.affectedPlayerIds.length === 1 && f.affectedPlayerIds[0] === victim.id);
+    const loss = facts.filter(f => f?.category === "SKILL_USED" && f.label === "Axe of Insanity");
+    const changes = object(loss[0]?.committedOutcome)?.changes;
+    return damage.length === 1 && loss.length === 1 && Array.isArray(changes) && changes.length === 1
+      && object(changes[0])?.kind === "HP_LOST_TO_EFFECT" && object(changes[0])?.playerId === owner.id
+      && object(changes[0])?.amount === 1;
+  } catch { return false; }
+}
+
+
 function directPending(snapshot: Pick<CanonicalSnapshot, "room" | "players">, pending: DyingPending, shared = false) {
+  if (pending.hpLossCause === "pan_feng_axe_of_insanity") return panFengLossPending(snapshot, pending, shared);
   if (pending.resumeEffect) return shared && isCanonicalSelfSacrificeDying(snapshot, pending);
   if (pending.resumeTrigger?.resumeTurnEnd) return dauntlessPending(snapshot, pending, shared);
   if (pending.resumeTrigger?.resolvedEffectIds?.includes("xiahou_dun_ganglie")) return shared && isCanonicalGanglieDying(snapshot, pending);

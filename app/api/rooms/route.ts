@@ -62,7 +62,7 @@ import { incrementBotRuntimeCounter } from "../../../worker/bot-runtime-counters
 import { canonicalPendingTimerDescriptor } from "../../../worker/bot-obligation";
 import { bootstrapCanonicalLocalLobby, executeCanonicalLobbyOperation } from "./canonical/lobby";
 import { executeCanonicalHeroStart, executeCanonicalHeroChoice, executeCanonicalInitialDeal } from "./canonical/hero";
-import { executeCanonicalDrawTransition } from "./canonical/draw";
+import { executeCanonicalDrawTransition, type CanonicalDrawRejection } from "./canonical/draw";
 import { executeCanonicalPlayTransition } from "./canonical/play";
 import { readCanonicalRecovery, readCanonicalRecoveryChoice, planCanonicalRecoveryTraversal, canonicalRecoveryAuthority, suspendCanonicalRecovery } from "./canonical/operations/recovery";
 import { readCanonicalOathWindow, readCanonicalOathHandLoss } from "./canonical/operations/oath";
@@ -3480,7 +3480,7 @@ async function commitCanonicalStratagemContinue(actor: PlayerRow, players: Playe
 }
 
 /** Resolves only the normal Draw Phase draw; card effects use their own paths. */
-async function resolveNormalDrawPhase(room: RoomRow, target: PlayerRow, resumePhase: string, additionalCards: number, deck: Card[], discard: Card[], log: string[], writes: D1PreparedStatement[] = [], publicDrawSkill?: { label: string; amount: number; baseline: number }, canonicalActor?: { principal: BotActionPrincipal | null; skillStateJson?: string | null; drawModifier?: CanonicalW04TransitionInput["drawModifier"]; onBlocked?: (status: 409 | 503) => void }) {
+async function resolveNormalDrawPhase(room: RoomRow, target: PlayerRow, resumePhase: string, additionalCards: number, deck: Card[], discard: Card[], log: string[], writes: D1PreparedStatement[] = [], publicDrawSkill?: { label: string; amount: number; baseline: number }, canonicalActor?: { principal: BotActionPrincipal | null; skillStateJson?: string | null; drawModifier?: CanonicalW04TransitionInput["drawModifier"]; onBlocked?: (status: 409 | 503, reason: CanonicalDrawRejection) => void }) {
   const flags = drawPhaseFlags(resumePhase);
   let drawnCards: Card[] = [];
   let normalDrawEventId: string | undefined;
@@ -3548,7 +3548,7 @@ async function resolveNormalDrawPhase(room: RoomRow, target: PlayerRow, resumePh
         : [{ playerId: target.id, handJson: JSON.stringify([...parse<Card[]>(target.hand_json, []), ...drawnCards]) }],
     });
     if (committed.kind === "blocked") {
-      canonicalActor.onBlocked?.(committed.status);
+      canonicalActor.onBlocked?.(committed.status, committed.reason);
       return null;
     }
     return drawnCards;
@@ -3635,7 +3635,7 @@ async function resolveDrawPhaseReplacement(room: RoomRow, target: PlayerRow, tar
 }
 
 /** Opens optional Draw Phase capabilities after all required Judgements finish. */
-async function beginDrawPhaseDecision(room: RoomRow, target: PlayerRow, resumePhase: string, deck: Card[], discard: Card[], log: string[], additionalCards = 0, writes: D1PreparedStatement[] = [], players: PlayerRow[] = [], canonicalPrincipal?: BotActionPrincipal | null, onNormalDrawBlocked?: (status: 409 | 503) => void) {
+async function beginDrawPhaseDecision(room: RoomRow, target: PlayerRow, resumePhase: string, deck: Card[], discard: Card[], log: string[], additionalCards = 0, writes: D1PreparedStatement[] = [], players: PlayerRow[] = [], canonicalPrincipal?: BotActionPrincipal | null, onNormalDrawBlocked?: (status: 409 | 503, reason: CanonicalDrawRejection) => void) {
   const flags = drawPhaseFlags(resumePhase);
   if (room.write_protocol === 1 && (canonicalPrincipal === undefined || writes.length > 0)) return null;
   const options = flags.skipDraw ? [] : getTriggeredEffects(drawPhaseTriggerContext(target, players));
@@ -3663,6 +3663,7 @@ async function beginDrawPhaseDecision(room: RoomRow, target: PlayerRow, resumePh
       transition: "draw_open", resumePhase, additionalCards, phase: "response", pending,
       turnSeat: room.turn_seat ?? target.seat, deck, discard, log: presentation.log,
     });
+    if (committed.kind === "blocked") onNormalDrawBlocked?.(503, committed.reason);
     return committed.kind === "committed" ? [] : null;
   }
   await db().batch([
@@ -8594,7 +8595,7 @@ export function buildCanonicalDying(snapshot: CanonicalSnapshot, command: DyingC
     if (!window) return false;
     window.windowId = id(14);
     const envelope = causalEnvelopeAtStage(r, dying.causal, "DYING", { currentSourceId: dying.sourceId,
-      currentEffect: dying.resumeEffect?.publicOutcome?.skillLabel === "Self Sacrifice" ? "Self Sacrifice" : dying.origin ?? "damage",
+      currentEffect: dying.hpLossCause ?? (dying.resumeEffect?.publicOutcome?.skillLabel === "Self Sacrifice" ? "Self Sacrifice" : dying.origin ?? "damage"),
       currentTargetIds: [dying.targetId], resolvingPlayerId: null }, id(15));
     if (dying.causal && !envelope) return false;
     phase = "dying"; pendingJson = serializePending(window);
@@ -8738,7 +8739,11 @@ export function buildCanonicalDying(snapshot: CanonicalSnapshot, command: DyingC
       attack.physicalSuit, skill, true, recoverable);
     const ganglie = !borrowed && damageCards.length === 1 && !isDying(hp) && target.hero === "xiahou-dun"
       && postOptions.length === 1 && postOptions[0]?.effectId === "xiahou_dun_ganglie";
-    if (amount !== 1 || damageTriggerOptions(source, target).length || postOptions.length && !ganglie) return null;
+    const panFeng = !borrowed && !redirected && damageCards.length === 1 && !isDying(hp)
+      && source.hero === "pan-feng" && source.hp !== null && Number.isSafeInteger(source.hp) && source.hp > 0
+      && postOptions.length === 1 && postOptions[0]?.effectId === "pan_feng_axe_of_insanity";
+    if (panFeng && !attack.causal) return null;
+    if (amount !== 1 || damageTriggerOptions(source, target).length || postOptions.length && !ganglie && !panFeng) return null;
     const fact = publicFactFor(attack.causal, "DAMAGE_APPLIED", { rootEventId: root.rootEventId, actorId: source.id,
       affectedPlayerIds: [target.id], label: "Attack", amount, outcomeLabel: "lost 1 HP to damage",
       effect: { kind: "damage_applied" }, committedOutcome: { source: { kind: "damage", label: "Attack", cardKind: "Attack" },
@@ -8749,7 +8754,74 @@ export function buildCanonicalDying(snapshot: CanonicalSnapshot, command: DyingC
       { resolutionId: root.rootResolutionId, actorId: source.id, publicFact: fact }, id(0)).log;
     log = attachAttackHitSettlement(log, root);
     change(target, { hp });
-    if (ganglie && attack.causal) {
+    if (panFeng && attack.causal) {
+      // Axe is mandatory and belongs to the actual Attack source. Resolve its
+      // consequence with the paid damage, not as a second damage event.
+      const draws = hp < source.hp!;
+      let openedDying = false;
+      const context = damageSufferedTriggerContext(source, { ...target, hp }, amount, undefined, damageCards,
+        "attack", attack.physicalSuit, skill, true, recoverable);
+      const execution = resolveTriggeredEffect("pan_feng_axe_of_insanity", context, {});
+      if (!execution || execution.stateUpdate?.key !== "axeOfInsanityUsed" || execution.stateUpdate.value !== true
+        || (draws ? execution.outcome.kind !== "draw_cards" || execution.outcome.amount !== 2
+          : execution.outcome.kind !== "lose_hp" || execution.outcome.playerId !== source.id || execution.outcome.amount !== 1)) return null;
+      // The old Dodge response is settled. A lethal HP loss may open a new
+      // dying window below; otherwise resume the original Play Phase.
+      pendingJson = null;
+      skillStateJson = JSON.stringify({ ...skill, axeOfInsanityUsed: true });
+      const drawn: Card[] = [];
+      const nextDeck = [...parse<Card[]>(room.deck_json, [])], nextDiscard = [...discard];
+      if (draws) {
+        let randomState = Number.parseInt(command.seed.slice(0, 8), 16) >>> 0;
+        const random = () => { randomState = (Math.imul(randomState, 1664525) + 1013904223) >>> 0; return randomState / 0x100000000; };
+        while (drawn.length < 2) {
+          if (!nextDeck.length) {
+            if (!nextDiscard.length) break;
+            nextDeck.push(...shuffle(nextDiscard, random)); nextDiscard.length = 0;
+            log = addLogWithId(log, "The discard pile is shuffled into a new draw deck.", undefined, undefined, id(4)).log;
+          }
+          drawn.push(nextDeck.shift()!);
+        }
+        deckJson = JSON.stringify(nextDeck); discardJson = JSON.stringify(nextDiscard);
+      }
+      const outcome = draws ? drawn.length ? [{ kind: "CARD_DRAWN" as const, playerId: source.id, amount: drawn.length,
+        fromZone: "DECK" as const, toZone: "HAND" as const }] : []
+        : [{ kind: "HP_LOST_TO_EFFECT" as const, playerId: source.id, amount: 1 }];
+      const skillFact = publicFactFor(attack.causal, "SKILL_USED", { rootEventId: root.rootEventId,
+        actorId: source.id, affectedPlayerIds: [source.id], label: "Axe of Insanity",
+        outcomeLabel: draws ? drawn.length ? `drew ${drawn.length} cards` : "used a draw effect; no cards were drawn" : "lost 1 HP to an effect",
+        effect: { kind: draws ? "draw_cards" : "lose_hp" }, ...(outcome.length ? { committedOutcome: {
+          source: { kind: "skill", label: "Axe of Insanity" }, changes: outcome } } : {}) },
+      parseCausalEnvelope(room.causal_envelope_json), publicIdentityFromCommittedRoot(log, root.rootEventId, attack.causal));
+      if (!skillFact?.committedIdentity || outcome.length && !skillFact.committedOutcome) return null;
+      log = addLogWithId(log, draws ? `${source.name} activates Axe of Insanity and draws ${drawn.length} cards.`
+        : `${source.name} activates Axe of Insanity and loses 1 HP.`, undefined,
+      { actorId: source.id, resolutionId: root.rootResolutionId, publicFact: skillFact, importance: "essential", finalResult: true }, id(1)).log;
+      if (draws) {
+        for (const [index, drawnCard] of drawn.entries()) log = addPrivateHandArrivalEvent(log, source, drawnCard,
+          { sourceZone: "deck", rootEventId: root.rootEventId, rootResolutionId: root.rootResolutionId,
+            interactionId: attack.causal.interactionId, frameId: attack.causal.frameId },
+          { action: "draw", eventId: id(2 + index), committedAt: command.now });
+        if (drawn.length) change(source, { handJson: JSON.stringify([...parse<Card[]>(source.hand_json, []), ...drawn]) });
+      } else {
+        const sourceHp = Math.max(0, source.hp! - 1);
+        change(source, { hp: sourceHp });
+        if (isDying(sourceHp)) {
+          const updated = rows.map(p => p.id === source.id ? { ...p, hp: sourceHp } : p.id === target.id ? { ...p, hp } : p);
+          const base: DyingPending = { kind: "dying", sourceId: null, targetId: source.id, actorId: source.id,
+            remainingIds: [], deadline: 0, resumePlayerId: source.id, resumePhase: attack.resumePhase,
+            rootEventId: root.rootEventId, hpLossCause: "pan_feng_axe_of_insanity", causal: attack.causal,
+            reason: `Decide whether to give Peach to ${source.name}` };
+          if (!openDyingWindow(base, updated)) return null;
+          openedDying = true;
+          const projected = { ...snapshot, players: updated, room: { ...room, phase, pending_json: pendingJson,
+            skill_state_json: skillStateJson, log_json: JSON.stringify(log), causal_envelope_json: causalJson } };
+          if (!readCanonicalDyingWindowEvidence({ room: projected.room, players: updated, control: protocol.control,
+            hasWork: false, hasScheduler: false, hasScratch: false })) return null;
+        }
+      }
+      if (!openedDying) { phase = attack.resumePhase!; pendingJson = null; causalJson = null; }
+    } else if (ganglie && attack.causal) {
       const updated = rows.map(player => player.id === target.id ? { ...player, hp } : player);
       const damage: DamageSufferedTriggerContinuation = { kind: "damage_suffered_event", sourceId: source.id,
         targetId: target.id, amount, damagePointIndex: 0, damagePointCount: amount, resumePhase: attack.resumePhase!,
@@ -16681,6 +16753,35 @@ async function readBotControllerSnapshotFromRows(
 const LOCAL_CANONICAL_CREATE_ROUTE_CONTEXT = Object.freeze({ kind: "local-canonical-create" });
 const LOCAL_CANONICAL_CREATE_TIMES = new WeakMap<object, number | null>([[LOCAL_CANONICAL_CREATE_ROUTE_CONTEXT, null]]);
 
+/** Read-only, bounded evidence for an explicitly opted-in local test failure. */
+async function localCanonicalDrawEvidence(request: Request, roomId: string, reason: CanonicalDrawRejection | "planner") {
+  const url = new URL(request.url);
+  if ((env as typeof env & { WTK_TEST_CAPABILITIES?: string }).WTK_TEST_CAPABILITIES !== "1"
+    || url.protocol !== "http:" || !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+    || request.headers.get("x-wtk-test-canonical-draw-evidence") !== "1") return null;
+  try {
+    const row = await env.DB.prepare(`SELECT scheduling_revision AS s, projection_revision AS p,
+      reserved_high AS reserved, sealed_through AS sealed, acked_through AS acked,
+      (SELECT sequence FROM canonical_write_permit WHERE room_uuid = c.room_uuid ORDER BY sequence DESC LIMIT 1) AS seq,
+      (SELECT operation_kind FROM canonical_write_permit WHERE room_uuid = c.room_uuid ORDER BY sequence DESC LIMIT 1) AS kind,
+      (SELECT state FROM canonical_write_permit WHERE room_uuid = c.room_uuid ORDER BY sequence DESC LIMIT 1) AS state
+      FROM canonical_room_control AS c WHERE room_uuid = ?`).bind(roomId).first<{
+        s: number; p: number; reserved: number; sealed: number; acked: number;
+        seq: number | null; kind: string | null; state: string | null;
+      }>();
+    const counter = (value: unknown) => Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : null;
+    const kinds = ["f1.w04.transition", "f1.w05.play", "f1.w11.damage", "f1.w12.dying", "f1.w12.continue",
+      "f1.w13.turn_end", "f1.w13.discard_open", "f1.w13.discard_commit", "f1.w13.handoff_wait",
+      "f1.w13.handoff_due", "f1.w13.handoff_advance", "f1.w13.turn_reaction"];
+    return { reason, watermarks: row ? { s: counter(row.s), p: counter(row.p), reserved: counter(row.reserved),
+      sealed: counter(row.sealed), acked: counter(row.acked) } : null,
+      lastPermit: row?.seq != null ? { sequence: counter(row.seq), kind: kinds.includes(row.kind ?? "") ? row.kind : "other",
+        state: ["registered", "committed", "no_effect", "sealed_uncommitted"].includes(row.state ?? "") ? row.state : "other" } : null };
+  } catch {
+    return { reason, watermarks: null, lastPermit: null };
+  }
+}
+
 async function postRoomCore(request: Request, routeContext?: unknown) {
   const localCreateTime = routeContext && typeof routeContext === "object"
     ? LOCAL_CANONICAL_CREATE_TIMES.get(routeContext) : undefined;
@@ -22030,10 +22131,16 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         const delayedDrawn = await beginDelayedJudgement(drawRoom, me, players, selectedDelayed.delayed, selectedDelayed.remaining, deck, discard, log, drawPhase, [db.prepare("UPDATE players SET judgement_json = ? WHERE id = ?").bind(JSON.stringify(selectedDelayed.remaining), me.id)]);
         return json({ room: await roomState(code, token), ...(delayedDrawn?.length ? { drawnCards: delayedDrawn } : {}) });
       }
-      const normalDrawFailure: { status: 409 | 503 } = { status: 503 };
+      const normalDrawFailure: { status: 409 | 503; reason: CanonicalDrawRejection | "planner" } = { status: 503, reason: "planner" };
       const settled = await beginDrawPhaseDecision(drawRoom, me, drawPhase, deck, discard, log, 0, [], players,
-        protectedRoom ? internalBot : undefined, protectedRoom ? (status) => { normalDrawFailure.status = status; } : undefined);
-      if (protectedRoom && settled === null) return json({ error: "The protected Draw Phase could not be committed safely." }, normalDrawFailure.status);
+        protectedRoom ? internalBot : undefined, protectedRoom ? (status, reason) => {
+          normalDrawFailure.status = status; normalDrawFailure.reason = reason;
+        } : undefined);
+      if (protectedRoom && settled === null) {
+        const evidence = await localCanonicalDrawEvidence(request, liveRoom.id, normalDrawFailure.reason);
+        return json({ error: "The protected Draw Phase could not be committed safely.",
+          ...(evidence ? { localDrawEvidence: evidence } : {}) }, normalDrawFailure.status);
+      }
       drawnCards = settled ?? [];
       if (protectedRoom && botContext) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       if (drawCheckpoint) recordCanonicalBotCommit(botContext, room.id, "checkpoint", { kind: "checkpoint", id: drawCheckpoint.id });

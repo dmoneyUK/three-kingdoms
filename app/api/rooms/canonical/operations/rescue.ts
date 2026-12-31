@@ -160,7 +160,7 @@ export function buildCanonicalRescuePlan(snapshot: CanonicalSnapshot, input: Can
     if (!envelope || !frame || envelope.interactionId !== dying.causal.interactionId
       || envelope.activeFrameId !== frame.frameId || envelope.checkpoint.frameId !== frame.frameId
       || envelope.checkpoint.stage !== "DYING" || frame.current.currentSourceId !== dying.sourceId
-      || frame.current.currentEffect !== (selfSacrificeDying ? "Self Sacrifice" : dying.origin ?? "damage") || frame.current.resolvingPlayerId !== null
+      || frame.current.currentEffect !== (dying.hpLossCause ?? (selfSacrificeDying ? "Self Sacrifice" : dying.origin ?? "damage")) || frame.current.resolvingPlayerId !== null
       || !same(frame.current.currentTargetIds, [dying.targetId])) return null;
   }
 
@@ -241,7 +241,7 @@ export function buildCanonicalRescuePlan(snapshot: CanonicalSnapshot, input: Can
     const changes = actor.id === target.id
       ? [playerChange(target, { hp: nextHp, alive: 1, handJson })]
       : [playerChange(actor, { handJson }), playerChange(target, { hp: nextHp, alive: 1 })];
-    const resumePending: DyingPending = { ...(dying.origin === "borrowed_sword" || ganglieDying || selfSacrificeDying ? dying : response), deadline: 0,
+    const resumePending: DyingPending = { ...(dying.origin === "borrowed_sword" || dying.hpLossCause === "pan_feng_axe_of_insanity" || ganglieDying || selfSacrificeDying ? dying : response), deadline: 0,
       sharedRescue: { round: window.round, responseEventId: ids.peach } };
     return { ...base, kind: "peach", actorId: actor.id, targetId: target.id, card, firstAid, deliverance, ids,
       recovery: { playerId: target.id, amountRecovered: recovered, sourceId: actor.id, reason: "peach_rescue",
