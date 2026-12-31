@@ -4,17 +4,17 @@
 
 ## 0. Current entry, ownership and precedence
 
-### Manager current execution view — 2026-12-30
+### Manager current execution view — 2026-12-31
 
 This is the current UX execution view. Agent evidence remains in each Agent's own handover. The [AI Manager handover](AI_PLAYER_MANAGER_HANDOVER.md) owns AI assignments. This view grants no additional scope.
 
 | Owner | Last assignment and actual state | Next responsibility |
 | --- | --- | --- |
-| UX3 Manager | [#245](https://github.com/dmoneyUK/three-kingdoms/pull/245) Huang Gai merged at 8cdda861 after exact head 4e03a236 passed Lint, both API jobs, API aggregate and Browser. [Main run 52865495977](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52865495977) is pending. [#231](https://github.com/dmoneyUK/three-kingdoms/pull/231) DrawTwo diagnostics merged at 3481ff3a; the historical cause remains unproven. | Integrate #213 Cavalry on the current Main. The reviewed combined focused run passed 4/4 at 077aebaf, log 5e74f864. Preserve #236/#237 and the accepted AI fixture. |
-| UX3 Coding Agent 1 | **DELIVERED_LOCAL.** #213 Cavalry transplant source b9a9b6be on 4e03a236; four existing focused cases passed once at 077aebaf. No new Worker or Browser evidence. | Manager owns the PR update. Preserve historical #184/#213 failure and repair counts. |
-| UX3 Coding Agent 2 | **ACTIVE, isolated static preparation.** #226 lethal Ganglie to the existing protected dying window, based on the frozen #213 candidate. #221 mounted Oath remains stopped after three failures/two repairs and one separate diagnostic failure. | Prepare only the same-root clocked successor and bounded existing rescue path; no tests or shared ref changes until review. |
-| UX3 Architect | **Read-only review complete.** #226 has a protected producer; #237 covers nonlethal only. #221 diagnostic did not reach an Oath POST; its reader cause remains unknown. | Review concrete failures or interface conflicts when needed. |
-| AI Manager | #242 Main run 52860613705 failed on the Deflection source-at-seat-zero fixture. AI owns the scoped fixture correction. #241 shared CI split merged at ed84f7b7. | Track the normal correction and Main CI/CD; no manual deployment or waived checks. |
+| UX3 Manager | [#213](https://github.com/dmoneyUK/three-kingdoms/pull/213) Cavalry merged at 8a15fbf5. [Main run 52897912672](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52897912672) completed successfully, including deploy and production smoke. [#245](https://github.com/dmoneyUK/three-kingdoms/pull/245) merged at 8cdda861 and its Main run passed. | Integrate the reviewed #226 lethal Ganglie candidate on current Main through normal required CI. Preserve #236, #237 and #213. |
+| UX3 Coding Agent 1 | **ACTIVE, isolated #221 mounted Oath test readiness.** The persisted diagnostic proved the click reached the commit gate and was blocked by two presentation obligations. The original 3 failures and 2 repairs plus 3 diagnostic failures remain recorded. | Await Manager review of the test-only readiness candidate. Do not bypass the gate or repeat the click. |
+| UX3 Coding Agent 2 | **DELIVERED_LOCAL.** #226 lethal Ganglie source 25cf4b8a, original focused 1/1 and one protected Worker/D1 rescue witness 1/1. Worker log SHA256 9f04da5b1ba88fa899f767fda858431a9c9fd92f0161014e2f2d13a8b961ef5a. The witness did not cover the defeat branch. | Manager owns scoped integration and exact-head CI. No mounted Browser acceptance is claimed. |
+| UX3 Architect | **Read-only review complete.** #221 click-time gate reported pending presentation obligations. The specific obligation owner remains unproven. | Review a concrete mismatch if the bounded readiness correction fails. |
+| AI Manager | [#240](https://github.com/dmoneyUK/three-kingdoms/pull/240) fixture correction merged at c9db9325. [Main run 52897926507](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52897926507) was in progress at review. [#243](https://github.com/dmoneyUK/three-kingdoms/pull/243) bounded C07 diagnostics merged at 751de257. | Track normal Main CI/CD. No manual deployment or waived checks. |
 
 The earlier #184 focused history retains three failures and one unsuccessful repair. #202 synthetic history retains four failures and two unsuccessful repairs. The Second Wind probe retains three failures and two repairs. The #213 focused and Browser histories retain their original failures and repairs. The prior passing local evidence does not clear CI or establish public activation.
 

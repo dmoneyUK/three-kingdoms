@@ -2454,7 +2454,7 @@ function localGanglieWindow(room: Room | null) {
     && scene.decisionActorId === damage.targetId && scene.activeTargetIds.length === 1
     && scene.activeTargetIds[0] === damage.targetId) return { kind: "offer" as const, damage };
   const selection = option.selection;
-  if (room.meId !== damage.sourceId || !room.isMyTurn || (owner.hp ?? 0) <= 1 || option.allowDecline !== false
+  if (room.meId !== damage.sourceId || !room.isMyTurn || option.allowDecline !== false
     || selection?.type !== "choice" || !selection.choices.some((choice) => choice.id === "take_damage")
     || new Set(selection.choices.map((choice) => choice.id)).size !== selection.choices.length
     || selection.choices.some((choice) => choice.id !== "take_damage" && choice.id !== "discard_two")
@@ -2522,10 +2522,8 @@ export function isLocalGanglieSuccessor(current: Room | null, candidate: Room, i
       && scene.activeSourceId === damage.targetId && scene.activeResolverId === damage.sourceId
       && scene.activeTargetIds.length === 1 && scene.activeTargetIds[0] === damage.sourceId && nextOwner.hp === owner.hp);
   }
-  if (before.kind !== "choice" || !["play", "play-struck"].includes(candidate.phase ?? "") || candidate.pending !== null
-    || !candidate.isMyTurn || !candidate.isMyAction || candidate.currentAction?.kind !== "turn"
-    || candidate.currentAction.actorId !== damage.sourceId || !Number.isSafeInteger(owner.hp)
-    || nextOwner.hp !== owner.hp! - 1 || (nextOwner.hp ?? 0) <= 0) return false;
+  if (before.kind !== "choice" || !Number.isSafeInteger(owner.hp) || (owner.hp ?? 0) <= 0
+    || nextOwner.hp !== owner.hp! - 1) return false;
   const facts = uniquePublicFacts(candidate);
   if (!facts) return false;
   const consequences = facts.filter((fact) => {
@@ -2544,7 +2542,25 @@ export function isLocalGanglieSuccessor(current: Room | null, candidate: Room, i
         && event.resolutionId === damage.resolutionId && event.publicFact?.category === "DAMAGE_APPLIED"
         && event.publicFact.committedIdentity?.interactionId === damage.interactionId).length === 1;
   });
-  return consequences.length === 1;
+  if (consequences.length !== 1) return false;
+  if (owner.hp === 1) {
+    // The public damage fact alone does not identify the rescue window's root.
+    // Require the same proven frame and its canonical, viewer-owned window.
+    const window = localDyingSharedWindow(candidate), scene = candidate.presentationSnapshot?.interaction;
+    return Boolean(nextOwner.hp === 0 && candidate.pendingDying?.sourceId === damage.targetId
+      && window?.expiryOwner === "canonical_server_v1" && window.stage === "COLLECTING"
+      && window.requesterId === damage.sourceId && window.targetId === damage.sourceId
+      && candidate.currentAction?.actorId === damage.sourceId
+      && scene?.semantics === "PROVEN" && scene.stage === "DYING"
+      && scene.interactionId === damage.interactionId && scene.rootFrameId === damage.frameId
+      && scene.activeFrameId === damage.frameId && scene.parentFrameId === null
+      && scene.sourceId === damage.sourceId && scene.targetIds.length === 1 && scene.targetIds[0] === damage.targetId
+      && scene.activeSourceId === damage.targetId && scene.activeResolverId === null
+      && scene.activeTargetIds.length === 1 && scene.activeTargetIds[0] === damage.sourceId);
+  }
+  return Boolean(["play", "play-struck"].includes(candidate.phase ?? "") && candidate.pending === null
+    && candidate.isMyTurn && candidate.isMyAction && candidate.currentAction?.kind === "turn"
+    && candidate.currentAction.actorId === damage.sourceId && (nextOwner.hp ?? 0) > 0);
 }
 
 /** The current viewer's lawful ordinary discard, used only to request a local coherent read. */

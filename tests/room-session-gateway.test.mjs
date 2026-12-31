@@ -3730,6 +3730,34 @@ test("local damage reactions publish only proven clocked outcomes", async () => 
     assert.equal(isLocalGanglieSuccessor(ownChoice, { ...resumed, presentationSnapshot: {
       ...resumed.presentationSnapshot, retainedPublicEventFacts: [ganglieDamage, { ...consequence, rootEventId: "other" }],
     } }, "take_damage"), false);
+    const lethalChoice = { ...ownChoice, players: gangliePlayers.map(p => p.id === source ? { ...p, hp: 1 } : p) };
+    const deadline = wireNow + 8000;
+    const dyingWindow = { semantics: "PROVEN", mode: "DYING_PEACH", windowId: "ganglie-window",
+      requesterId: source, targetId: source, openedAt: wireNow, deadline, stage: "COLLECTING", expiryOwner: "canonical_server_v1" };
+    const lethalDying = { ...resumed, phase: "dying", pending: { kind: "dying" },
+      pendingDying: { kind: "dying", sourceId: target, targetId: source, deadline },
+      players: gangliePlayers.map(p => p.id === source ? { ...p, hp: 0 } : p),
+      currentAction: { version: 3, kind: "dying", actorId: source, deadline,
+        sharedWindow: { windowId: dyingWindow.windowId, locked: false, choice: null }, legalActions: ["respond", "skip_rescue"] },
+      presentationSnapshot: { ...resumed.presentationSnapshot, sharedResponseWindow: dyingWindow,
+        interaction: { semantics: "PROVEN", stage: "DYING", interactionId: "interaction", rootFrameId: "frame",
+          activeFrameId: "frame", parentFrameId: null, sourceId: source, targetIds: [target],
+          activeSourceId: target, activeTargetIds: [source], activeResolverId: null } } };
+    assert.equal(isLocalGanglieRead(lethalChoice), true);
+    assert.equal(localGangliePostIntent(lethalChoice, "trigger", { providerId: "xiahou_dun_ganglie", choice: "take_damage" }), "take_damage");
+    assert.equal(isLocalGanglieSuccessor(lethalChoice, lethalDying, "take_damage"), true);
+    assert.equal(isLocalDyingPostHint(lethalDying, lethalDying, "respond"), true);
+    assert.equal(isLocalDyingPostHint(lethalDying, lethalDying, "skip_rescue"), true);
+    assert.equal(isLocalGanglieSuccessor(lethalChoice, { ...lethalDying, presentationSnapshot: {
+      ...lethalDying.presentationSnapshot, interaction: { ...lethalDying.presentationSnapshot.interaction, interactionId: "other" },
+    } }, "take_damage"), false);
+    assert.equal(isLocalGanglieSuccessor(lethalChoice, { ...lethalDying, presentationSnapshot: {
+      ...lethalDying.presentationSnapshot, sharedResponseWindow: { ...dyingWindow, expiryOwner: undefined },
+    } }, "take_damage"), false);
+    assert.equal(isLocalGanglieSuccessor(lethalChoice, { ...lethalDying, presentationSnapshot: {
+      ...lethalDying.presentationSnapshot, retainedPublicEventFacts: [ganglieDamage, { ...consequence, rootEventId: "other" }],
+    } }, "take_damage"), false);
+    assert.equal(isLocalGanglieSuccessor(ownChoice, lethalDying, "take_damage"), false);
     const g = v1Harness({ readCapability: candidate => localRoomReadCapability(candidate ?? g.store.getSnapshot()),
       allowLegacyGanglieRead: isLocalGanglieRead,
       localGangliePostIntent: (current, view, action, extra) => g.store.getSnapshot() === current
