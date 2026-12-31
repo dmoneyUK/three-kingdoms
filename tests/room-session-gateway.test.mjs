@@ -20,6 +20,7 @@ import { isLocalTriumphantRead, isLocalTriumphantPostHint, isLocalTriumphantSucc
 import { isLocalSelfSacrificeRead, localSelfSacrificePostIntent, isLocalSelfSacrificePending, isLocalSelfSacrificeSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalComposureRead, isLocalComposureSuccessor, isLocalComposureTurnRead, localComposurePostIntent } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalGanglieRead, isLocalGanglieSuccessor, localGangliePostIntent } from "../app/room-session/local-room-read-capability.ts";
+import { isLocalPanFengAxeRead, isLocalPanFengAxeSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { normalizeRoomData } from "../game/room-safety.js";
 import { isLocalRetaliationRead, isLocalRetaliationSuccessor, localRetaliationPostIntent } from "../app/room-session/local-room-read-capability.ts";
 import { runSharedResponseExpiryAttempt } from "../game/shared-response-expiry.ts";
@@ -3780,6 +3781,94 @@ test("local damage reactions publish only proven clocked outcomes", async () => 
     assert.equal(g.store.getSnapshot().meId, target);
     assert.equal(g.requests.at(-1).url.searchParams.get("testViewerId"), target);
     assert.ok(g.store.getClockSnapshot());
+
+    // The same existing damage-read regression also covers the mandatory Pan Feng draw.
+    const axeIdentity = { interactionId: "axe-interaction", rootFrameId: "axe-frame", checkpointId: "axe-checkpoint", presentationRevision: 2 };
+    const attackCard = { id: "axe-attack", kind: "Attack", suit: "♠", rank: "7" };
+    const heldCard = { id: "axe-held", kind: "Dodge", suit: "♥", rank: "A" };
+    const drawn = [{ id: "axe-draw-1", kind: "Peach", suit: "♥", rank: "2" },
+      { id: "axe-draw-2", kind: "Attack", suit: "♣", rank: "3" }];
+    const axeRoot = { type: "card", id: "axe-root", action: "play", actorId: source, player: "Source",
+      target: "Target", card: attackCard, resolutionId: "axe-resolution" };
+    const axeScene = { semantics: "PROVEN", stage: "ATTACK_RESPONSE", interactionId: "axe-interaction",
+      rootFrameId: "axe-frame", activeFrameId: "axe-frame", parentFrameId: null, checkpointId: "axe-checkpoint",
+      presentationRevision: 2, continuity: { relation: "ROOT_FRAME" }, sourceId: source, activeSourceId: source,
+      targetIds: [target], activeTargetIds: [target], decisionActorId: target, activeResolverId: target };
+    const axeBefore = normalizeRoomData(room("ABCDE", source, { isTestRoom: true, isTestController: true,
+      phase: "response", isMyTurn: true, isMyAction: false, turnSeat: 0, serverNow: wireNow,
+      publicPresentationTurn: { epoch: 1, startPublicSequence: null },
+      players: [{ id: source, name: "Source", seat: 0, hero: "pan-feng", hp: 4, alive: true, isTestPlayer: true },
+        { id: target, name: "Target", seat: 1, hero: "liu-bei", hp: 3, alive: true, isTestPlayer: true }],
+      myHand: [heldCard], timeline: [axeRoot], pending: { kind: "response" },
+      pendingAttack: { kind: "attack", sourceId: source, targetId: target, sequenceStartCardId: attackCard.id },
+      currentAction: { version: 3, kind: "response", actorId: target, legalActions: [] },
+      presentationSnapshot: { identity: { interactionId: "axe-interaction", checkpointId: "axe-checkpoint", presentationRevision: 2 },
+        interaction: axeScene, rootAction: { semantics: "PROVEN", action: "ATTACK", cardKind: "Attack", physicalCardKind: "Attack",
+          interactionId: "axe-interaction", rootFrameId: "axe-frame", activeFrameId: "axe-frame", checkpointId: "axe-checkpoint",
+          presentationRevision: 2, rootEventId: "axe-root", sourceId: source, targetId: target } } }));
+    const axeFact = (eventId, category, actorId, affectedPlayerIds, sourceProof, changes, extra = {}) => ({
+      semantics: "PROVEN", visibility: "PUBLIC", eventId, rootEventId: "axe-root", resolutionId: "axe-resolution",
+      frameId: "axe-frame", identity: axeIdentity, category, actorId, affectedPlayerIds, ...extra,
+      committedOutcome: { semantics: "PROVEN", visibility: "PUBLIC", eventId, rootEventId: "axe-root", frameId: "axe-frame",
+        identity: axeIdentity, category, actorId, affectedPlayerIds, source: sourceProof, changes },
+    });
+    const axeDamage = axeFact("axe-damage", "DAMAGE_APPLIED", source, [target],
+      { kind: "damage", label: "Attack", cardKind: "Attack" }, [{ kind: "DAMAGE_APPLIED", playerId: target, amount: 1 }]);
+    const axeSkill = axeFact("axe-skill", "SKILL_USED", source, [source], { kind: "skill", label: "Axe of Insanity" },
+      [{ kind: "CARD_DRAWN", playerId: source, amount: 2, fromZone: "DECK", toZone: "HAND" }],
+      { label: "Axe of Insanity", effect: { kind: "draw_cards" } });
+    const axeHit = { semantics: "PROVEN", eventId: "axe-damage", rootEventId: "axe-root",
+      rootResolutionId: "axe-resolution", sourceId: source, targetId: target, outcome: "ATTACK_DAMAGE_APPLIED" };
+    const axeNotice = (fact) => ({ type: "message", id: fact.eventId, message: "Committed",
+      resolutionId: "axe-resolution", publicFact: { semantics: "PROVEN", visibility: "PUBLIC", category: fact.category,
+        interactionId: "axe-interaction", frameId: "axe-frame", rootEventId: "axe-root", actorId: source } });
+    const receipts = drawn.map((card, index) => ({ type: "card", id: `axe-receipt-${index}`, action: "draw",
+      drawPlayerId: source, privateToPlayerId: source, presentation: false, card,
+      privateHandTransfer: { semantics: "PRIVATE_PROVEN", transferId: `axe-receipt-${index}`, cardId: card.id,
+        recipientId: source, sourceZone: "deck", destinationZone: "hand", committedAt: wireNow,
+        revealUntil: wireNow + PRIVATE_HAND_REVEAL_DURATION_MS, rootEventId: "axe-root",
+        rootResolutionId: "axe-resolution", interactionId: "axe-interaction", frameId: "axe-frame" } }));
+    const axeAfter = { ...axeBefore, phase: "play-struck", pending: null, pendingAttack: null, isMyAction: true,
+      actionRevision: "axe-after", players: axeBefore.players.map(p => p.id === target ? { ...p, hp: 2 } : p),
+      myHand: [heldCard, ...drawn], currentAction: { version: 3, kind: "turn", actorId: source, legalActions: ["play_card"] },
+      timelineHistory: [axeRoot, axeNotice(axeDamage), axeNotice(axeSkill), ...receipts],
+      presentationSnapshot: { publicEventFacts: [], retainedPublicEventFacts: [axeDamage, axeSkill],
+        attackHitSettlements: [axeHit] } };
+    assert.equal(isLocalPanFengAxeRead(axeBefore), true);
+    assert.equal(localRoomReadCapability(axeBefore), "local-coherent");
+    assert.equal(isLocalPanFengAxeSuccessor(axeBefore, axeAfter), true);
+    assert.equal(isLocalPanFengAxeSuccessor(axeBefore, { ...axeAfter, meId: target }), false);
+    assert.equal(isLocalPanFengAxeSuccessor(axeBefore, { ...axeAfter, publicPresentationTurn: { epoch: 2 } }), false);
+    assert.equal(isLocalPanFengAxeSuccessor(axeBefore, { ...axeAfter, timelineHistory: [
+      axeRoot, axeNotice(axeDamage), axeNotice(axeSkill), receipts[0],
+      { ...receipts[1], privateHandTransfer: { ...receipts[1].privateHandTransfer, rootResolutionId: "other" } },
+    ] }), false);
+    assert.equal(isLocalPanFengAxeSuccessor(axeBefore, { ...axeAfter, myHand: [heldCard, drawn[0], { ...drawn[1], suit: "♦" }] }), false);
+    assert.equal(isLocalPanFengAxeRead({ ...axeBefore, pendingAttack: { ...axeBefore.pendingAttack, sequenceStartCardId: "other" } }), false);
+    const axeGateway = v1Harness({
+      readCapability: candidate => localRoomReadCapability(candidate ?? axeGateway.store.getSnapshot()),
+      retainLocalCoherentResult: (candidate, view) => {
+        const pair = axeGateway.store.getPairedSnapshot();
+        return Boolean(view.active && view.instance && view.viewerId === source && view.roomCode === "ABCDE"
+          && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
+          && pair.sessionView.viewerId === view.viewerId && isLocalPanFengAxeSuccessor(pair.room, candidate));
+      },
+    });
+    axeGateway.queue(json(axeBefore));
+    await axeGateway.gateway.restoreSavedSession();
+    axeGateway.queue(v1Response({ value: axeBefore }));
+    await axeGateway.gateway.refresh();
+    const axeInstance = axeGateway.gateway.view.instance;
+    axeGateway.queue(v1Response({ value: { ...axeAfter, timeline: axeAfter.timelineHistory } }));
+    await axeGateway.gateway.refresh({ forceFresh: true });
+    assert.ok(axeInstance);
+    assert.equal(axeGateway.gateway.view.instance, axeInstance);
+    assert.equal(axeGateway.requests.at(-1).mode, "v1");
+    assert.equal(axeGateway.requests.at(-1).tag, null);
+    assert.equal(axeGateway.requests.at(-1).cache, "no-store");
+    assert.equal(axeGateway.store.getClockSnapshot()?.instance, axeInstance);
+    assert.equal(axeGateway.store.getSnapshot().actionRevision, "axe-after");
+    assert.equal(axeGateway.store.getSnapshot().timelineHistory.find(event => event.id === "axe-damage").publicAttackHitSettlement, undefined);
   } finally {
     if (previous) Object.defineProperty(globalThis, "document", previous);
     else delete globalThis.document;
