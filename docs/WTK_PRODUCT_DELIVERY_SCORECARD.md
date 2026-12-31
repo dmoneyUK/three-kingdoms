@@ -1,6 +1,6 @@
 # WTK 产品交付清单与进度
 
-**R13 · 2026-12-31 · 基线 Main 4b771a90**
+**R14 · 2026-12-31 · 基线 Main 97d955db**
 
 本清单衡量现有 Master 路线图的独立交付结果。原 53 个 AI 和 19 个 UX 技术项仍作为设计与执行合同，不再用其整项关闭数代表产品进度。清单把已交付的有限行为和剩余范围分开，技术项映射见文末。
 
@@ -47,7 +47,9 @@ R11 核对 [#242](https://github.com/dmoneyUK/three-kingdoms/pull/242) 的桃园
 
 R12 核对 [#237](https://github.com/dmoneyUK/three-kingdoms/pull/237) 的普通刚烈非致死续读与 [#245](https://github.com/dmoneyUK/three-kingdoms/pull/245) 的黄盖自断后同实例授权续读及私牌到达。连同 #242、#213 补充既有 UX-07/08 场景，剩余技能和其他进行中路径尚未全部覆盖，固定分保持不变。[#231](https://github.com/dmoneyUK/three-kingdoms/pull/231) 仅增加 DrawTwo 展示失败诊断，历史根因未证实，计零产品分。#241、#237、#231、#245 的 Main 自动 CI/CD 已成功。#213、#240 的 Main 自动流程运行中或排队。#242 的旧 Main 流水线曾因 Deflection 测试夹具失败跳过部署，后续 Main 发布另行核实。
 
-R13 核对 [#247](https://github.com/dmoneyUK/three-kingdoms/pull/247) 的刚烈致濒死后同实例授权续读与救回。真实 Worker/D1 见证覆盖他人用桃救回及恢复出牌，未覆盖败亡或挂载浏览器；UX-07/10 的其他场景仍开放，固定分不变。其 [Main 流程](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52902294783) 核对时等待执行。#213、#240 的 Main 自动 CI/CD 均成功。[#243](https://github.com/dmoneyUK/three-kingdoms/pull/243) 已合入 C07 失败时序证据，计零产品分，历史超时根因仍未证实。
+R13 核对 [#247](https://github.com/dmoneyUK/three-kingdoms/pull/247) 的刚烈致濒死后同实例授权续读与救回。真实 Worker/D1 见证覆盖他人用桃救回及恢复出牌，未覆盖败亡或挂载浏览器；UX-07/10 的其他场景仍开放，固定分不变。其 [Main 流程](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52902294783) 已成功。#213、#240 的 Main 自动 CI/CD 均成功。[#243](https://github.com/dmoneyUK/three-kingdoms/pull/243) 已合入 C07 失败时序证据，计零产品分，历史超时根因仍未证实。
+
+R14 核对 [#249](https://github.com/dmoneyUK/three-kingdoms/pull/249) 的潘凤斧摸牌或体力代价及真实濒死续接，补 AI-14 的限定武器反应。其他伤害、转移、防止及嵌套范围仍开放，固定分不变。#249 的 [Main CI/CD](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52905151688)、#221 的 [Main CI/CD](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52805167176) 均成功。
 
 ## AI Player 主责
 
@@ -66,7 +68,7 @@ R13 核对 [#247](https://github.com/dmoneyUK/three-kingdoms/pull/247) 的刚烈
 | AI-11 | **公共牌池与牌序选择**。五谷丰登、分配和调整牌序按实际可用牌与合法选择提交，剩余牌和回合正确。 | 推进中 | [#122](https://github.com/dmoneyUK/three-kingdoms/pull/122) 已覆盖选定 Human/Test 五谷丰登的无懈、选牌和收尾；[#143](https://github.com/dmoneyUK/three-kingdoms/pull/143) 已覆盖诸葛亮观星实际牌序与继续摸牌。公共牌池分配仍待完成。 |
 | AI-12 | **郭嘉取得延时判定牌后继续**。Human/Test 中乐不思蜀与未命中的闪电完成真实回合交接、判定与合法替换，郭嘉可取或放，随后继续回合。 | 已合入 | [#105](https://github.com/dmoneyUK/three-kingdoms/pull/105) |
 | AI-13 | **其他判定与判定后继**。其他实际适用的判定，包括八卦和闪电命中，按原规则处理替换、去向及后续效果。 | 推进中 | [#113](https://github.com/dmoneyUK/three-kingdoms/pull/113)、[#117](https://github.com/dmoneyUK/three-kingdoms/pull/117) 覆盖普通闪电与八卦；[#199](https://github.com/dmoneyUK/three-kingdoms/pull/199) 提供判定入口，[#217](https://github.com/dmoneyUK/three-kingdoms/pull/217)、[#218](https://github.com/dmoneyUK/three-kingdoms/pull/218)、[#220](https://github.com/dmoneyUK/three-kingdoms/pull/220) 分别补铁骑、洛神、刚烈的普通后继。[#226](https://github.com/dmoneyUK/three-kingdoms/pull/226) 增加普通刚烈致濒死续接，其他嵌套仍待验收。 |
-| AI-14 | **伤害与伤害前反应**。实际伤害、转移、防止及武器反应按合法选择生效，进入正确的伤害或后续阶段。 | 推进中 | [#110](https://github.com/dmoneyUK/three-kingdoms/pull/110)、[#119](https://github.com/dmoneyUK/three-kingdoms/pull/119)、[#125](https://github.com/dmoneyUK/three-kingdoms/pull/125)、[#132](https://github.com/dmoneyUK/three-kingdoms/pull/132)、[#135](https://github.com/dmoneyUK/three-kingdoms/pull/135) 已覆盖限定激将及多种武器反应。 [#209](https://github.com/dmoneyUK/three-kingdoms/pull/209) 增加寒冰剑、雌雄双股剑、青龙偃月刀续接，[#214](https://github.com/dmoneyUK/three-kingdoms/pull/214) 与 [#216](https://github.com/dmoneyUK/three-kingdoms/pull/216) 补真实手牌及装备支付的流离。其余伤害修正、转移、防止与嵌套反应仍开放。 |
+| AI-14 | **伤害与伤害前反应**。实际伤害、转移、防止及武器反应按合法选择生效，进入正确的伤害或后续阶段。 | 推进中 | [#110](https://github.com/dmoneyUK/three-kingdoms/pull/110)、[#119](https://github.com/dmoneyUK/three-kingdoms/pull/119)、[#125](https://github.com/dmoneyUK/three-kingdoms/pull/125)、[#132](https://github.com/dmoneyUK/three-kingdoms/pull/132)、[#135](https://github.com/dmoneyUK/three-kingdoms/pull/135) 已覆盖限定激将及多种武器反应。 [#209](https://github.com/dmoneyUK/three-kingdoms/pull/209) 增加寒冰剑、雌雄双股剑、青龙偃月刀续接，[#214](https://github.com/dmoneyUK/three-kingdoms/pull/214) 与 [#216](https://github.com/dmoneyUK/three-kingdoms/pull/216) 补真实手牌及装备支付的流离。[#249](https://github.com/dmoneyUK/three-kingdoms/pull/249) 补潘凤斧的摸牌或体力代价与濒死续接。其余伤害修正、转移、防止与嵌套反应仍开放。 |
 | AI-15 | **装备与伤害触发技能**。装备离手、锦囊使用和伤害点上的适用技能按真实选择支付、触发并继续。 | 已合入 | [#140](https://github.com/dmoneyUK/three-kingdoms/pull/140) 覆盖郭嘉遗计；[#180](https://github.com/dmoneyUK/three-kingdoms/pull/180) 覆盖普通孙尚香枭姬、黄月英集智与司马懿反馈的实际支付和恢复。嵌套或其他组合由对应交互行继续。 |
 | AI-16 | **猜牌与回复后技能**。猜牌、回合开始与回复后相关技能根据真实结果转移牌或继续原有流程。 | 推进中 | [#205](https://github.com/dmoneyUK/three-kingdoms/pull/205) 覆盖普通反间猜牌、转移与伤害，并实现神智及谨慎的部分续接；[#143](https://github.com/dmoneyUK/three-kingdoms/pull/143) 的观星牌序计入 AI-11。[#221](https://github.com/dmoneyUK/three-kingdoms/pull/221) 补充桃园结义后的回复与谨慎选择，其余手牌变化后继仍待合入。 |
 | AI-17 | **濒死、救援与游戏结束**。濒死时合法救援或放弃后，按实际存活状态恢复、判定死亡或结束游戏。 | 推进中 | [#159](https://github.com/dmoneyUK/three-kingdoms/pull/159) 已合入普通 Human/Test 的真实救援、放弃后死亡与续接；[#163](https://github.com/dmoneyUK/three-kingdoms/pull/163) 已验证真实胜负结束。嵌套共享救援仍待完成。 |
