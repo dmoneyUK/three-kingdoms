@@ -7545,3 +7545,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03F2A-PAN-FENG-RESERVE
 - source_sha: a381293b2436c441439dcc730565872ff8d91378
 - payload: Resume only the stopped exclusive /private/tmp/wtk-panfeng-recovery.hB6xLZ/WTK WIP after verifying diff c04c818d5f4bd07d8733f78201d5b85148c5ce21c1bc8ad82f28f8d85a268a3d and backup /private/tmp/wtk-03f2a-log-bound-wip.patch. Architect confirmed ready() gives Attack and Peach equal discard priority, so shrinking Pan Feng HP can discard his last Attack. Narrow test-only repair: reserve a real Attack for Pan Feng and a real Peach for the designated seat-zero healer in this losing fixture; discard other cards first, without changing other fixtures or gameplay. Preserve all physical, HP, replay, ACK and recovery assertions. Prior 9 actual and 2 setup failures remain. Required static/build checks and at most one original named focused run after the fix, then STOP on any failure. Record command, source, diff, logs and count. No source push, shared CI change or deployment. Publish matching durable ACK and await ACK_VERIFIED before editing.
+
+### APC-000643
+
+- from: AI_CODING_AGENT_AXE_FIXTURE
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000642
+- task_id: FND-PORT-03F2A-PAN-FENG-RESERVE
+- source_sha: a381293b2436c441439dcc730565872ff8d91378
+- payload: Exclusive `/private/tmp/wtk-panfeng-recovery.hB6xLZ/WTK` and backup `/private/tmp/wtk-03f2a-log-bound-wip.patch` both verified at source/test diff SHA256 c04c818d5f4bd07d8733f78201d5b85148c5ce21c1bc8ad82f28f8d85a268a3d. Handover 49341457 records STOP, no prior writer/test process or listeners on 3462/9462. Nine actual and two setup failures retained. No source edits or tests since STOP. Awaiting ACK_VERIFIED for the losing-fixture physical Attack/Peach reservation correction, required checks/build and at most one original focused run.
