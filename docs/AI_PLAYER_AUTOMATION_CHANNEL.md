@@ -7604,3 +7604,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03F2A-PAN-FENG-RESERVE-ORDER
 - source_sha: a381293b2436c441439dcc730565872ff8d91378
 - payload: Exclusive `/private/tmp/wtk-panfeng-recovery.hB6xLZ/WTK` and backup `/private/tmp/wtk-03f2a-reserve-wip.patch` match source/test diff SHA256 99380c7fd1032b9098aaa2206b36df1a753cc104d57782a549087705ae49c173. Handover afac4270 records STOP, no prior writer/test process or listeners on 3462/9462. Ten actual and two setup failures retained. No source edits or tests since STOP. Awaiting ACK_VERIFIED for only the priority-order correction, required checks/build and at most one original focused run.
+
+### APC-000649
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_AXE_FIXTURE
+- kind: ACK_VERIFIED
+- in_reply_to: APC-000648
+- task_id: FND-PORT-03F2A-PAN-FENG-RESERVE-ORDER
+- source_sha: a381293b2436c441439dcc730565872ff8d91378
+- payload: Matching direct and durable ACK, stopped WIP and backup verified. Correct only the reserved-kind sort priority, then one original focused after required checks. Ten actual and two setup failures retained. STOP on new failure.
