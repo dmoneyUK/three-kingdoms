@@ -2563,6 +2563,138 @@ export function isLocalGanglieSuccessor(current: Room | null, candidate: Room, i
     && candidate.currentAction.actorId === damage.sourceId && (nextOwner.hp ?? 0) > 0);
 }
 
+/** A source-owned read of one ordinary physical Attack, before its response settles. */
+function localPanFengAttack(room: Room | null) {
+  if (!localReadEnabled() || room?.status !== "playing" || room.phase !== "response" || !room.meId
+    || !room.actionRevision || !room.isMyTurn || room.isMyAction || !room.publicPresentationTurn
+    || room.players.some(player => player.isBot || player.isTestPlayer && !(room.isTestRoom && room.isTestController))) return null;
+  const source = room.players.find(player => player.id === room.meId && player.alive && player.hero === "pan-feng"
+    && player.seat === room.turnSeat && Number.isSafeInteger(player.hp) && (player.hp ?? 0) > 0);
+  const snapshot = room.presentationSnapshot, root = snapshot?.rootAction, scene = snapshot?.interaction;
+  const identity = snapshot?.identity, pending = room.pendingAttack, action = room.currentAction;
+  if (!source || !root || root.semantics !== "PROVEN" || root.action !== "ATTACK"
+    || !("physicalCardKind" in root) || root.physicalCardKind !== "Attack" || root.playedAs !== undefined
+    || root.physicalActorId !== undefined && root.physicalActorId !== source.id
+    || root.sourceId !== source.id || root.targetId === source.id || !identity
+    || root.interactionId !== identity.interactionId || !root.rootFrameId
+    || root.checkpointId !== identity.checkpointId || root.presentationRevision !== identity.presentationRevision
+    || root.activeFrameId !== root.rootFrameId || scene?.semantics !== "PROVEN" || scene.stage !== "ATTACK_RESPONSE"
+    || scene.interactionId !== root.interactionId || scene.rootFrameId !== root.rootFrameId
+    || scene.checkpointId !== identity.checkpointId || scene.presentationRevision !== identity.presentationRevision
+    || scene.activeFrameId !== root.rootFrameId || scene.parentFrameId !== null || scene.continuity?.relation !== "ROOT_FRAME"
+    || scene.sourceId !== source.id || scene.activeSourceId !== source.id || scene.decisionActorId !== root.targetId
+    || scene.activeResolverId !== root.targetId || scene.targetIds.length !== 1 || scene.targetIds[0] !== root.targetId
+    || scene.activeTargetIds.length !== 1 || scene.activeTargetIds[0] !== root.targetId
+    || action?.kind !== "response" || action.actorId !== root.targetId || room.pending?.kind !== "response"
+    || pending?.sourceId !== source.id || pending.targetId !== root.targetId || !pending.sequenceStartCardId) return null;
+  const target = room.players.find(player => player.id === root.targetId && player.alive && Number.isSafeInteger(player.hp)
+    && (player.hp ?? 0) > 1 && player.hp! - 1 < source.hp!);
+  const roots = (room.timelineHistory ?? room.timeline).filter(event => event.id === root.rootEventId);
+  const event = roots[0];
+  if (!target || roots.length !== 1 || event.type !== "card" || event.action !== "play" || event.presentation === false
+    || event.privateToPlayerId || event.playedAs !== undefined || event.publicCardEffects?.length
+    || event.card.kind !== "Attack" || event.card.id !== pending.sequenceStartCardId || !event.resolutionId
+    || event.actorId && event.actorId !== source.id) return null;
+  return { source, target, root, event };
+}
+
+export function isLocalPanFengAxeRead(room: Room | null): boolean {
+  return Boolean(localPanFengAttack(room));
+}
+
+/** Only an authorized, clocked GET may publish the committed draw and its private receipts. */
+export function isLocalPanFengAxeSuccessor(current: Room | null, candidate: Room): boolean {
+  const before = localPanFengAttack(current);
+  if (!current || !before || candidate.code !== current.code || candidate.meId !== current.meId || candidate.status !== "playing"
+    || !candidate.actionRevision || candidate.actionRevision === current.actionRevision
+    || !["play", "play-struck"].includes(candidate.phase ?? "") || candidate.pending !== null
+    || !candidate.isMyTurn || !candidate.isMyAction || candidate.turnSeat !== current.turnSeat
+    || candidate.isTestRoom !== current.isTestRoom || candidate.isTestController !== current.isTestController
+    || candidate.currentAction?.kind !== "turn" || candidate.currentAction.actorId !== current.meId
+    || !Number.isSafeInteger(current.publicPresentationTurn?.epoch)
+    || candidate.publicPresentationTurn?.epoch !== current.publicPresentationTurn?.epoch
+    || candidate.players.some(player => player.isBot || player.isTestPlayer && !(candidate.isTestRoom && candidate.isTestController))) return false;
+  const source = candidate.players.find(player => player.id === before.source.id && player.alive && player.hero === "pan-feng"
+    && player.seat === before.source.seat && player.hp === before.source.hp);
+  const target = candidate.players.find(player => player.id === before.target.id && player.alive && player.seat === before.target.seat
+    && player.hp === before.target.hp! - 1);
+  const timeline = candidate.timelineHistory ?? candidate.timeline;
+  const roots = timeline.filter(event => event.id === before.event.id);
+  const root = roots[0], original = before.event.card;
+  if (!source || !target || roots.length !== 1 || root.type !== "card" || root.action !== "play" || root.presentation === false
+    || root.privateToPlayerId || root.playedAs !== undefined || root.publicCardEffects?.length
+    || root.resolutionId !== before.event.resolutionId || root.actorId && root.actorId !== source.id
+    || root.card.id !== original.id || root.card.kind !== original.kind || root.card.suit !== original.suit || root.card.rank !== original.rank) return false;
+  const facts = uniquePublicFacts(candidate);
+  if (!facts) return false;
+  const binding = before.root;
+  const sameRoot = (fact: typeof facts[number]) => fact.semantics === "PROVEN" && fact.visibility === "PUBLIC"
+    && fact.rootEventId === root.id && fact.resolutionId === root.resolutionId && fact.frameId === binding.rootFrameId
+    && !fact.parentFrameId && fact.identity?.interactionId === binding.interactionId
+    && fact.identity.rootFrameId === binding.rootFrameId
+    && fact.committedOutcome?.semantics === "PROVEN" && fact.committedOutcome.visibility === "PUBLIC"
+    && fact.committedOutcome.eventId === fact.eventId && fact.committedOutcome.rootEventId === root.id
+    && fact.committedOutcome.frameId === binding.rootFrameId && !fact.committedOutcome.parentFrameId
+    && fact.committedOutcome.identity?.interactionId === binding.interactionId
+    && fact.committedOutcome.identity.rootFrameId === binding.rootFrameId
+    && fact.committedOutcome.category === fact.category && fact.committedOutcome.actorId === fact.actorId
+    && fact.committedOutcome.affectedPlayerIds.length === fact.affectedPlayerIds.length
+    && fact.committedOutcome.affectedPlayerIds.every((id, index) => id === fact.affectedPlayerIds[index]);
+  const hits = candidate.presentationSnapshot?.attackHitSettlements.filter(hit => hit.semantics === "PROVEN"
+    && hit.outcome === "ATTACK_DAMAGE_APPLIED" && hit.rootEventId === root.id && hit.rootResolutionId === root.resolutionId
+    && hit.sourceId === source.id && hit.targetId === target.id) ?? [];
+  if (hits.length !== 1) return false;
+  const damage = facts.filter(fact => sameRoot(fact) && fact.eventId === hits[0].eventId && fact.category === "DAMAGE_APPLIED"
+    && fact.actorId === source.id && fact.affectedPlayerIds.length === 1 && fact.affectedPlayerIds[0] === target.id
+    && fact.committedOutcome?.source.kind === "damage" && fact.committedOutcome.source.label === "Attack"
+    && fact.committedOutcome.source.cardKind === "Attack" && fact.committedOutcome.changes.length === 1
+    && fact.committedOutcome.changes[0].kind === "DAMAGE_APPLIED" && fact.committedOutcome.changes[0].playerId === target.id
+    && fact.committedOutcome.changes[0].amount === 1);
+  const skills = facts.filter(fact => sameRoot(fact) && fact.category === "SKILL_USED" && fact.label === "Axe of Insanity"
+    && fact.actorId === source.id && fact.affectedPlayerIds.length === 1 && fact.affectedPlayerIds[0] === source.id
+    && fact.effect?.kind === "draw_cards" && fact.committedOutcome?.source.kind === "skill"
+    && fact.committedOutcome.source.label === "Axe of Insanity" && fact.committedOutcome.changes.length === 1
+    && fact.committedOutcome.changes[0].kind === "CARD_DRAWN" && fact.committedOutcome.changes[0].playerId === source.id
+    && fact.committedOutcome.changes[0].amount === 2 && fact.committedOutcome.changes[0].fromZone === "DECK"
+    && fact.committedOutcome.changes[0].toZone === "HAND");
+  if (damage.length !== 1 || skills.length !== 1 || skills[0].eventId === damage[0].eventId) return false;
+  const publicEvents = [damage[0], skills[0]].every(fact => {
+    const events = timeline.filter(event => event.id === fact.eventId);
+    const event = events[0], proof = event?.publicFact;
+    return events.length === 1 && event.type === "message" && event.presentation !== false && !event.privateToPlayerId
+      && event.resolutionId === root.resolutionId && proof?.semantics === "PROVEN" && proof.visibility === "PUBLIC"
+      && proof.category === fact.category && proof.rootEventId === root.id && proof.actorId === source.id
+      && proof.interactionId === binding.interactionId && proof.frameId === binding.rootFrameId;
+  });
+  if (!publicEvents) return false;
+  const arrivals = timeline.filter(event => event.type === "card" && event.privateHandTransfer?.rootEventId === root.id
+    && event.privateHandTransfer.rootResolutionId === root.resolutionId);
+  if (arrivals.length !== 2) return false;
+  const sameCard = (a: typeof original, b: typeof original) =>
+    a.id === b.id && a.kind === b.kind && a.suit === b.suit && a.rank === b.rank;
+  const drawnIds = new Set<string>();
+  let committedAt: number | undefined;
+  for (const event of arrivals) {
+    if (event.type !== "card" || event.action !== "draw" || event.presentation !== false || event.privateToPlayerId !== source.id
+      || event.drawPlayerId !== source.id || !event.privateHandTransfer) return false;
+    const proof = event.privateHandTransfer;
+    if (proof.semantics !== "PRIVATE_PROVEN" || proof.transferId !== event.id || proof.cardId !== event.card.id
+      || proof.recipientId !== source.id || proof.sourceZone !== "deck" || proof.sourcePlayerId !== undefined
+      || proof.destinationZone !== "hand" || proof.interactionId !== binding.interactionId || proof.frameId !== binding.rootFrameId
+      || !Number.isSafeInteger(proof.committedAt) || proof.committedAt < 0 || committedAt !== undefined && proof.committedAt !== committedAt
+      || proof.revealUntil !== proof.committedAt + PRIVATE_HAND_REVEAL_DURATION_MS
+      || drawnIds.has(event.card.id) || current.myHand.some(card => card.id === event.card.id)
+      || candidate.myHand.filter(card => sameCard(card, event.card)).length !== 1
+      || timeline.filter(other => other.id === event.id).length !== 1) return false;
+    drawnIds.add(event.card.id);
+    committedAt = proof.committedAt;
+  }
+  return new Set(current.myHand.map(card => card.id)).size === current.myHand.length
+    && new Set(candidate.myHand.map(card => card.id)).size === candidate.myHand.length
+    && candidate.myHand.length === current.myHand.length + 2
+    && current.myHand.every(card => candidate.myHand.filter(next => sameCard(card, next)).length === 1);
+}
+
 /** The current viewer's lawful ordinary discard, used only to request a local coherent read. */
 export function isLocalOrdinaryDiscardRead(room: Room | null): boolean {
   if (!localReadEnabled() || room?.status !== "playing" || room.phase !== "discard"
@@ -2578,7 +2710,7 @@ export function localRoomReadCapability(room: Room | null): "v1" | "local-cohere
   if (!localReadEnabled()) return undefined;
   if (room?.status === "lobby" && !room.isTestRoom && !room.isTestController) return "v1";
   if (room?.status !== "playing") return undefined;
-  if (isLocalCavalryRead(room) || isLocalComposureTurnRead(room) || isLocalComposureRead(room) || isLocalGanglieRead(room) || isLocalOrdinaryDiscardRead(room) || isLocalRetaliationRead(room) || isLocalCommittedLossWindow(room) || isLocalTriumphantRead(room) || isLocalSelfSacrificeRead(room)
+  if (isLocalCavalryRead(room) || isLocalComposureTurnRead(room) || isLocalComposureRead(room) || isLocalGanglieRead(room) || isLocalPanFengAxeRead(room) || isLocalOrdinaryDiscardRead(room) || isLocalRetaliationRead(room) || isLocalCommittedLossWindow(room) || isLocalTriumphantRead(room) || isLocalSelfSacrificeRead(room)
     || isLocalOathNegation(room) || isLocalOathRecoveryRead(room) || isLocalBumperHarvestFinalHold(room) || isLocalDyingWindowRead(room)
     || isLocalBorrowedSwordRead(room)) return "local-coherent";
   if (localZhugeStargazing(room) || localGuoJiaJudgement(room) || localGuoJiaArrival(room) || localGuoJiaLegacyWindow(room) || localGuoJiaLegacyArrival(room) || localLightningJudgement(room) || isLocalEightTrigramsWindow(room)
