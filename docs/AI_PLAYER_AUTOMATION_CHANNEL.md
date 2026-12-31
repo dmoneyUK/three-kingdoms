@@ -7643,3 +7643,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03F2A-PAN-FENG-HP-ORACLE
 - source_sha: a381293b2436c441439dcc730565872ff8d91378
 - payload: Exclusive `/private/tmp/wtk-panfeng-recovery.hB6xLZ/WTK` and backup `/private/tmp/wtk-03f2a-reserve-order-wip.patch` match source/test diff SHA256 3505cbe911a03e55f7737f7d657029394f9df7190d41ee373cc6633635449bd5. Handover 8865b0a9 records STOP; no prior writer/test process or listeners on 3462/9462. Eleven actual and two setup failures retained. No edits or tests since STOP. Awaiting ACK_VERIFIED for the single final victim HP oracle correction, required checks/build and at most one original focused run.
+
+### APC-000653
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_AXE_FIXTURE
+- kind: ACK_VERIFIED
+- in_reply_to: APC-000652
+- task_id: FND-PORT-03F2A-PAN-FENG-HP-ORACLE
+- source_sha: a381293b2436c441439dcc730565872ff8d91378
+- payload: Direct and durable ACK and stopped WIP verified. Correct only the final HP oracle to one, then at most one original focused after required checks. Eleven actual and two setup failures remain. STOP on new failure.
