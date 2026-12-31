@@ -1,6 +1,6 @@
 # WTK 产品交付清单与进度
 
-**R12 · 2026-12-31 · 基线 Main 8cdda861**
+**R12 · 2026-12-31 · 基线 Main c9db9325**
 
 本清单衡量现有 Master 路线图的独立交付结果。原 53 个 AI 和 19 个 UX 技术项仍作为设计与执行合同，不再用其整项关闭数代表产品进度。清单把已交付的有限行为和剩余范围分开，技术项映射见文末。
 
@@ -45,7 +45,7 @@ R10 [#232](https://github.com/dmoneyUK/three-kingdoms/pull/232) 增加陆逊打�
 
 R11 核对 [#242](https://github.com/dmoneyUK/three-kingdoms/pull/242) 的桃园结义回复公开结果与同实例时钟续读。该范围补充 UX-08 的写后恢复证据，其他适用场景尚未覆盖，固定分保持 4/6。[#241](https://github.com/dmoneyUK/three-kingdoms/pull/241) 将现有 API 测试分作业执行，保留必需汇总门槛，计零产品分。其精确头 CI 的 C07 通过，历史偶发超时根因仍未证实。两项均已合 Main，自动发布结果单独核实。
 
-R12 核对 [#237](https://github.com/dmoneyUK/three-kingdoms/pull/237) 的普通刚烈非致死续读与 [#245](https://github.com/dmoneyUK/three-kingdoms/pull/245) 的黄盖自断后同实例授权续读及私牌到达。连同 #242 补充既有 UX-07/08 场景，剩余技能和其他进行中路径尚未全部覆盖，固定分保持不变。[#231](https://github.com/dmoneyUK/three-kingdoms/pull/231) 仅增加 DrawTwo 展示失败诊断，历史根因未证实，计零产品分。#241、#237、#231、#245 的 Main 自动 CI/CD 已成功。#242 的旧 Main 流水线曾因 Deflection 测试夹具失败跳过部署，后续 Main 发布另行核实。
+R12 核对 [#237](https://github.com/dmoneyUK/three-kingdoms/pull/237) 的普通刚烈非致死续读与 [#245](https://github.com/dmoneyUK/three-kingdoms/pull/245) 的黄盖自断后同实例授权续读及私牌到达。连同 #242、#213 补充既有 UX-07/08 场景，剩余技能和其他进行中路径尚未全部覆盖，固定分保持不变。[#231](https://github.com/dmoneyUK/three-kingdoms/pull/231) 仅增加 DrawTwo 展示失败诊断，历史根因未证实，计零产品分。#241、#237、#231、#245 的 Main 自动 CI/CD 已成功。#213、#240 的 Main 自动流程运行中或排队。#242 的旧 Main 流水线曾因 Deflection 测试夹具失败跳过部署，后续 Main 发布另行核实。
 
 ## AI Player 主责
 

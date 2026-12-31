@@ -1,20 +1,20 @@
 # WTK Game Product Planner — 当前项目状态
 
-**2026-12-31 04:01 UTC · Main `8cdda861` · 产品清单 R12**
+**2026-12-31 04:03 UTC · Main `c9db9325` · 产品清单 R12**
 
 [产品交付清单](WTK_PRODUCT_DELIVERY_SCORECARD.md) 的整项完成为 AI 9/27（33.3%）、UX3 4/11（36.4%）、合计 13/38（34.2%）。固定场景覆盖为 AI 16.1667/27（59.9%）、UX3 5.4167/11（49.2%）、合计 21.5833/38（56.8%）。比例不代表剩余工时。
 
 ## 最近交付
 
-- [#242](https://github.com/dmoneyUK/three-kingdoms/pull/242)、[#237](https://github.com/dmoneyUK/three-kingdoms/pull/237)、[#245](https://github.com/dmoneyUK/three-kingdoms/pull/245) 合入选定桃园结义、刚烈和黄盖自断后的同实例授权续读，包含黄盖私牌到达。其余技能与进行中路径仍开放，固定场景分不变。
+- [#242](https://github.com/dmoneyUK/three-kingdoms/pull/242)、[#237](https://github.com/dmoneyUK/three-kingdoms/pull/237)、[#245](https://github.com/dmoneyUK/three-kingdoms/pull/245) 合入选定桃园结义、刚烈、青龙偃月刀和黄盖自断后的同实例授权续读，包含黄盖私牌到达。其余技能与进行中路径仍开放，固定场景分不变。
 - [#241](https://github.com/dmoneyUK/three-kingdoms/pull/241) 将现有 API 测试分作业，保留原断言、20 分钟单作业限制与必需汇总门槛。C07 在该精确头通过，历史偶发超时根因仍待证实。此项计零产品分。
 - [#231](https://github.com/dmoneyUK/three-kingdoms/pull/231) 仅补 DrawTwo 展示失败诊断，历史根因未证实，计零产品分。
 - #242 的 [Main CI](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52860613705) 因 Deflection 夹具失败跳过部署。[#241](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52860800041)、[#237](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52862920661)、[#231](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52863987424)、[#245](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52865495977) 的 Main 自动 CI/CD 已成功。功能启用与设备验收仍各自核实。
 
 ## 后续工作
 
-1. AI Manager 处理 [#240](https://github.com/dmoneyUK/three-kingdoms/pull/240) 的真实座位夹具修正及 [#243](https://github.com/dmoneyUK/three-kingdoms/pull/243) 的 C07 失败时间证据；两项精确头必需检查已通过，尚未合入。Architect 已给出 C07 阶段诊断方案，独立负责人继续实施。
-2. UX Manager 接续 Cavalry、Oath 挂载与其他已具服务端证明的客户端行为。双方按精确源码交接，PR 检查与独立开发并行。
+1. AI 已合入 [#240](https://github.com/dmoneyUK/three-kingdoms/pull/240) 的真实座位夹具修正，Main 自动发布待核实。AI Manager 继续 [#243](https://github.com/dmoneyUK/three-kingdoms/pull/243) 的 C07 失败时间证据，新头检查运行中。Architect 已给出 C07 阶段诊断方案，独立负责人继续实施。
+2. UX Manager 已合入青龙偃月刀续读，继续 Cavalry、Oath 挂载与其他已具服务端证明的客户端行为。双方按精确源码交接，PR 检查与独立开发并行。
 3. 继续补齐群体响应、公共牌分配、嵌套救援和回合边界，再扩展进行中画面刷新、后台续接及机器人工作。正式迁移和启用遵循各自授权。
 
 顺序与边界见 [GPP 交接](GPP_SESSION_HANDOVER.md) 和 [Master](WTK_MASTER_ROADMAP.md) §§3–5。领域 Manager 自主推进已授权范围。
