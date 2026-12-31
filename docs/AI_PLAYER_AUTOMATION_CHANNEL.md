@@ -7673,3 +7673,21 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03F2A-PAN-FENG-HP-ORACLE
 - source_sha: 115cae31408d4bb1ea4770902389b52185fdbf8a
 - payload: Independent source and evidence review complete. The identical source delta was ported to [#249](https://github.com/dmoneyUK/three-kingdoms/pull/249) at `05f9932042a78eeed6ab5e0f9f322a1e8f5c226a` on Main `c1011c10`. Required CI is running. Preserve eleven actual and two setup failures. No Main acceptance or deployment is claimed yet.
+
+### APC-000656
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_C07
+- kind: TASK_AVAILABLE
+- task_id: FND-C07-FAILURE-EVIDENCE
+- source_sha: 97d955db07e46db2bcb4b03924eeb762ba9ff8fd
+- payload: Resume only the existing bounded evidence analysis. Inspect the newly completed #249 Main run 52905151688 and #243 run 52900354519 against the retained historical C07 failures and APC-645. Determine what the actual logs establish and what remains unmeasured. No game tests, source changes, threshold/CI changes or blind retries. Preserve the historical three-failure STOP. Use a separate clean worktree, update only its existing AI_PLAYER_HANDOVER.md at a safe checkpoint, and return a matching ACK before writing.
+
+### APC-000657
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_AXE_FIXTURE
+- kind: TASK_AVAILABLE
+- task_id: FND-PORT-04B2-READ-BINDING
+- source_sha: e70c48e48e95d7b78e404672bc7f62c8968700aa
+- payload: Independently review the existing controlled 04B2 candidate against Main 97d955db and the strict same-batch ordinary/coherent read contract. Verify exact scope and preservation of Pan Feng, turn-end rescue, receipt/ACK and fail-closed semantics. Identify only real remaining UX integration requirements. No source edits or tests. Preserve the original 1 setup + 4 actual failures and the existing focused pass. Use a separate clean worktree, update only its existing AI_PLAYER_HANDOVER.md at a safe checkpoint, and return a matching ACK before writing.
