@@ -65,7 +65,7 @@ import { executeCanonicalHeroStart, executeCanonicalHeroChoice, executeCanonical
 import { executeCanonicalDrawTransition, type CanonicalDrawRejection } from "./canonical/draw";
 import { executeCanonicalPlayTransition } from "./canonical/play";
 import { readCanonicalRecovery, readCanonicalRecoveryChoice, planCanonicalRecoveryTraversal, canonicalRecoveryAuthority, suspendCanonicalRecovery } from "./canonical/operations/recovery";
-import { readCanonicalOathWindow, readCanonicalOathHandLoss } from "./canonical/operations/oath";
+import { readCanonicalOathWindow, readCanonicalOathHandLoss, readCanonicalOathPaymentOrigin } from "./canonical/operations/oath";
 import { readCanonicalKirin } from "./canonical/operations/attack-reactions";
 import { isCanonicalPaidReactionWait, selectCanonicalRetaliationCard } from "./canonical/operations/paid-reactions";
 import { readCanonicalFrostSword, selectCanonicalFrostSwordCards, FROST_SWORD_PROVIDER } from "./canonical/operations/frost-sword";
@@ -22981,14 +22981,16 @@ async function buildProtectedRoomProjection(
     && read.fence.roomUuid === room.id && read.fence.projectionRevision === evidence.control.projection_revision
     && evidence.control.reserved_high === evidence.control.sealed_through
     && evidence.control.sealed_through === evidence.control.acked_through) {
-    const origin = readCanonicalLossOriginEvidence({
-      room: room as RoomRow & { shared_response_commit_id: string | null }, players, ...evidence,
-    });
-    if (origin?.affectedPlayerId === effectiveViewerId && await hasCanonicalTriggerOriginOwner(namespace,
-      { roomId: room.id, roomCode: room.code }, { schedulingRevision: evidence.control.scheduling_revision,
-        projectionRevision: evidence.control.projection_revision, ackedThrough: evidence.control.acked_through })) {
-      canonicalTriggerOrigin = origin;
-    }
+    const originSnapshot = { room: room as RoomRow & { shared_response_commit_id: string | null }, players, ...evidence };
+    const simpleOrigin = readCanonicalLossOriginEvidence(originSnapshot);
+    const oath = simpleOrigin ? null : readCanonicalOathPaymentOrigin(originSnapshot);
+    const origin = simpleOrigin ?? oath?.origin;
+    if (origin?.affectedPlayerId === effectiveViewerId && (!origin.originKind || oath)
+      && await hasCanonicalTriggerOriginOwner(namespace, { roomId: room.id, roomCode: room.code }, {
+        schedulingRevision: evidence.control.scheduling_revision, projectionRevision: evidence.control.projection_revision,
+        ackedThrough: evidence.control.acked_through,
+        ...(oath ? { oathPayment: { originEventId: oath.origin.originEventId, operationKind: oath.operationKind } } : {}),
+      })) canonicalTriggerOrigin = origin;
   }
   return buildRoomProjection(snapshot, {
     credentialHash: context.credentialHash,

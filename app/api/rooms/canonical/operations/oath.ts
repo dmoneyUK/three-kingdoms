@@ -1,8 +1,8 @@
 import { cardDefinition } from "../../../../../game/cards";
 import { CARD_KINDS, type Card } from "../../../../../game/model";
-import type { NegationContinuation, NegationWindowPending, TriggerPending } from "../../../../../game/pending";
+import type { NegationContinuation, NegationWindowPending, TriggerOrigin, TriggerPending } from "../../../../../game/pending";
 import { parseCausalEnvelope } from "../../../../../game/presentation-causality";
-import type { CanonicalSnapshot } from "../contracts";
+import type { CanonicalControlRow, CanonicalSnapshot } from "../contracts";
 import { judgementRosterIsHumanOrControlledTest } from "./judgement-checkpoint";
 import { nextAliveSeat, playersInTurnOrder } from "../../../../../game/rules";
 
@@ -141,7 +141,9 @@ export function readCanonicalOathHandLoss(snapshot: CanonicalSnapshot) {
   const notice = events.filter(e => e.id === raw.readyAfterEventId);
   const paid = events.filter(e => record(e.card)?.id === lost.id && e.action === "play");
   if (notice.length !== 1 || notice[0]!.message !== `${actor.name} may use Second Wind to draw 1 card, or decline.`
-    || paid.length !== 1 || paid[0]!.player !== actor.name || paid[0]!.presentation !== true
+    || paid.length !== 1 || typeof paid[0]!.id !== "string" || !paid[0]!.id
+    || events.filter(event => event.id === paid[0]!.id).length !== 1
+    || paid[0]!.player !== actor.name || paid[0]!.presentation !== true || typeof paid[0]!.privateToPlayerId === "string"
     || !sameCard(paid[0]!.card, lost)
     || paid[0]!.resolutionId !== negation.rootResolutionId) return null;
   if (lost.kind === "Oath" ? paid[0]!.id !== negation.rootEventId
@@ -150,5 +152,21 @@ export function readCanonicalOathHandLoss(snapshot: CanonicalSnapshot) {
       || record(paid[0]!.publicFact)?.frameId !== negation.causal?.frameId) return null;
   const discard = parse(room.discard_json);
   if (!Array.isArray(discard) || discard.filter(card => sameCard(card, lost)).length !== 1) return null;
-  return { actor, window: typedWindow, trigger: raw as unknown as TriggerPending, lost };
+  return { actor, window: typedWindow, trigger: raw as unknown as TriggerPending, lost, paidEventId: paid[0]!.id as string };
+}
+
+/** Viewer-safe identity of the actual payment, revalidated against the suspended window.
+ * The public event is the played card event. No hand identity is projected. */
+export function readCanonicalOathPaymentOrigin(snapshot: Pick<CanonicalSnapshot, "room" | "players"> & {
+  control: CanonicalControlRow; hasWork: boolean; hasScheduler: boolean; hasScratch: boolean; hasSubmissions: boolean;
+}): { origin: TriggerOrigin; operationKind: "f1.w05.play" | "f1.w09.window_settle" } | null {
+  if (snapshot.hasWork || snapshot.hasScheduler || snapshot.hasScratch || snapshot.hasSubmissions) return null;
+  const proof = readCanonicalOathHandLoss({
+    room: snapshot.room, players: snapshot.players, protocol: { kind: "protected", control: snapshot.control },
+    submissions: [], work: [], scheduler: null, scratchCount: 0,
+  });
+  if (!proof?.trigger.readyAfterEventId) return null;
+  return { origin: { semantics: "PROVEN", originKind: "oath_payment", originEventId: proof.paidEventId,
+    triggerNoticeEventId: proof.trigger.readyAfterEventId, event: "hand_lost", affectedPlayerId: proof.actor.id,
+    lossZone: "hand", count: 1 }, operationKind: proof.lost.kind === "Oath" ? "f1.w05.play" : "f1.w09.window_settle" };
 }

@@ -2343,6 +2343,19 @@ export class BotProgressAlarm {
     else if (!windowRead && recoveryExitCommit && paidHandLoss) coverageKind = "w05_paid_hand_loss";
     else if (!windowRead && !turnContinue && !turnHandoff && recoveryExitCommit && !dyingObligation && !directDying)
       return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
+    // Retain the exact committed payment identity across ACK reclamation. The
+    // public projection still revalidates the suspended window and owner.
+    const oathPaymentWitness = oathLossProof && exactCommit && lastPermit && lastTerminalRow?.state === "committed"
+      && lastTerminalRow.roomUuid === identity.roomId && lastPermit.roomUuid === identity.roomId
+      && lastTerminalRow.sequence === lastPermit.sequence && lastPermit.sequence === coverThrough
+      && lastTerminalRow.mutationId === lastPermit.mutationId && lastTerminalRow.intentDigest === lastPermit.intentDigest
+      && lastTerminalRow.operationKind === lastPermit.operationKind && lastTerminalRow.effectId === `f1:${lastPermit.mutationId}`
+      && (oathLossProof.lost.kind === "Oath" && lastPermit.operationKind === "f1.w05.play"
+        || oathLossProof.lost.kind === "Negation" && lastPermit.operationKind === "f1.w09.window_settle" && oathSettlementCommit)
+      ? { originEventId: oathLossProof.paidEventId,
+        operationKind: lastPermit.operationKind as "f1.w05.play" | "f1.w09.window_settle",
+        sequence: lastPermit.sequence, mutationId: lastPermit.mutationId, intentDigest: lastPermit.intentDigest }
+      : undefined;
     const provenCoverageKind = coverageKind;
     if (!provenCoverageKind) return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
     let coverageGeneration = captured.generation;
@@ -2357,7 +2370,8 @@ export class BotProgressAlarm {
         const next: StoredCanonicalPermitState = { ...current, generation: current.generation + 1,
           coveredThrough: through, coveredS: control.scheduling_revision,
           descriptor: { kind: provenCoverageKind, schedulingRevision: control.scheduling_revision,
-            projectionRevision: control.projection_revision },
+            projectionRevision: control.projection_revision,
+            ...(provenCoverageKind === "w05_paid_hand_loss" && oathPaymentWitness ? { oathPayment: oathPaymentWitness } : {}) },
           ackPending, recoveryDue: ackPending ? this.now() + CANONICAL_PERMIT_RECOVERY_MS[0] : null };
         if (provenCoverageKind === "w13_turn_reaction" || turnContinue) {
           const t = current.serverTransport;
