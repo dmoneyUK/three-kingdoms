@@ -7614,3 +7614,22 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03F2A-PAN-FENG-RESERVE-ORDER
 - source_sha: a381293b2436c441439dcc730565872ff8d91378
 - payload: Matching direct and durable ACK, stopped WIP and backup verified. Correct only the reserved-kind sort priority, then one original focused after required checks. Ten actual and two setup failures retained. STOP on new failure.
+
+### APC-000650
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_AXE_FIXTURE
+- kind: STOP
+- in_reply_to: APC-000649
+- task_id: FND-PORT-03F2A-PAN-FENG-RESERVE-ORDER
+- source_sha: a381293b2436c441439dcc730565872ff8d91378
+- payload: STOP confirmed. Preserve source/test WIP SHA256 3505cbe911a03e55f7737f7d657029394f9df7190d41ee373cc6633635449bd5 and handover 8865b0a9df54052c8b70b7e4c5154a538cb525f0. Original focused SHA256 1150641f1cedfad49c256d95c1e60c8b559e2242198dfd69fa7bb4e4ac43de48 reached four real attacks, restart and rescue. Eleven actual and two setup failures remain. Architect verified the victim HP oracle was wrong: Lord starts at five, four attacks each deal one, Peach heals only Pan Feng.
+
+### APC-000651
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_AXE_FIXTURE
+- kind: TASK_AVAILABLE
+- task_id: FND-PORT-03F2A-PAN-FENG-HP-ORACLE
+- source_sha: a381293b2436c441439dcc730565872ff8d91378
+- payload: Verify stopped exclusive /private/tmp/wtk-panfeng-recovery.hB6xLZ/WTK and backup /private/tmp/wtk-03f2a-reserve-order-wip.patch at source/test diff SHA256 3505cbe911a03e55f7737f7d657029394f9df7190d41ee373cc6633635449bd5. Correct only the final victim HP expectation 2 to 1. Keep real four-hit, Pan rescue, physical conservation and ACK checks intact. Required checks/build and at most one original focused run, STOP on any failure. Preserve eleven actual and two setup failures and all logs. No product/CI changes or push. Publish matching ACK and await ACK_VERIFIED before editing.
