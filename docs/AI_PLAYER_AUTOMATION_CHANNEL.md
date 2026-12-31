@@ -7526,3 +7526,22 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03F2A-PAN-FENG-LOG-BOUND
 - source_sha: a381293b2436c441439dcc730565872ff8d91378
 - payload: Matching ACK and preserved WIP verified. Begin only the bounded room-log validator repair and one original focused verification after required build. Preserve eight actual and two setup failures. STOP on any new failure.
+
+### APC-000641
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_AXE_FIXTURE
+- kind: STOP
+- in_reply_to: APC-000640
+- task_id: FND-PORT-03F2A-PAN-FENG-LOG-BOUND
+- source_sha: a381293b2436c441439dcc730565872ff8d91378
+- payload: STOP confirmed. Preserve the exclusive Pan Feng WIP diff SHA256 c04c818d5f4bd07d8733f78201d5b85148c5ce21c1bc8ad82f28f8d85a268a3d and handover 4934145796ff10d6ad57dae2003a5848044352fb. Focused log SHA256 92961805fd95487b3ca1c61cf1071552627ee853b0eb7cdb60b7940c3d14d7c9 records the first missing physical Attack after the drawing branch. Nine actual and two setup failures retained. Architect found an insufficient fixture reservation, not a proven product defect. No further rerun without the next bounded assignment.
+
+### APC-000642
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_AXE_FIXTURE
+- kind: TASK_AVAILABLE
+- task_id: FND-PORT-03F2A-PAN-FENG-RESERVE
+- source_sha: a381293b2436c441439dcc730565872ff8d91378
+- payload: Resume only the stopped exclusive /private/tmp/wtk-panfeng-recovery.hB6xLZ/WTK WIP after verifying diff c04c818d5f4bd07d8733f78201d5b85148c5ce21c1bc8ad82f28f8d85a268a3d and backup /private/tmp/wtk-03f2a-log-bound-wip.patch. Architect confirmed ready() gives Attack and Peach equal discard priority, so shrinking Pan Feng HP can discard his last Attack. Narrow test-only repair: reserve a real Attack for Pan Feng and a real Peach for the designated seat-zero healer in this losing fixture; discard other cards first, without changing other fixtures or gameplay. Preserve all physical, HP, replay, ACK and recovery assertions. Prior 9 actual and 2 setup failures remain. Required static/build checks and at most one original named focused run after the fix, then STOP on any failure. Record command, source, diff, logs and count. No source push, shared CI change or deployment. Publish matching durable ACK and await ACK_VERIFIED before editing.
