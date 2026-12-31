@@ -161,7 +161,7 @@ const card = (kind, id, suit = "♠", rank = "7") => ({ id, kind, suit, rank });
 
 async function installPublicDrawJourneyObservation(page, privateCardIds = [], { positionForegroundOnPath = false } = {}) {
   await page.addInitScript(({ privateCardIds: hiddenIds, protectedGeometrySelector, positionForegroundOnPath: positionForeground }) => {
-    const capture = { samples: [], cancellations: [] };
+    const capture = { samples: [], cancellations: [], mutations: [], droppedMutations: 0 };
     Object.defineProperty(window, "__ux3PublicDrawJourneyCapture", { configurable: true, value: capture });
     Object.defineProperty(window, "__ux3PublicDrawCancellationProbe", {
       configurable: true,
@@ -338,9 +338,59 @@ async function installPublicDrawJourneyObservation(page, privateCardIds = [], { 
       read();
       if (wasMounted && frames < 180 && !frameId) frameId = requestAnimationFrame(tick);
     };
+    // Observe the actual DOM transitions independently of RAF sampling. A
+    // removed node can be inspected even when it vanished before the next RAF.
+    const phaseAttribute = "data-public-draw-journey-phase";
+    const eventAttribute = "data-public-draw-journey-event-id";
+    const nodeIds = new WeakMap();
+    let nextNodeId = 0;
+    let mutationSequence = 0;
+    const lifecycleObserver = new MutationObserver((records) => {
+      const observedAtMs = Math.round(performance.now() * 10) / 10;
+      const attributeAt = (node, attribute, index) => {
+        const later = records.find((record, next) => next > index && record.type === "attributes"
+          && record.target === node && record.attributeName === attribute);
+        return later ? later.oldValue : node.getAttribute(attribute);
+      };
+      const append = (node, index, kind, extra = {}) => {
+        const eventId = attributeAt(node, eventAttribute, index) ?? extra.oldEventId;
+        if (!eventId) return;
+        if (!nodeIds.has(node)) nodeIds.set(node, ++nextNodeId);
+        capture.mutations.push({
+          eventId, node: nodeIds.get(node), kind, observedAtMs, sequence: ++mutationSequence,
+          phase: attributeAt(node, phaseAttribute, index), ...extra,
+        });
+        if (capture.mutations.length > 512) {
+          capture.mutations.shift();
+          capture.droppedMutations += 1;
+        }
+      };
+      const journeyNodes = (node) => {
+        if (!(node instanceof Element)) return [];
+        return [...(node.matches(".public-draw-journey") ? [node] : []),
+          ...node.querySelectorAll(".public-draw-journey")];
+      };
+      for (const [index, record] of records.entries()) {
+        if (record.type === "attributes" && record.target instanceof Element
+          && record.target.matches(".public-draw-journey")) {
+          if (record.attributeName === phaseAttribute) {
+            append(record.target, index, "phase", { oldPhase: record.oldValue });
+          } else if (record.attributeName === eventAttribute) {
+            append(record.target, index, "event", { oldEventId: record.oldValue });
+          }
+        } else if (record.type === "childList") {
+          for (const node of record.addedNodes) for (const journey of journeyNodes(node)) append(journey, index, "added");
+          for (const node of record.removedNodes) for (const journey of journeyNodes(node)) append(journey, index, "removed");
+        }
+      }
+    });
     const observer = new MutationObserver(read);
     const start = () => {
       if (!document.documentElement) return;
+      lifecycleObserver.observe(document.documentElement, {
+        subtree: true, childList: true, attributes: true, attributeOldValue: true,
+        attributeFilter: [phaseAttribute, eventAttribute],
+      });
       observer.observe(document.documentElement, {
         subtree: true, childList: true, attributes: true,
         attributeFilter: ["style", "class", "data-public-draw-journey-phase", "data-public-draw-journey-event-id", "data-public-draw-journey-recipient-id"],
@@ -390,6 +440,9 @@ async function assertObservedPublicDrawJourney({ observerPage, actorPage, eventI
         visibilityState: document.visibilityState,
         reducedMotion: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true,
         matchingSamples: window.__ux3PublicDrawJourneyCapture?.samples?.filter((sample) => sample.eventId === expectedEventId).slice(-30) ?? [],
+        mutations: window.__ux3PublicDrawJourneyCapture?.mutations?.filter((entry) =>
+          entry.eventId === expectedEventId || entry.oldEventId === expectedEventId).slice(-80) ?? [],
+        droppedMutations: window.__ux3PublicDrawJourneyCapture?.droppedMutations ?? 0,
         journeyMarkers: matching(".public-draw-journey[data-public-draw-journey-event-id]", "data-public-draw-journey-event-id"),
         h4Markers: matching("[data-public-h4-event-id]", "data-public-h4-event-id"),
         announcementMarkers: matching("[data-public-card-announcement-event-id]", "data-public-card-announcement-event-id"),
@@ -422,10 +475,15 @@ async function assertObservedPublicDrawJourney({ observerPage, actorPage, eventI
   } catch (error) {
     const diagnostic = await observerPage.evaluate((expectedEventId) => {
       const table = document.querySelector(".play-table");
+      const draw = table?.querySelector(`.public-draw-journey[data-public-draw-journey-event-id="${CSS.escape(expectedEventId)}"]`);
       return {
         matchingSamples: window.__ux3PublicDrawJourneyCapture?.samples?.filter((sample) => sample.eventId === expectedEventId).slice(-30) ?? [],
+        mutations: window.__ux3PublicDrawJourneyCapture?.mutations?.filter((entry) =>
+          entry.eventId === expectedEventId || entry.oldEventId === expectedEventId).slice(-80) ?? [],
+        droppedMutations: window.__ux3PublicDrawJourneyCapture?.droppedMutations ?? 0,
         cancellations: window.__ux3PublicDrawJourneyCapture?.cancellations?.filter((sample) => sample.eventId === expectedEventId) ?? [],
-        draw: table?.querySelector(`.public-draw-journey[data-public-draw-journey-event-id="${CSS.escape(expectedEventId)}"]`)?.outerHTML.slice(0, 500) ?? null,
+        draw: draw ? { phase: draw.getAttribute("data-public-draw-journey-phase"), hidden: draw.hasAttribute("hidden"),
+          connected: draw.isConnected, backCount: draw.querySelectorAll('[data-public-draw-back="true"]').length } : null,
         h4: table?.querySelector(`[data-public-h4-event-id="${CSS.escape(expectedEventId)}"]`)?.getAttribute("style") ?? null,
         activity: table?.querySelector("[data-public-activity-chip='true']")?.getAttribute("style") ?? null,
       };
