@@ -23,6 +23,27 @@ import type { BotPacingKind } from "./bot-continuation-transport";
 import { isTestHandPresetId, STANDARD_PRESET_CARD_KINDS } from "../game/test-hand-presets";
 import { IMPLEMENTED_STANDARD_HEROES } from "../game/heroes";
 
+// D1 limits a string, BLOB, or row to 2,000,000 bytes. Room history is retained
+// in full, so validate its UTF-8 size separately from the smaller JSON fields.
+const MAX_CANONICAL_ROOM_LOG_BYTES = 2_000_000;
+function isCanonicalRoomLogJson(value: unknown): value is string {
+  return typeof value === "string" && value.length <= MAX_CANONICAL_ROOM_LOG_BYTES
+    && new TextEncoder().encode(value).byteLength <= MAX_CANONICAL_ROOM_LOG_BYTES;
+}
+function isNullableCanonicalRoomLogJson(value: unknown): value is string | null {
+  return value === null || isCanonicalRoomLogJson(value);
+}
+function isCanonicalRoomLogLines(value: unknown): value is string[] {
+  if (!Array.isArray(value) || value.length > 200) return false;
+  let minimumLength = 2;
+  for (const line of value) {
+    if (typeof line !== "string") return false;
+    minimumLength += line.length + 2;
+    if (minimumLength > MAX_CANONICAL_ROOM_LOG_BYTES) return false;
+  }
+  return isCanonicalRoomLogJson(JSON.stringify(value));
+}
+
 export const CANONICAL_PERMIT_STORAGE_KEY = "canonical-f1-v1";
 export const CANONICAL_PERMIT_RECOVERY_MS = [1_000, 2_000, 5_000] as const;
 export const CANONICAL_PERMIT_MAX_ATTEMPTS = CANONICAL_PERMIT_RECOVERY_MS.length + 1;
@@ -488,7 +509,7 @@ function parseCanonicalW04Transition(value: Record<string, unknown>): Extract<Ca
       || (value.expectedTurnSeat as number) < 0 || (value.expectedTurnSeat as number) >= 6)
     || !Number.isSafeInteger(value.expectedTurnEpoch) || (value.expectedTurnEpoch as number) < 0
     || !nullableText("expectedPhase", 80) || !nullableText("expectedPendingJson")
-    || !nullableText("expectedDeckJson") || !nullableText("expectedDiscardJson") || !nullableText("expectedLogJson")
+    || !nullableText("expectedDeckJson") || !nullableText("expectedDiscardJson") || !isNullableCanonicalRoomLogJson(value.expectedLogJson)
     || !nullableText("expectedSkillStateJson") || !nullableText("expectedCausalEnvelopeJson")
     || typeof value.resumePhase !== "string" || value.resumePhase.length > 80 || !value.resumePhase.startsWith("draw")
     || !Number.isSafeInteger(value.additionalCards) || (value.additionalCards as number) < -1
@@ -501,8 +522,7 @@ function parseCanonicalW04Transition(value: Record<string, unknown>): Extract<Ca
     || !nullableText("pendingJson") || !Array.isArray(value.deck) || value.deck.length > 108
     || !Array.isArray(value.discard) || value.discard.length > 108
     || !Array.isArray(value.drawnCards) || value.drawnCards.length > 108
-    || !Array.isArray(value.log) || value.log.length > 200
-    || value.log.some((entry) => typeof entry !== "string" || entry.length > 100_000)
+    || !isCanonicalRoomLogLines(value.log)
     || value.skillStateJson !== null && (typeof value.skillStateJson !== "string" || value.skillStateJson.length > 100_000)
     || value.deck.some((card) => !parsePhysicalCard(card))
     || value.discard.some((card) => !parsePhysicalCard(card))
@@ -605,7 +625,7 @@ function parseCanonicalW05InfluencingAttack(value: Record<string, unknown>):
     || typeof value.targetId !== "string" || !/^[0-9a-f-]{36}$/i.test(value.targetId)
     || value.targetId === value.actorId || value.phase !== "response"
     || typeof value.pendingJson !== "string" || value.pendingJson.length < 1 || value.pendingJson.length > 100_000
-    || typeof value.logJson !== "string" || value.logJson.length > 100_000
+    || !isCanonicalRoomLogJson(value.logJson)
     || value.skillStateJson !== null && (typeof value.skillStateJson !== "string" || value.skillStateJson.length > 100_000)
     || typeof value.causalEnvelopeJson !== "string" || value.causalEnvelopeJson.length < 1
     || value.causalEnvelopeJson.length > 100_000) return null;
@@ -641,7 +661,7 @@ function parseCanonicalW05Play(value: Record<string, unknown>): Extract<Canonica
     || typeof value.phase !== "string" || value.phase.length > 80
     || value.pendingJson !== null && !nullableText("pendingJson")
     || typeof value.discardJson !== "string" || value.discardJson.length > 100_000
-    || typeof value.logJson !== "string" || value.logJson.length > 100_000
+    || !isCanonicalRoomLogJson(value.logJson)
     || !nullableText("skillStateJson") || !nullableText("causalEnvelopeJson")
     || typeof value.handJson !== "string" || value.handJson.length > 20_000
     || typeof value.equipmentJson !== "string" || value.equipmentJson.length > 20_000
@@ -709,7 +729,7 @@ function parseCanonicalW05StratagemRoot(value: Record<string, unknown>): Extract
     || typeof value.phase !== "string" || value.phase.length > 80
     || !nullableText("pendingJson") || typeof value.deckJson !== "string" || value.deckJson.length > 100_000
     || typeof value.discardJson !== "string" || value.discardJson.length > 100_000
-    || typeof value.logJson !== "string" || value.logJson.length > 100_000
+    || !isCanonicalRoomLogJson(value.logJson)
     || !nullableText("skillStateJson") || !nullableText("causalEnvelopeJson")
     || typeof value.handJson !== "string" || value.handJson.length > 20_000
     || typeof value.judgementJson !== "string" || value.judgementJson.length > 20_000
@@ -791,7 +811,7 @@ function parseCanonicalW05StratagemContinue(value: Record<string, unknown>): Ext
       || value.phase.length > 80 || value.pendingJson !== null)
     || typeof value.deckJson !== "string" || value.deckJson.length > 100_000
     || typeof value.discardJson !== "string" || value.discardJson.length > 100_000
-    || typeof value.logJson !== "string" || value.logJson.length > 100_000
+    || !isCanonicalRoomLogJson(value.logJson)
     || !nullableText("skillStateJson") || !nullableText("causalEnvelopeJson")
     || typeof value.handJson !== "string" || value.handJson.length > 20_000
     || typeof value.judgementJson !== "string" || value.judgementJson.length > 20_000) return null;
@@ -846,10 +866,10 @@ function parseCanonicalPaidHandLossRestore(value: Record<string, unknown>): Extr
     || typeof value.actionRevision !== "string" || !value.actionRevision || value.actionRevision.length > 512
     || typeof value.expectedPendingJson !== "string" || !value.expectedPendingJson || value.expectedPendingJson.length > 100_000
     || typeof value.expectedSchedulingRevision !== "number" || !isSafeCounter(value.expectedSchedulingRevision)
-    || (value.expectedLogJson !== null && typeof value.expectedLogJson !== "string")
+    || !isNullableCanonicalRoomLogJson(value.expectedLogJson)
     || (value.handJson !== null && typeof value.handJson !== "string")
     || (value.deckJson !== null && typeof value.deckJson !== "string")
-    || (value.discardJson !== null && typeof value.discardJson !== "string") || typeof value.logJson !== "string") return null;
+    || (value.discardJson !== null && typeof value.discardJson !== "string") || !isCanonicalRoomLogJson(value.logJson)) return null;
   return { kind: value.kind, choice: value.choice, actorId: value.actorId, tokenHash: value.tokenHash,
     actionRevision: value.actionRevision, expectedPendingJson: value.expectedPendingJson,
     expectedSchedulingRevision: value.expectedSchedulingRevision, expectedLogJson: value.expectedLogJson,
@@ -869,7 +889,7 @@ function parseCanonicalJijiangDamage(value: Record<string, unknown>): Extract<Ca
     || !Number.isSafeInteger(value.observedAtMs) || (value.observedAtMs as number) < 0
     || !["play", "play-struck"].includes(String(value.phase))
     || !Number.isSafeInteger(value.hp) || (value.hp as number) < 1 || (value.hp as number) > 20
-    || typeof value.logJson !== "string" || value.logJson.length > 100_000) return null;
+    || !isCanonicalRoomLogJson(value.logJson)) return null;
   return { kind: "w11_jijiang_damage", actorId: value.actorId, tokenHash: value.tokenHash as string,
     actionRevision: value.actionRevision, expectedTurnSeat: value.expectedTurnSeat as number,
     expectedTurnEpoch: value.expectedTurnEpoch as number, expectedPendingJson: value.expectedPendingJson,
@@ -885,7 +905,7 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || typeof operation.actorId !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(operation.actorId)
       || typeof operation.tokenHash !== "string" || !/^[0-9a-f]{64}$/.test(operation.tokenHash)
       || typeof operation.eventId !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(operation.eventId)
-      || !safeCounter(operation.now) || typeof operation.logJson !== "string" || operation.logJson.length > 200_000) return null;
+      || !safeCounter(operation.now) || !isCanonicalRoomLogJson(operation.logJson)) return null;
     return operation as unknown as Extract<CanonicalOperationInput, { kind: "w14_idle_expiry" }>;
   }
   if (operation.kind === "w10_judgement_step") {
@@ -898,7 +918,7 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || typeof operation.seed !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.seed)
       || !safeCounter(operation.now) || !safeCounter(operation.expectedS) || !safeCounter(operation.expectedP)
       || (operation.cardId !== null && (typeof operation.cardId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.cardId)))
-      || typeof operation.phase !== "string" || typeof operation.logJson !== "string" || operation.logJson.length > 100_000
+      || typeof operation.phase !== "string" || !isCanonicalRoomLogJson(operation.logJson)
       || ![operation.expectedPendingJson, operation.pendingJson, operation.deckJson, operation.discardJson, operation.causalEnvelopeJson].every(textOrNull)
       || !Array.isArray(operation.playerChanges) || operation.playerChanges.length > 2
       || operation.playerChanges.some((change: unknown) => {
@@ -933,7 +953,7 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || typeof operation.actorId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.actorId)
       || typeof operation.expectedPendingJson !== "string" || !safeCounter(operation.expectedS)
       || !safeCounter(operation.expectedP) || !safeCounter(operation.turnEpoch) || !safeCounter(operation.turnSeat)
-      || typeof operation.logJson !== "string" || !nullableText(operation.discardJson)) return null;
+      || !isCanonicalRoomLogJson(operation.logJson) || !nullableText(operation.discardJson)) return null;
     if (operation.kind === "w10_judgement_destination") {
       if (typeof operation.checkpointJson !== "string" || !nullableText(operation.handJson)) return null;
       return operation as unknown as Extract<CanonicalOperationInput, { kind: "w10_judgement_destination" }>;
@@ -969,8 +989,8 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || operation.mountId !== null && (typeof operation.mountId !== "string" || !/^[0-9a-f-]{36}$/i.test(operation.mountId))
       || !["response", "resolving", "play", "play-struck"].includes(String(operation.phase))
       || !nullableText(operation.pendingJson) || !nullableText(operation.equipmentJson) || !nullableText(operation.causalEnvelopeJson)
-      || typeof operation.discardJson !== "string" || typeof operation.logJson !== "string"
-      || operation.discardJson.length > 100_000 || operation.logJson.length > 200_000
+      || typeof operation.discardJson !== "string" || !isCanonicalRoomLogJson(operation.logJson)
+      || operation.discardJson.length > 100_000
       || operation.hp !== null && (!Number.isSafeInteger(operation.hp) || (operation.hp as number) < 1 || (operation.hp as number) > 20)
       || !operation.ids || typeof operation.ids !== "object" || Array.isArray(operation.ids)
       || !exactRecord(operation.ids as Record<string, unknown>, ["event", "notice", "finish", "checkpoint"])
@@ -996,8 +1016,8 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
         || new Set(operation.cardKeys).size !== 2)
       || !["response", "resolving", "play", "play-struck"].includes(String(operation.phase))
       || !nullableText(operation.pendingJson) || !nullableText(operation.handJson) || !nullableText(operation.equipmentJson) || !nullableText(operation.causalEnvelopeJson)
-      || typeof operation.discardJson !== "string" || typeof operation.logJson !== "string"
-      || operation.discardJson.length > 100_000 || operation.logJson.length > 200_000
+      || typeof operation.discardJson !== "string" || !isCanonicalRoomLogJson(operation.logJson)
+      || operation.discardJson.length > 100_000
       || operation.hp !== null && (!Number.isSafeInteger(operation.hp) || (operation.hp as number) < 1 || (operation.hp as number) > 20)
       || !operation.ids || typeof operation.ids !== "object" || Array.isArray(operation.ids)
       || !exactRecord(operation.ids as Record<string, unknown>, ["event", "notice", "finish", "checkpoint"])
@@ -1027,7 +1047,8 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || typeof operation.phase !== "string" || !["response","play","play-struck"].includes(operation.phase)
       || operation.pendingJson !== null && typeof operation.pendingJson !== "string"
       || operation.causalEnvelopeJson !== null && typeof operation.causalEnvelopeJson !== "string"
-      || ["expectedPendingJson","discardJson","logJson","sourceHandJson","holderHandJson","holderEquipmentJson"]
+      || !isCanonicalRoomLogJson(operation.logJson) || !operation.logJson.length
+      || ["expectedPendingJson","discardJson","sourceHandJson","holderHandJson","holderEquipmentJson"]
         .some(key => typeof operation[key] !== "string" || !(operation[key] as string).length || (operation[key] as string).length > 100_000)
       || typeof operation.pendingJson === "string" && operation.pendingJson.length > 100_000
       || typeof operation.causalEnvelopeJson === "string" && operation.causalEnvelopeJson.length > 100_000) return null;
@@ -1050,7 +1071,8 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
         || operation.replacementId === operation.actorId || operation.replacementId === operation.sourceId
         : operation.cardId !== null || operation.replacementId !== null)
       || operation.phase !== "response"
-      || ["expectedPendingJson","pendingJson","discardJson","targetHandJson","targetEquipmentJson","logJson","causalEnvelopeJson"]
+      || !isCanonicalRoomLogJson(operation.logJson) || !operation.logJson.length
+      || ["expectedPendingJson","pendingJson","discardJson","targetHandJson","targetEquipmentJson","causalEnvelopeJson"]
         .some(key => typeof operation[key] !== "string" || !(operation[key] as string).length || (operation[key] as string).length > 200_000)
       || !operation.ids || typeof operation.ids !== "object" || Array.isArray(operation.ids)
       || !exactRecord(operation.ids as Record<string, unknown>, ["event","notice","checkpoint"])
@@ -1073,7 +1095,8 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || !["response","play","play-struck"].includes(String(operation.phase))
       || (operation.phase === "response" ? typeof operation.pendingJson !== "string" || typeof operation.causalEnvelopeJson !== "string"
         : operation.pendingJson !== null || operation.causalEnvelopeJson !== null)
-      || ["expectedPendingJson","deckJson","discardJson","sourceHandJson","targetHandJson","logJson"]
+      || !isCanonicalRoomLogJson(operation.logJson) || !operation.logJson.length
+      || ["expectedPendingJson","deckJson","discardJson","sourceHandJson","targetHandJson"]
         .some(key => typeof operation[key] !== "string" || !(operation[key] as string).length || (operation[key] as string).length > 200_000)
       || !operation.ids || typeof operation.ids !== "object" || Array.isArray(operation.ids)
       || !exactRecord(operation.ids as Record<string, unknown>, ["event","notice","finish"])
@@ -1098,7 +1121,7 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || !["response", "play", "play-struck"].includes(String(operation.phase))
       || !nullableText(operation.pendingJson) || !nullableText(operation.handJson) || !nullableText(operation.causalEnvelopeJson)
       || typeof operation.discardJson !== "string" || operation.discardJson.length > 100_000
-      || typeof operation.logJson !== "string" || operation.logJson.length > 200_000
+      || !isCanonicalRoomLogJson(operation.logJson)
       || operation.hp !== null && (!Number.isSafeInteger(operation.hp) || (operation.hp as number) < 1 || (operation.hp as number) > 20)
       || !operation.ids || typeof operation.ids !== "object" || Array.isArray(operation.ids)
       || !exactRecord(operation.ids as Record<string, unknown>, ["event", "notice", "finish", "checkpoint", "frame", "interaction"])
@@ -1124,8 +1147,8 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
         || operation.cardIds.some(id => typeof id !== "string" || !id.length || id.length > 128) || new Set(operation.cardIds).size !== 2 : operation.cardIds !== null)
       || !["response", "resolving", "play", "play-struck"].includes(String(operation.phase))
       || !nullableText(operation.pendingJson) || !nullableText(operation.handJson) || !nullableText(operation.equipmentJson) || !nullableText(operation.causalEnvelopeJson)
-      || typeof operation.discardJson !== "string" || typeof operation.logJson !== "string"
-      || operation.discardJson.length > 100_000 || operation.logJson.length > 200_000
+      || typeof operation.discardJson !== "string" || !isCanonicalRoomLogJson(operation.logJson)
+      || operation.discardJson.length > 100_000
       || operation.hp !== null && (!Number.isSafeInteger(operation.hp) || (operation.hp as number) < 1 || (operation.hp as number) > 20)
       || !operation.ids || typeof operation.ids !== "object" || Array.isArray(operation.ids)
       || !exactRecord(operation.ids as Record<string, unknown>, ["event", "notice", "finish", "checkpoint"])
@@ -1154,8 +1177,8 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
         || !["yue_jin_dauntless","diao_chan_beauty_outshining_moon","lu_meng_keji","lady_gan_divine_wisdom","zhuge_liang_stargazing","zhen_ji_luoshen"].includes(operation.effectId)
         || operation.cardId !== null && !uuid(operation.cardId)
         : operation.effectId !== null || operation.cardId !== null)
-      || ![operation.skillStateJson,operation.pendingJson,operation.deckJson,operation.discardJson,operation.logJson,operation.causalEnvelopeJson].every(json)
-      || typeof operation.logJson !== "string" || !Array.isArray(operation.playerChanges) || operation.playerChanges.length > 7) return null;
+      || ![operation.skillStateJson,operation.pendingJson,operation.deckJson,operation.discardJson,operation.causalEnvelopeJson].every(json)
+      || !isCanonicalRoomLogJson(operation.logJson) || !Array.isArray(operation.playerChanges) || operation.playerChanges.length > 7) return null;
     const changes = operation.playerChanges as Record<string, unknown>[];
     if (changes.some(c => !c || typeof c !== "object" || !exactRecord(c, ["playerId","hp","alive","handJson","judgementJson","equipmentJson"])
       || !uuid(c.playerId) || c.hp !== null && (!Number.isSafeInteger(c.hp) || (c.hp as number) < -20 || (c.hp as number) > 20)
@@ -1182,8 +1205,8 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || !["advance","apply","decline"].includes(String(operation.stage))
       || (operation.stage === "apply" ? operation.effectId !== "lady_gan_prudence" || !uuid(operation.targetId)
         : operation.effectId !== null || operation.targetId !== null)
-      || ![operation.skillStateJson,operation.pendingJson,operation.deckJson,operation.discardJson,operation.logJson,operation.causalEnvelopeJson].every(json)
-      || typeof operation.logJson !== "string" || !Array.isArray(operation.playerChanges) || operation.playerChanges.length > 7) return null;
+      || ![operation.skillStateJson,operation.pendingJson,operation.deckJson,operation.discardJson,operation.causalEnvelopeJson].every(json)
+      || !isCanonicalRoomLogJson(operation.logJson) || !Array.isArray(operation.playerChanges) || operation.playerChanges.length > 7) return null;
     const changes = operation.playerChanges as Record<string, unknown>[];
     if (changes.some(c => !c || typeof c !== "object" || !exactRecord(c, ["playerId","hp","alive","handJson","judgementJson","equipmentJson"])
       || !uuid(c.playerId) || c.hp !== null && (!Number.isSafeInteger(c.hp) || (c.hp as number) < -20 || (c.hp as number) > 20)
@@ -1211,8 +1234,8 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || (operation.kind === "w11_ordinary_damage") !== (operation.stage === "damage")
       || (operation.kind === "w12_continue") !== (operation.stage === "continue")
       || operation.providerId !== null && typeof operation.providerId !== "string" || operation.cardId !== null && !uuid(operation.cardId)
-      || ![operation.skillStateJson,operation.pendingJson,operation.deckJson,operation.discardJson,operation.logJson,operation.causalEnvelopeJson].every(json)
-      || typeof operation.logJson !== "string" || !Array.isArray(operation.playerChanges) || operation.playerChanges.length > 7) return null;
+      || ![operation.skillStateJson,operation.pendingJson,operation.deckJson,operation.discardJson,operation.causalEnvelopeJson].every(json)
+      || !isCanonicalRoomLogJson(operation.logJson) || !Array.isArray(operation.playerChanges) || operation.playerChanges.length > 7) return null;
     const changes = operation.playerChanges as Record<string, unknown>[];
     if (changes.some(c => !c || typeof c !== "object" || !exactRecord(c, ["playerId","hp","alive","handJson","judgementJson","equipmentJson"])
       || !uuid(c.playerId) || c.hp !== null && (!Number.isSafeInteger(c.hp) || (c.hp as number) < -20 || (c.hp as number) > 20)
@@ -1241,7 +1264,8 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || !["play", "play-struck"].includes(operation.expectedPhase) || operation.expectedPendingJson !== null
       || !Number.isSafeInteger(operation.observedAtMs) || (operation.observedAtMs as number) < 0
       || !["resolving", "dying"].includes(String(operation.phase)) || !text(operation.pendingJson)
-      || !text(operation.logJson) || operation.skillStateJson !== null && !text(operation.skillStateJson)
+      || !isCanonicalRoomLogJson(operation.logJson) || !operation.logJson.length
+      || operation.skillStateJson !== null && !text(operation.skillStateJson)
       || !text(operation.causalEnvelopeJson) || typeof operation.seed !== "string"
       || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(operation.seed)
       || !Number.isSafeInteger(operation.hp) || (operation.hp as number) < 0 || (operation.hp as number) > 19) return null;
@@ -1287,7 +1311,8 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || !safeCounter(operation.observedAtMs) || !safeCounter(operation.expectedTurnSeat) || !safeCounter(operation.expectedTurnEpoch)
       || !(operation.pendingJson === null && ["play", "play-struck"].includes(String(operation.phase))
         || operation.phase === "response" && text(operation.pendingJson)) || operation.causalEnvelopeJson !== null
-      || ![operation.expectedPendingJson, operation.deckJson, operation.discardJson, operation.logJson, operation.sourceHandJson,
+      || !isCanonicalRoomLogJson(operation.logJson)
+      || ![operation.expectedPendingJson, operation.deckJson, operation.discardJson, operation.sourceHandJson,
         operation.targetHandJson, operation.targetEquipmentJson, operation.targetJudgementJson].every(text)
       || operation.skillStateJson !== null && !text(operation.skillStateJson)) return null;
     return operation as unknown as Extract<CanonicalOperationInput, { kind: "w09_target_card" }>;
@@ -1302,7 +1327,8 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || !uuid(operation.seed) || !validCredentialHash(operation.tokenHash) || !safeCounter(operation.handIndex)
       || !safeCounter(operation.observedAtMs) || !safeCounter(operation.expectedTurnSeat) || !safeCounter(operation.expectedTurnEpoch)
       || !["play", "play-struck"].includes(String(operation.phase)) || operation.causalEnvelopeJson !== null
-      || ![operation.expectedPendingJson, operation.deckJson, operation.discardJson, operation.logJson,
+      || !isCanonicalRoomLogJson(operation.logJson)
+      || ![operation.expectedPendingJson, operation.deckJson, operation.discardJson,
         operation.sourceHandJson, operation.targetHandJson].every(text)
       || operation.skillStateJson !== null && !text(operation.skillStateJson)) return null;
     return operation as unknown as Extract<CanonicalOperationInput, { kind: "w09_target_hand" }>;
@@ -1327,7 +1353,7 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || !["response", "play", "play-struck"].includes(String(operation.phase)) && !((stargazing || operation.step === "divine_apply" || operation.step === "divine_decline") && operation.phase === "draw")
       && !(operation.step === "divine_apply" && operation.phase === "resolving")
       && !((operation.step === "fanjian_combined" || operation.step === "fanjian_card") && operation.phase === "dying")
-      || !text(operation.expectedPendingJson) || !text(operation.deckJson) || !text(operation.discardJson) || !text(operation.logJson)
+      || !text(operation.expectedPendingJson) || !text(operation.deckJson) || !text(operation.discardJson) || !isCanonicalRoomLogJson(operation.logJson) || !operation.logJson.length
       || ![operation.pendingJson, operation.causalEnvelopeJson].every(value => value === null || text(value))
       || stargazing && (!ids(operation.topIds) || !ids(operation.bottomIds))
       || fanjianKey && !(typeof operation.targetCardKey === "string" && /^hand:(0|[1-9][0-9]*)$/.test(operation.targetCardKey))
@@ -1353,7 +1379,7 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || !["choose", "complete"].includes(String(operation.step)) || !uuid(operation.actorId) || !uuid(operation.seed)
       || !safeCounter(operation.observedAtMs) || !safeCounter(operation.expectedTurnSeat) || !safeCounter(operation.expectedTurnEpoch)
       || !text(operation.expectedPendingJson) || !text(operation.phase) || !text(operation.deckJson)
-      || !text(operation.discardJson) || !text(operation.logJson)
+      || !text(operation.discardJson) || !isCanonicalRoomLogJson(operation.logJson) || !operation.logJson.length
       || ![operation.pendingJson, operation.skillStateJson, operation.causalEnvelopeJson, operation.handJson]
         .every(value => value === null || text(value))
       || (operation.step === "choose"
@@ -1372,7 +1398,7 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || operation.pendingJson !== null && (typeof operation.pendingJson !== "string" || operation.pendingJson.length > 100_000)
       || operation.deckJson !== null && (typeof operation.deckJson !== "string" || operation.deckJson.length > 100_000)
       || operation.discardJson !== null && (typeof operation.discardJson !== "string" || operation.discardJson.length > 100_000)
-      || typeof operation.logJson !== "string" || operation.logJson.length > 100_000
+      || !isCanonicalRoomLogJson(operation.logJson)
       || operation.skillStateJson !== null && (typeof operation.skillStateJson !== "string" || operation.skillStateJson.length > 100_000)
       || operation.causalEnvelopeJson !== null && (typeof operation.causalEnvelopeJson !== "string"
         || operation.causalEnvelopeJson.length > 100_000)
@@ -1550,7 +1576,7 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || !["expectedTurnSeat", "expectedTurnStartPublicSequence", "turnStartPublicSequence"].every((field) =>
         operation[field] === null || Number.isSafeInteger(operation[field]) && (operation[field] as number) >= 0)
       || !Number.isSafeInteger(operation.turnSeat) || (operation.turnSeat as number) < 0 || (operation.turnSeat as number) >= 6
-      || !strings.every(nullableString)
+      || !strings.every(nullableString) || !isNullableCanonicalRoomLogJson(operation.expectedLogJson)
       || typeof operation.phase !== "string" || !["draw", "response"].includes(operation.phase)
       || operation.pendingJson !== null && (typeof operation.pendingJson !== "string" || operation.pendingJson.length > 100_000)
       || typeof operation.skillStateJson !== "string" || operation.skillStateJson.length > 100_000

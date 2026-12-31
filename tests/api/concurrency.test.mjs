@@ -4020,15 +4020,16 @@ function parsePrivateState(value) {
   try { return typeof value === "string" ? JSON.parse(value) : null; } catch { return null; }
 }
 
-async function protectedRoomPost(action, values, { localCanonical = false } = {}) {
+async function protectedRoomPost(action, values, { localCanonical = false, drawEvidence = false } = {}) {
   const response = await fetch(`${baseUrl}${localCanonical ? "/__test/canonical" : "/api/rooms"}`, {
-    method: "POST", headers: { "content-type": "application/json" },
+    method: "POST", headers: { "content-type": "application/json",
+      ...(drawEvidence ? { "x-wtk-test-canonical-draw-evidence": "1" } : {}) },
     body: JSON.stringify(localCanonical ? { action, ...values } : { action, ...values }),
   });
   return { status: response.status, data: await response.json().catch(() => null) };
 }
 
-async function protectedRoomActAs(action, room, actorId, values = {}) {
+async function protectedRoomActAs(action, room, actorId, values = {}, options = {}) {
   const view = await state(room.code, room.token, false, actorId);
   assert.equal(view.status, 200, "the authenticated protected Test controller can read its selected seat");
   const context = {
@@ -4037,7 +4038,7 @@ async function protectedRoomActAs(action, room, actorId, values = {}) {
     ...(view.data.currentAction?.sharedWindow?.windowId ? { windowId: view.data.currentAction.sharedWindow.windowId }
       : view.data.currentAction?.negationWindowId ? { windowId: view.data.currentAction.negationWindowId } : {}),
   };
-  return protectedRoomPost(action, { code: room.code, token: room.token, ...values, context });
+  return protectedRoomPost(action, { code: room.code, token: room.token, ...values, context }, options);
 }
 
 async function openProtectedCanonicalResponseWindow(kind, { playerCount = 4 } = {}) {
@@ -5485,7 +5486,7 @@ registerProtectedRuntimeTest("FND-PORT-03D4B protected Eight Trigrams resolves r
   assert.equal(seen.size, 2, "both real Judgement colors were exercised");
 });
 
-async function openPrivateChoiceGame(lordHero, otherHero, presetHands = null, heroesBySeat = null) {
+async function openPrivateChoiceGame(lordHero, otherHero, presetHands = null, heroesBySeat = null, preferNonzeroOther = false) {
   const created = await protectedRoomPost("create-protected-lobby", { hostName: "Private choices" }, { localCanonical: true });
   assert.equal(created.status, 201);
   const room = { code: created.data.room.code, token: created.data.token,
@@ -5502,7 +5503,7 @@ async function openPrivateChoiceGame(lordHero, otherHero, presetHands = null, he
     FROM (SELECT * FROM players WHERE room_id=${quote(room.roomUuid)} AND seat >= 0 ORDER BY seat)`));
   room.lord = roster.find(player => player.role === "Lord");
   const ordered = [...roster.filter(player => player.seat >= room.lord.seat), ...roster.filter(player => player.seat < room.lord.seat)];
-  room.other = otherHero ? ordered[1] : null;
+  room.other = otherHero ? (preferNonzeroOther && ordered[1].seat === 0 ? ordered[3] : ordered[1]) : null;
   const otherHeroes = ["guan-yu", "zhao-yun", "zhang-liao", "cao-cao"].filter(hero => hero !== lordHero && hero !== otherHero);
   const heroes = heroesBySeat ? new Map(roster.map(player => [player.id, heroesBySeat[player.seat]]))
     : new Map([[room.lord.id, lordHero]]);
@@ -5777,6 +5778,198 @@ registerProtectedRuntimeTest("FND-PORT-04B2 protected turn reactions settle real
     await assertSettled(composure, clockBefore, apply ? 3 : 6);
     assert.equal(readPlayer(composure.lord.id).hand.length, apply ? original.hand.length : original.hp);
   }
+});
+
+registerProtectedRuntimeTest("FND-PORT-03F2A protected Axe of Insanity resolves real draws and dying HP loss", { timeout: 120_000 }, async () => {
+  const hands = kinds => Object.fromEntries(Array.from({ length: 4 }, (_, seat) => [seat, kinds]));
+  const readRoom = room => JSON.parse(query(`SELECT json_object('phase',phase,'seat',turn_seat,'epoch',turn_epoch,
+    'pending',json(pending_json),'deck',json(deck_json),'discard',json(discard_json),'skills',json(skill_state_json),
+    'log',json(log_json)) FROM rooms WHERE id=${quote(room.roomUuid)}`));
+  const readPlayers = room => JSON.parse(query(`SELECT json_group_array(json_object('id',id,'seat',seat,'hp',hp,'alive',alive,
+    'hand',json(hand_json),'judgement',json(judgement_json),'equipment',json(equipment_json)))
+    FROM (SELECT * FROM players WHERE room_id=${quote(room.roomUuid)} AND seat>=0 ORDER BY seat)`));
+  const player = (room, id) => readPlayers(room).find(p => p.id === id);
+  const ids = room => {
+    const r = readRoom(room);
+    return [...r.deck, ...r.discard, ...readPlayers(room).flatMap(p => [...p.hand, ...p.judgement, ...Object.values(p.equipment).filter(Boolean)])]
+      .map(c => c.id).sort();
+  };
+  const waitSettled = async room => {
+    const until = Date.now() + 15_000;
+    let control;
+    do {
+      control = privateChoiceControl(room);
+      if (control.s === control.p && control.reserved === control.sealed && control.sealed === control.acked) return control;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    } while (Date.now() < until);
+    assert.fail(`protected Axe watermark did not settle: ${JSON.stringify(control)}`);
+  };
+  const drawEvidence = value => {
+    const reasons = ["namespace", "initial_snapshot", "initialize", "allocate", "before_write", "apply_stale",
+      "apply_blocked", "apply_outcome", "permit_tuple", "receipt", "reconcile", "cover_ack", "final_read", "planner"];
+    if (!value || !reasons.includes(value.reason)) return null;
+    const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
+    const kinds = ["f1.w04.transition", "f1.w05.play", "f1.w11.damage", "f1.w12.dying", "f1.w12.continue",
+      "f1.w13.turn_end", "f1.w13.discard_open", "f1.w13.discard_commit", "f1.w13.handoff_wait",
+      "f1.w13.handoff_due", "f1.w13.handoff_advance", "f1.w13.turn_reaction", "other"];
+    const states = ["registered", "committed", "no_effect", "sealed_uncommitted", "other"];
+    return { reason: value.reason,
+      watermarks: value.watermarks ? Object.fromEntries(["s", "p", "reserved", "sealed", "acked"]
+        .map(key => [key, count(value.watermarks[key])])) : null,
+      lastPermit: value.lastPermit ? { sequence: count(value.lastPermit.sequence),
+        kind: kinds.includes(value.lastPermit.kind) ? value.lastPermit.kind : "other",
+        state: states.includes(value.lastPermit.state) ? value.lastPermit.state : "other" } : null };
+  };
+  const act = async (action, room, actor, values = {}) => {
+    await waitSettled(room);
+    const result = await protectedRoomActAs(action, room, actor.id, values, { drawEvidence: action === "draw" });
+    if (result.status !== 200) {
+      const categories = new Map([
+        ["You may play only one Attack per turn.", "attack_limit"],
+        ["The Attack effect could not be safely confirmed.", "protected_commit"],
+        ["That action is stale. The table has advanced to the next actor.", "stale_context"],
+        ["The turn changed before that action completed. Refreshing the table.", "turn_changed"],
+        ["One or more selected characters cannot be targeted by Attack.", "target_restricted"],
+      ]);
+      const current = readRoom(room), row = player(room, actor.id);
+      const phase = ["draw", "play", "play-struck", "response", "dying", "discard", "resolving"].includes(current.phase) ? current.phase : "other";
+      const crossbow = Object.values(row?.equipment ?? {}).some(card => card?.kind === "ZhugeCrossbow");
+      const hasCard = row?.hand.some(card => card.id === values.cardId) ?? false;
+      assert.fail(`${action} protected Axe: ${JSON.stringify({ status: result.status,
+        category: categories.get(result.data?.error) ?? "other", phase, sourceTurn: current.seat === actor.seat,
+        crossbow, hasCard, axeUsed: current.skills?.axeOfInsanityUsed === true,
+        drawEvidence: drawEvidence(result.data?.localDrawEvidence) })}`);
+    }
+    return result;
+  };
+  const waitRoom = async (room, predicate, label) => {
+    const until = Date.now() + 15_000;
+    let current;
+    do {
+      current = readRoom(room);
+      if (predicate(current)) return current;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    } while (Date.now() < until);
+    assert.fail(`${label}: phase=${current?.phase}, pending=${current?.pending?.kind ?? "none"}`);
+  };
+  const ready = async (room, seat, afterEpoch = -1, reservedKinds = null) => {
+    for (let i = 0; i < 10; i++) {
+      const r = await waitRoom(room, r => ["draw", "play", "play-struck"].includes(r.phase), "turn available");
+      const actor = readPlayers(room).find(p => p.seat === r.seat);
+      assert.ok(actor);
+      if (r.phase === "draw") await act("draw", room, actor);
+      const current = await waitRoom(room, r => ["play", "play-struck"].includes(r.phase), "draw complete");
+      if (current.seat === seat && current.epoch > afterEpoch) return;
+      await act("end_turn", room, actor);
+      const after = await waitRoom(room, r => r.phase === "discard" || r.epoch > current.epoch && r.phase === "draw", "turn end");
+      if (after.phase === "discard") {
+        const row = player(room, actor.id);
+        const excess = row.hand.length - row.hp;
+        assert.ok(excess > 0);
+        const keepKind = reservedKinds?.get(actor.id);
+        const priority = c => c.kind === keepKind ? 0 : c.kind === "Attack" || c.kind === "Peach" ? 1 : 2;
+        const ordered = [...row.hand].sort((a, b) => priority(b) - priority(a));
+        await act("discard_cards", room, actor, { cardIds: ordered.slice(0, excess).map(c => c.id) });
+        await waitRoom(room, r => r.epoch > current.epoch && r.phase === "draw", "discard handoff");
+      }
+    }
+    assert.fail("the next source turn was not reached");
+  };
+  const hit = async (room, source, target) => {
+    const attack = player(room, source.id).hand.find(c => c.kind === "Attack");
+    assert.ok(attack, "a real Attack is available");
+    const before = await waitSettled(room);
+    const hp = player(room, target.id).hp;
+    await act("play_card", room, source, { cardId: attack.id, targetId: target.id });
+    await act("decline_response", room, target);
+    assert.equal(player(room, target.id).hp, hp - 1);
+    const after = await waitSettled(room);
+    assert.ok(Object.keys(before).every(k => after[k] === before[k] + 2), "play and damage each commit and ACK once");
+    assert.equal(readRoom(room).discard.filter(c => c.id === attack.id).length, 1);
+    return attack;
+  };
+  const facts = room => readRoom(room).log.flatMap(line => {
+    if (typeof line !== "string" || !line.startsWith("@event:")) return [];
+    try { const event = JSON.parse(line.slice(7)); return event.publicFact?.label === "Axe of Insanity" ? [event.publicFact] : []; }
+    catch { return []; }
+  });
+
+  const drawing = await openPrivateChoiceGame("pan-feng", "huang-yueying", {
+    ...hands(["Attack", "Attack", "Dodge", "Peach"]), 0: ["ZhugeCrossbow", "Attack", "Attack", "Peach"],
+  }, ["pan-feng", "huang-yueying", "guan-yu", "cao-cao"]);
+  const drawingInventory = ids(drawing);
+  assert.equal(new Set(drawingInventory).size, 108);
+  const [source, target] = readPlayers(drawing);
+  await ready(drawing, source.seat);
+  const crossbow = player(drawing, source.id).hand.find(c => c.kind === "ZhugeCrossbow");
+  assert.ok(crossbow);
+  await act("play_card", drawing, source, { cardId: crossbow.id });
+  const top = readRoom(drawing).deck.slice(0, 2).map(c => c.id);
+  const handBefore = player(drawing, source.id).hand.length;
+  const sourceHp = player(drawing, source.id).hp;
+  const first = await hit(drawing, source, target);
+  assert.ok(player(drawing, target.id).hp < sourceHp, "the damaged target has less HP than Pan Feng");
+  assert.equal(player(drawing, source.id).hp, sourceHp, "the draw branch leaves Pan Feng's HP unchanged");
+  assert.equal(readRoom(drawing).skills.axeOfInsanityUsed, true);
+  assert.equal(player(drawing, source.id).hand.length, handBefore + 1);
+  for (const id of top) assert.equal(player(drawing, source.id).hand.filter(c => c.id === id).length, 1);
+  assert.equal(facts(drawing).length, 1);
+  await hit(drawing, source, target);
+  assert.equal(facts(drawing).length, 1, "the second real Attack cannot activate Axe in the same Play Phase");
+  const beforeReplay = await waitSettled(drawing);
+  const replay = await protectedRoomActAs("play_card", drawing, source.id, { cardId: first.id, targetId: target.id });
+  assert.equal(replay.status, 400);
+  assert.equal(replay.data?.error, "That card is not in your hand.");
+  assert.deepEqual(privateChoiceControl(drawing), beforeReplay, "replay does not advance any protected watermark");
+  assert.equal(facts(drawing).length, 1, "replay does not repeat Axe");
+  assert.equal(readRoom(drawing).discard.filter(card => card.id === first.id).length, 1);
+  assert.equal(readPlayers(drawing).flatMap(p => p.hand).filter(card => card.id === first.id).length, 0);
+  assert.deepEqual(ids(drawing), drawingInventory);
+
+  const losing = await openPrivateChoiceGame("lü-bu", "pan-feng",
+    { ...hands(["Attack", "Attack", "Attack", "Attack"]), 0: ["Peach", "Attack", "Attack", "Attack"] }, null, true);
+  const losingInventory = ids(losing), pan = losing.other, victim = losing.lord;
+  const designatedHealer = readPlayers(losing).find(p => p.seat === 0);
+  assert.ok(designatedHealer && designatedHealer.id !== pan.id);
+  const reservedKinds = new Map([[pan.id, "Attack"], [designatedHealer.id, "Peach"]]);
+  for (let i = 0; i < 4; i++) {
+    const previousEpoch = i === 0 ? -1 : readRoom(losing).epoch;
+    await ready(losing, pan.seat, previousEpoch, reservedKinds);
+    const hp = player(losing, pan.id).hp;
+    await hit(losing, pan, victim);
+    assert.equal(player(losing, pan.id).hp, hp - 1, "Axe costs HP without dealing damage to its owner");
+    assert.equal(readRoom(losing).skills.axeOfInsanityUsed, true);
+  }
+  const window = readRoom(losing).pending;
+  assert.equal(window?.kind, "shared_response_window");
+  assert.equal(window?.continuation?.mode, "DYING_PEACH");
+  assert.equal(window?.targetId, pan.id);
+  assert.equal(facts(losing).filter(f => f.committedOutcome?.changes?.[0]?.kind === "HP_LOST_TO_EFFECT").length, 4);
+  if (process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL) {
+    const restarted = await restartLocalWorker();
+    assert.equal(restarted.state, "restarted");
+    assert.equal(restarted.persistPathStable, true);
+  }
+  const healer = readPlayers(losing).find(p => p.seat === 0);
+  assert.ok(healer && healer.id !== pan.id);
+  const peach = player(losing, healer.id).hand.find(c => c.kind === "Peach");
+  assert.ok(peach, "the rescuer retains a real Peach");
+  for (const id of window.priorityPlayerIds) {
+    const actor = readPlayers(losing).find(p => p.id === id);
+    assert.ok(actor);
+    await act(id === healer.id ? "respond" : "skip_rescue", losing, actor, {
+      windowId: window.windowId, ...(id === healer.id ? { providerId: "card", cardId: peach.id } : {}),
+    });
+  }
+  await waitRoom(losing, r => ["play", "play-struck"].includes(r.phase) && r.pending === null && r.seat === pan.seat, "rescue resumes the original turn");
+  assert.equal(player(losing, pan.id).hp, 1);
+  assert.equal(player(losing, victim.id).hp, 1);
+  assert.equal(facts(losing).length, 4, "rescue does not repeat HP loss");
+  assert.deepEqual(ids(losing), losingInventory);
+  const settled = await waitSettled(losing);
+  assert.equal(settled.reserved, settled.sealed);
+  assert.equal(settled.sealed, settled.acked);
+  assert.equal(settled.s, settled.p);
 });
 
 registerProtectedRuntimeTest("FND-PORT-03F2A protected Legacy distributes actual cards after damage and resumes Play", { timeout: 90_000 }, async () => {

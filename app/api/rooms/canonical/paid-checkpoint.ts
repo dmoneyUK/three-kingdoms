@@ -225,7 +225,8 @@ const dyingEffect = variant("draw_cards", { playerId: id, amount: positive, labe
 const dying = variant("dying", { sourceId: nullable(id), targetId: id, actorId: id, remainingIds: strings,
   deadline: nonNegative, resumePlayerId: id, reason: text }, {
   sharedRescue: shape({ round: positive }, { responseEventId: id }), resumePhase: phase, resumePending: groupResponse,
-  resumeTrigger: damage, resumeEffect: dyingEffect, rootEventId: id, origin, borrowedSwordOrigin: borrowedSwordDamageOrigin, causal,
+  resumeTrigger: damage, resumeEffect: dyingEffect, rootEventId: id, origin, borrowedSwordOrigin: borrowedSwordDamageOrigin,
+  hpLossCause: oneOf("pan_feng_axe_of_insanity"), causal,
 });
 const loss = shape({ playerId: id, lostCards: cards }, { reason: text });
 const beforeHand = shape({ playerId: id, beforeHand: cards });

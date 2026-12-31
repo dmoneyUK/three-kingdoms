@@ -50,6 +50,7 @@ const requestedApiTestFiles = localEnv.GAME_TEST_FILES?.split(",").filter(Boolea
 const apiTestFiles = requestedApiTestFiles?.length ? requestedApiTestFiles : discoveredApiTestFiles;
 const workerRestartOptIn = process.env.GAME_TEST_ENABLE_WORKER_RESTART_CONTROL;
 const workerRestartTestNames = new Set([
+  "FND-PORT-03F2A protected Axe of Insanity resolves real draws and dying HP loss",
   "FND-PORT-04B1 PROTECTED: excess hand discard resumes the next living turn after same-store restart",
   "FND-PORT-02D2B PROTECTED: lethal Self Sacrifice resolves real rescue or defeat without a second cost",
   "FND-PORT-03A W07 ACK survives same-store Worker restart and deadline Alarm",
