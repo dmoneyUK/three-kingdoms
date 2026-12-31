@@ -1,6 +1,6 @@
 # AI Player Manager — Current Handover
 
-**Checkpoint 2026-12-31 04:32 UTC.** Replace this view at safe checkpoints. Agent-owned handovers and the [APC channel](https://github.com/dmoneyUK/three-kingdoms/blob/4fae3ec4/docs/AI_PLAYER_AUTOMATION_CHANNEL.md) retain detailed evidence.
+**Checkpoint 2026-12-31 04:37 UTC.** Replace this view at safe checkpoints. Agent-owned handovers and the [APC channel](https://github.com/dmoneyUK/three-kingdoms/blob/4fae3ec4/docs/AI_PLAYER_AUTOMATION_CHANNEL.md) retain detailed evidence.
 
 | Owner | Current state | Next action |
 | --- | --- | --- |
@@ -8,6 +8,8 @@
 | Manager / [#243](https://github.com/dmoneyUK/three-kingdoms/pull/243) | Exact green `b8310ed1` normally merged as Main `751de257`. Only two test helpers changed. [Main run 52900354519](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52900354519) in progress. | Observe required CI/CD. Failure-only interval evidence is diagnostic, not a proven C07 root fix. |
 | C07_TRACE / Manager | [APC-645](https://github.com/dmoneyUK/three-kingdoms/blob/b6c1ca4c3faf82ec8a077d9834f1142a8a0c3f90/docs/AI_PLAYER_AUTOMATION_CHANNEL.md#apc-000645) closed the single local diagnostic, 1/1 PASS in 4373ms. Worker-only trace lacked D1 commit and observer overlap on success. Historical three-failure STOP remains. | Use new evidence only from normal required CI. No blind rerun, threshold or product change. |
 | AXE_FIXTURE / Pan Feng | [APC-650–653](https://github.com/dmoneyUK/three-kingdoms/blob/4fae3ec4/docs/AI_PLAYER_AUTOMATION_CHANNEL.md#apc-000650). Exclusive `/private/tmp/wtk-panfeng-recovery.hB6xLZ/WTK`, WIP `3505cbe9` backed up. Architect verified final victim HP is 1, not 2. | Agent corrects only that oracle and performs one original focused after checks. Retain 11 actual + 2 setup failures, STOP on failure. |
-| Manager / 04B2 | Re-anchored controlled `4a995bc6` + `31966908` to Main `751de257` in `/private/tmp/wtk-04b2-current.5SuKqr/WTK`, local `1151ef41`. Build passed. Original focused failed waiting at `resolving/canonical_paid_checkpoint`, [log](/private/tmp/wtk-04b2-current-focused.log) SHA256 `467350903a7833b26281a5a1e362c8e3a8a009ae09d258b139da4e2d17fd18c2`. | C07_TRACE reviewing integration read-only. Preserve 1 setup + 4 actual failures; no further run or promotion without concrete review. UX reader remains separately owned. |
+| Manager / 04B2 | Re-anchored `4a995bc6` + `31966908` on Main `751de257`. Source `fae2e2b8` in `/private/tmp/wtk-04b2-current.5SuKqr/WTK` restores the turn-end identity guard dropped during integration. Build, scoped ESLint, diff-check and original paid-Discard focused 1/1 PASS. [Log](/private/tmp/wtk-04b2-current-fix-focused.log) SHA256 `b008f2a9d6570fef9a31013437e4303c5f59026e35a49a54cbe789428e07022b`. | [UX read-seam handoff](https://github.com/dmoneyUK/three-kingdoms/issues/9#issuecomment-8244310686) sent. Retain 1 setup + 4 actual failures. Integrate accepted UX selector and normal scoped R7 only after actual source is available. |
+
+Oath/Negation → Second Wind has no current typed origin proof. [Contract review](https://github.com/dmoneyUK/three-kingdoms/issues/9#issuecomment-8244280830) provides the narrow read-only fence and viewer-only proposal. UX owns its consumer.
 
 No manual deploy, migration, activation, hosted gameplay, shared CI change or gate bypass. Required normal PR CI and automatic CD remain in force.
