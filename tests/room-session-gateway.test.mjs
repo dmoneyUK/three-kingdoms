@@ -20,7 +20,7 @@ import { isLocalTriumphantRead, isLocalTriumphantPostHint, isLocalTriumphantSucc
 import { isLocalSelfSacrificeRead, localSelfSacrificePostIntent, isLocalSelfSacrificePending, isLocalSelfSacrificeSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalComposureRead, isLocalComposureSuccessor, isLocalComposureTurnRead, localComposurePostIntent } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalGanglieRead, isLocalGanglieSuccessor, localGangliePostIntent } from "../app/room-session/local-room-read-capability.ts";
-import { isLocalPanFengAxeRead, isLocalPanFengAxeSuccessor } from "../app/room-session/local-room-read-capability.ts";
+import { isLocalPanFengAxeLethalSuccessor, isLocalPanFengAxeRead, isLocalPanFengAxeSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { normalizeRoomData } from "../game/room-safety.js";
 import { isLocalRetaliationRead, isLocalRetaliationSuccessor, localRetaliationPostIntent } from "../app/room-session/local-room-read-capability.ts";
 import { runSharedResponseExpiryAttempt } from "../game/shared-response-expiry.ts";
@@ -3845,6 +3845,71 @@ test("local damage reactions publish only proven clocked outcomes", async () => 
     ] }), false);
     assert.equal(isLocalPanFengAxeSuccessor(axeBefore, { ...axeAfter, myHand: [heldCard, drawn[0], { ...drawn[1], suit: "♦" }] }), false);
     assert.equal(isLocalPanFengAxeRead({ ...axeBefore, pendingAttack: { ...axeBefore.pendingAttack, sequenceStartCardId: "other" } }), false);
+
+    const lethalBefore = { ...axeBefore, players: axeBefore.players.map(p => p.id === source ? { ...p, hp: 1 } : p) };
+    const loss = axeFact("axe-loss", "SKILL_USED", source, [source],
+      { kind: "skill", label: "Axe of Insanity" }, [{ kind: "HP_LOST_TO_EFFECT", playerId: source, amount: 1 }],
+      { label: "Axe of Insanity", effect: { kind: "lose_hp" } });
+    const window = { semantics: "PROVEN", windowId: "axe-dying-window", mode: "DYING_PEACH",
+      requesterId: source, targetId: source, openedAt: wireNow, deadline: wireNow + 8000,
+      stage: "COLLECTING", expiryOwner: "canonical_server_v1" };
+    const dyingScene = { ...axeScene, stage: "DYING", activeSourceId: null, activeResolverId: null,
+      decisionActorId: null, activeTargetIds: [source] };
+    const dying = { ...lethalBefore, phase: "dying", actionRevision: "axe-dying", pending: { kind: "dying" },
+      pendingAttack: null, pendingDying: { kind: "dying", sourceId: null, targetId: source, origin: null,
+        recoveryNeeded: 1, deadline: window.deadline },
+      players: lethalBefore.players.map(p => ({ ...p, hp: p.id === source ? 0 : 2 })),
+      currentAction: { version: 3, kind: "dying", actorId: null, deadline: window.deadline,
+        sharedWindow: { windowId: window.windowId, locked: false, choice: null }, legalActions: [] },
+      timelineHistory: [axeRoot, axeNotice(axeDamage), axeNotice(loss)],
+      presentationSnapshot: { identity: { interactionId: axeIdentity.interactionId, checkpointId: axeIdentity.checkpointId,
+        presentationRevision: axeIdentity.presentationRevision }, interaction: dyingScene, sharedResponseWindow: window,
+        publicEventFacts: [], retainedPublicEventFacts: [axeDamage, loss], attackHitSettlements: [axeHit] } };
+    const peach = { id: "axe-rescue-peach", kind: "Peach", suit: "♥", rank: "4" };
+    const rescue = axeFact("axe-rescue", "CARD_PLAYED", target, [source], { kind: "card", label: "Peach" },
+      [{ kind: "HP_RECOVERED", playerId: source, amount: 1 }], { label: "Peach" });
+    const rescueEvent = { type: "card", id: "axe-rescue", action: "play", actorId: target, card: peach,
+      resolutionId: "axe-resolution" };
+    const contribution = { semantics: "PROVEN", eventId: rescueEvent.id, windowId: window.windowId,
+      mode: "DYING_PEACH", actorId: target, requesterId: source, targetId: source,
+      cardIds: [peach.id], effectiveKind: "Peach", message: "Rescued" };
+    const recovered = { ...dying, phase: "resolving", actionRevision: "axe-recovery",
+      players: dying.players.map(p => p.id === source ? { ...p, hp: 1 } : p),
+      timelineHistory: [...dying.timelineHistory, rescueEvent],
+      presentationSnapshot: { publicEventFacts: [], retainedPublicEventFacts: [axeDamage, loss, rescue],
+        attackHitSettlements: [axeHit], sharedResponseContributions: [contribution] } };
+    const axeResumed = { ...recovered, phase: "play-struck", actionRevision: "axe-resumed", pending: null,
+      pendingDying: null, isMyTurn: true, isMyAction: true,
+      currentAction: { version: 3, kind: "turn", actorId: source, legalActions: ["play_card"] } };
+    assert.equal(isLocalPanFengAxeRead(lethalBefore), true);
+    assert.equal(isLocalPanFengAxeSuccessor(lethalBefore, axeResumed), false);
+    assert.equal(isLocalPanFengAxeLethalSuccessor(dying, recovered), true);
+    assert.equal(isLocalPanFengAxeLethalSuccessor(recovered, axeResumed), true);
+    assert.equal(isLocalPanFengAxeLethalSuccessor(dying, axeResumed), true);
+    assert.equal(isLocalPanFengAxeLethalSuccessor({ ...dying, presentationSnapshot: {
+      ...dying.presentationSnapshot, sharedResponseWindow: { ...window, expiryOwner: undefined } } }, axeResumed), false);
+    assert.equal(isLocalPanFengAxeLethalSuccessor(dying, { ...axeResumed, meId: target }), false);
+    assert.equal(isLocalPanFengAxeLethalSuccessor(dying, { ...axeResumed, presentationSnapshot: {
+      ...axeResumed.presentationSnapshot, sharedResponseContributions: [{ ...contribution, windowId: "other" }] } }), false);
+    assert.equal(isLocalPanFengAxeLethalSuccessor(dying, { ...axeResumed, presentationSnapshot: {
+      ...axeResumed.presentationSnapshot, retainedPublicEventFacts: [axeDamage, loss, { ...rescue, rootEventId: "other" }] } }), false);
+    assert.equal(isLocalPanFengAxeLethalSuccessor(dying, { ...axeResumed, presentationSnapshot: {
+      ...axeResumed.presentationSnapshot, attackHitSettlements: [axeHit, axeHit] } }), false);
+    assert.equal(isLocalPanFengAxeLethalSuccessor(dying, { ...axeResumed, myHand: [] }), false);
+    const selfDying = { ...dying, myHand: [heldCard, peach] };
+    const selfRescue = axeFact("axe-rescue", "CARD_PLAYED", source, [source], { kind: "card", label: "Peach" },
+      [{ kind: "HP_RECOVERED", playerId: source, amount: 1 }], { label: "Peach" });
+    const selfResumed = { ...axeResumed, timelineHistory: [...dying.timelineHistory, { ...rescueEvent, actorId: source }],
+      presentationSnapshot: { ...axeResumed.presentationSnapshot, retainedPublicEventFacts: [axeDamage, loss, selfRescue],
+        sharedResponseContributions: [{ ...contribution, actorId: source }] } };
+    assert.equal(isLocalPanFengAxeLethalSuccessor(selfDying, selfResumed), true);
+    assert.equal(isLocalPanFengAxeLethalSuccessor(selfDying, { ...selfResumed, myHand: [heldCard, peach] }), false);
+    const firstAid = axeFact("axe-rescue", "CARD_PLAYED", target, [source], { kind: "skill", label: "First Aid" },
+      [{ kind: "HP_RECOVERED", playerId: source, amount: 1 }], { label: "First Aid" });
+    assert.equal(isLocalPanFengAxeLethalSuccessor(dying, { ...axeResumed,
+      timelineHistory: [...dying.timelineHistory, { ...rescueEvent, card: heldCard, playedAs: "peach" }],
+      presentationSnapshot: { ...axeResumed.presentationSnapshot, retainedPublicEventFacts: [axeDamage, loss, firstAid],
+        sharedResponseContributions: [{ ...contribution, cardIds: [heldCard.id] }] } }), true);
     const axeGateway = v1Harness({
       readCapability: candidate => localRoomReadCapability(candidate ?? axeGateway.store.getSnapshot()),
       retainLocalCoherentResult: (candidate, view) => {
@@ -3869,6 +3934,29 @@ test("local damage reactions publish only proven clocked outcomes", async () => 
     assert.equal(axeGateway.store.getClockSnapshot()?.instance, axeInstance);
     assert.equal(axeGateway.store.getSnapshot().actionRevision, "axe-after");
     assert.equal(axeGateway.store.getSnapshot().timelineHistory.find(event => event.id === "axe-damage").publicAttackHitSettlement, undefined);
+    const lethalGateway = v1Harness({
+      readCapability: candidate => localRoomReadCapability(candidate ?? lethalGateway.store.getSnapshot()),
+      retainLocalCoherentResult: (candidate, view) => {
+        const pair = lethalGateway.store.getPairedSnapshot();
+        return Boolean(view.active && view.instance && view.viewerId === source && view.roomCode === "ABCDE"
+          && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
+          && pair.sessionView.viewerId === view.viewerId && isLocalPanFengAxeLethalSuccessor(pair.room, candidate));
+      },
+    });
+    lethalGateway.queue(json({ ...dying, timeline: dying.timelineHistory }));
+    await lethalGateway.gateway.restoreSavedSession();
+    lethalGateway.queue(v1Response({ value: { ...dying, timeline: dying.timelineHistory } }));
+    await lethalGateway.gateway.refresh();
+    const lethalInstance = lethalGateway.gateway.view.instance;
+    for (const next of [recovered, axeResumed]) {
+      lethalGateway.queue(v1Response({ value: { ...next, timeline: next.timelineHistory } }));
+      await lethalGateway.gateway.refresh({ forceFresh: true });
+      assert.equal(lethalGateway.gateway.view.instance, lethalInstance);
+      assert.equal(lethalGateway.requests.at(-1).mode, "v1");
+      assert.equal(lethalGateway.requests.at(-1).tag, null);
+      assert.equal(lethalGateway.store.getClockSnapshot()?.instance, lethalInstance);
+      assert.equal(lethalGateway.store.getSnapshot().actionRevision, next.actionRevision);
+    }
   } finally {
     if (previous) Object.defineProperty(globalThis, "document", previous);
     else delete globalThis.document;
