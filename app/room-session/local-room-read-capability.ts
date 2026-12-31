@@ -1584,6 +1584,171 @@ export function isLocalGuoJiaSuccessor(current: Room | null, candidate: Room): b
     && arrival.proof.cardId === judgement.effectiveCard.id);
 }
 
+// Cavalry is supported only for the server-proven, single physical Attack root.
+// The judging player is the source, while the Attack target remains distinct.
+function localCavalryScope(room: Room | null) {
+  if (!localReadEnabled() || room?.status !== "playing" || room.phase !== "response"
+    || !room.actionRevision || !room.publicPresentationTurn || !Number.isSafeInteger(room.publicPresentationTurn.epoch)
+    || room.players.some((player) => player.isBot || player.isTestPlayer && (!room.isTestRoom || !room.isTestController))) return null;
+  const snapshot = room.presentationSnapshot, scene = snapshot?.interaction, identity = snapshot?.identity;
+  if (!scene || !identity || scene.semantics !== "PROVEN" || !scene.interactionId || !scene.rootFrameId
+    || scene.activeFrameId !== scene.rootFrameId || scene.continuity?.relation !== "ROOT_FRAME"
+    || scene.interactionId !== identity.interactionId || scene.checkpointId !== identity.checkpointId
+    || scene.presentationRevision !== identity.presentationRevision || !Array.isArray(scene.targetIds) || scene.targetIds.length !== 1
+    || !Array.isArray(scene.activeTargetIds)) return null;
+  const sourceId = scene.sourceId, targetId = scene.targetIds[0];
+  const source = room.players.find((player) => player.id === sourceId && player.alive && player.hero === "ma-chao");
+  const target = room.players.find((player) => player.id === targetId && player.alive);
+  if (!source || !target || source.id === target.id || source.seat !== room.turnSeat
+    || scene.activeSourceId !== source.id || scene.effect !== "card") return null;
+  return { scene, identity, sourceId: source.id, targetId };
+}
+
+function localCavalryAttack(room: Room | null) {
+  const scope = localCavalryScope(room);
+  if (!room || !scope) return null;
+  const { scene, identity, sourceId, targetId } = scope;
+  const root = room.presentationSnapshot?.rootAction;
+  if (scene.stage !== "ATTACK_RESPONSE" || scene.activeTargetIds.length !== 1 || scene.activeTargetIds[0] !== targetId
+    || root?.semantics !== "PROVEN" || root.action !== "ATTACK" || !("physicalCardKind" in root)
+    || root.physicalCardKind !== "Attack" || root.playedAs !== undefined || root.physicalActorId && root.physicalActorId !== sourceId
+    || root.sourceId !== sourceId || root.targetId !== targetId || root.interactionId !== scene.interactionId
+    || root.rootFrameId !== scene.rootFrameId || root.activeFrameId !== scene.rootFrameId
+    || root.checkpointId !== identity.checkpointId || root.presentationRevision !== identity.presentationRevision) return null;
+  const events = room.timeline.filter((event) => event.id === root.rootEventId);
+  const event = events[0];
+  if (events.length !== 1 || event.type !== "card" || event.action !== "play" || event.presentation === false
+    || event.privateToPlayerId || event.playedAs !== undefined || event.card.kind !== "Attack"
+    || !event.resolutionId || !event.card.id) return null;
+  return { ...scope, rootEventId: event.id, resolutionId: event.resolutionId, cardId: event.card.id };
+}
+
+function localCavalryPrompt(room: Room | null) {
+  const attack = localCavalryAttack(room), action = room?.currentAction;
+  return room && attack && room.meId === attack.sourceId && room.isMyAction
+    && attack.scene.decisionActorId === room.meId && attack.scene.activeResolverId === attack.targetId
+    && action?.version === 3 && action.kind === "trigger" && action.actorId === room.meId
+    && action.triggerEvent === "attack_targeted" && action.legalActions.includes("trigger")
+    && action.legalActions.includes("decline_trigger") && action.triggerOptions?.length === 1
+    && action.triggerOptions[0].effectId === "ma_chao_cavalry" && action.triggerOptions[0].selection === null
+    && Boolean(action.presentation?.readyAfterEventId) ? attack : null;
+}
+
+function localCavalryJudgement(room: Room | null) {
+  const scope = localCavalryScope(room);
+  if (!room || !scope) return null;
+  const { scene, sourceId } = scope;
+  if (scene.stage !== "JUDGEMENT" || scene.activeTargetIds.length !== 1 || scene.activeTargetIds[0] !== sourceId
+    || !scene.decisionActorId || scene.activeResolverId !== scene.decisionActorId
+    || !room.players.some((player) => player.id === scene.decisionActorId && player.alive && player.hero === "simayi")) return null;
+  const facts = room.presentationSnapshot?.publicJudgementPresentations?.filter((fact) =>
+    fact.semantics === "PROVEN" && fact.visibility === "PUBLIC" && fact.phase === "ORIGINAL" && fact.status === "PROVISIONAL"
+    && fact.purpose === "cavalry" && fact.continuationKind === "attack_targeted"
+    && fact.targetId === sourceId && fact.judgingPlayerId === sourceId && fact.eventId === fact.judgementId
+    && fact.causal?.interactionId === scene.interactionId && fact.causal.frameId === scene.rootFrameId
+    && !fact.causal.parentFrameId && Boolean(fact.resolutionId && fact.originatingAction)
+    && fact.originatingAction?.resolutionId === fact.resolutionId) ?? [];
+  if (facts.length !== 1) return null;
+  const fact = facts[0], rootEventId = fact.originatingAction!.eventId;
+  const events = room.timeline.filter((event) => event.id === rootEventId);
+  const event = events[0];
+  if (events.length !== 1 || event.type !== "card" || event.action !== "play" || event.presentation === false
+    || event.privateToPlayerId || event.playedAs !== undefined || event.card.kind !== "Attack"
+    || !event.card.id || event.resolutionId !== fact.resolutionId) return null;
+  const action = room.currentAction;
+  const ownChoice = room.meId === scene.decisionActorId && room.isMyAction && action?.version === 3
+    && action.kind === "trigger" && action.actorId === room.meId && action.triggerEvent === "judgement_revealed"
+    && action.legalActions.includes("trigger") && action.legalActions.includes("decline_trigger")
+    && action.triggerOptions?.length === 1 && action.triggerOptions[0].effectId === "sima_yi_guicai"
+    && action.triggerOptions[0].selection?.type === "cards" && action.triggerOptions[0].selection.min === 1
+    && action.triggerOptions[0].selection.max === 1 && action.presentation?.readyAfterEventId === fact.judgementId
+    && action.presentation.resolutionId === fact.resolutionId;
+  if (room.meId !== sourceId && !ownChoice) return null;
+  return { ...scope, rootEventId, resolutionId: fact.resolutionId!, cardId: event.card.id, fact, ownChoice };
+}
+
+export function isLocalCavalryRead(room: Room | null): boolean {
+  return Boolean(localCavalryPrompt(room) || localCavalryJudgement(room));
+}
+
+export function isLocalCavalryPostHint(current: Room | null, candidate: Room, action: string, provider: unknown,
+  cardId: unknown, cardIds: unknown): boolean {
+  if (!current || candidate.code !== current.code || candidate.status !== "playing"
+    || candidate.meId !== current.meId && !(current.isTestController && candidate.isTestController)) return false;
+  const attack = localCavalryPrompt(current);
+  if (attack) return cardId === undefined && cardIds === undefined
+    && (action === "trigger" && provider === "ma_chao_cavalry" || action === "decline_trigger" && provider === undefined);
+  const judgement = localCavalryJudgement(current), selection = current.currentAction?.triggerOptions?.[0]?.selection;
+  if (!judgement?.ownChoice || selection?.type !== "cards") return false;
+  if (action === "decline_trigger") return provider === undefined && cardId === undefined && cardIds === undefined;
+  const selected = typeof cardId === "string" && cardIds === undefined ? cardId
+    : cardId === undefined && Array.isArray(cardIds) && cardIds.length === 1 && typeof cardIds[0] === "string" ? cardIds[0] : null;
+  return action === "trigger" && provider === "sima_yi_guicai" && Boolean(selected
+    && selection.eligibleCardIds.includes(selected) && current.myHand.some((card) => card.id === selected));
+}
+
+function localCavalrySameRead(current: Room, candidate: Room): boolean {
+  return candidate.code === current.code && candidate.meId === current.meId && candidate.status === "playing"
+    && Boolean(candidate.actionRevision && candidate.actionRevision !== current.actionRevision)
+    && Number.isSafeInteger(current.publicPresentationTurn?.epoch)
+    && candidate.publicPresentationTurn?.epoch === current.publicPresentationTurn?.epoch;
+}
+
+/** A private checkpoint can withhold publication while the existing clocked read settles. */
+export function isLocalCavalryPending(current: Room | null, candidate: Room): boolean {
+  return Boolean(current && isLocalCavalryRead(current) && localCavalrySameRead(current, candidate)
+    && candidate.phase === "resolving" && candidate.currentAction?.kind === "none");
+}
+
+/** Publish only a public Judgement or resumed Dodge for the original physical Attack. */
+export function isLocalCavalrySuccessor(current: Room | null, candidate: Room): boolean {
+  if (!current || !localCavalrySameRead(current, candidate)) return false;
+  const attack = localCavalryPrompt(current), judgement = localCavalryJudgement(current);
+  const origin = attack ?? judgement;
+  if (!origin) return false;
+  const nextJudgement = localCavalryJudgement(candidate);
+  const sameRoot = (next: NonNullable<ReturnType<typeof localCavalryJudgement>>) =>
+    next.sourceId === origin.sourceId && next.targetId === origin.targetId && next.rootEventId === origin.rootEventId
+    && next.resolutionId === origin.resolutionId && next.cardId === origin.cardId
+    && next.scene.interactionId === origin.scene.interactionId && next.scene.rootFrameId === origin.scene.rootFrameId;
+  if (nextJudgement && sameRoot(nextJudgement)) {
+    return Boolean(attack && !judgement && nextJudgement.scene.presentationRevision! > origin.scene.presentationRevision!);
+  }
+  if (attack) {
+    const resumed = localCavalryAttack(candidate), action = candidate.currentAction;
+    if (resumed && action?.kind === "response" && action.requirement === "dodge" && action.actorId === origin.targetId
+      && resumed.rootEventId === origin.rootEventId && resumed.cardId === origin.cardId
+      && resumed.resolutionId === origin.resolutionId && resumed.scene.interactionId === origin.scene.interactionId
+      && resumed.scene.rootFrameId === origin.scene.rootFrameId && resumed.sourceId === origin.sourceId
+      && resumed.targetId === origin.targetId) return true;
+  }
+  const roots = candidate.timeline.filter((event) => event.id === origin.rootEventId);
+  const root = roots[0];
+  if (roots.length !== 1 || root.type !== "card" || root.action !== "play" || root.presentation === false
+    || root.privateToPlayerId || root.playedAs !== undefined || root.card.kind !== "Attack"
+    || root.card.id !== origin.cardId || root.resolutionId !== origin.resolutionId) return false;
+  const facts = candidate.presentationSnapshot?.publicJudgementPresentations?.filter((fact) =>
+    fact.semantics === "PROVEN" && fact.visibility === "PUBLIC" && fact.purpose === "cavalry"
+    && fact.continuationKind === "attack_targeted" && fact.targetId === origin.sourceId
+    && fact.judgingPlayerId === origin.sourceId && fact.originatingAction?.eventId === origin.rootEventId
+    && fact.originatingAction.resolutionId === origin.resolutionId && fact.resolutionId === origin.resolutionId
+    && fact.causal?.interactionId === origin.scene.interactionId && fact.causal.frameId === origin.scene.rootFrameId
+    && !fact.causal.parentFrameId && (!judgement || fact.judgementId === judgement.fact.judgementId)) ?? [];
+  const finals = facts.filter((fact) => fact.status === "FINAL");
+  if (finals.length !== 1) return false;
+  const final = finals[0];
+  if (final.phase === "ORIGINAL") return facts.length === 1 && final.eventId === final.judgementId && !final.replacement;
+  const replacement = final.replacement;
+  const originals = facts.filter((fact) => fact.phase === "ORIGINAL" && fact.status === "PROVISIONAL"
+    && fact.eventId === final.judgementId && fact.originalCard.id === final.originalCard.id);
+  if (facts.length !== 2 || originals.length !== 1 || !replacement || replacement.eventId !== final.eventId
+    || replacement.effectId !== "sima_yi_guicai" || replacement.fromZone !== "HAND" || replacement.toZone !== "JUDGEMENT"
+    || replacement.actorId !== replacement.materialOwnerId || replacement.physicalCardId !== final.effectiveCard.id) return false;
+  return !judgement?.ownChoice || Boolean(replacement.actorId === current.meId
+    && current.myHand.some((card) => card.id === replacement.physicalCardId)
+    && !candidate.myHand.some((card) => card.id === replacement.physicalCardId));
+}
+
 function localLightningJudgement(room: Room | null) {
   if (!localReadEnabled() || room?.status !== "playing"
     || !room.players.some((player) => player.id === room.meId && player.hero === "simayi" && !player.isBot)) return null;
@@ -2397,7 +2562,7 @@ export function localRoomReadCapability(room: Room | null): "v1" | "local-cohere
   if (!localReadEnabled()) return undefined;
   if (room?.status === "lobby" && !room.isTestRoom && !room.isTestController) return "v1";
   if (room?.status !== "playing") return undefined;
-  if (isLocalComposureTurnRead(room) || isLocalComposureRead(room) || isLocalGanglieRead(room) || isLocalOrdinaryDiscardRead(room) || isLocalRetaliationRead(room) || isLocalCommittedLossWindow(room) || isLocalTriumphantRead(room) || isLocalSelfSacrificeRead(room)
+  if (isLocalCavalryRead(room) || isLocalComposureTurnRead(room) || isLocalComposureRead(room) || isLocalGanglieRead(room) || isLocalOrdinaryDiscardRead(room) || isLocalRetaliationRead(room) || isLocalCommittedLossWindow(room) || isLocalTriumphantRead(room) || isLocalSelfSacrificeRead(room)
     || isLocalOathNegation(room) || isLocalOathRecoveryRead(room) || isLocalBumperHarvestFinalHold(room) || isLocalDyingWindowRead(room)
     || isLocalBorrowedSwordRead(room)) return "local-coherent";
   if (localZhugeStargazing(room) || localGuoJiaJudgement(room) || localGuoJiaArrival(room) || localGuoJiaLegacyWindow(room) || localGuoJiaLegacyArrival(room) || localLightningJudgement(room) || isLocalEightTrigramsWindow(room)

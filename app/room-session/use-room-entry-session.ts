@@ -3,6 +3,7 @@ import type { GameplayAction } from "../../game/protocol.js";
 import { runSharedResponseExpiryAttempt } from "../../game/shared-response-expiry";
 import { shouldAcceptPublicPresentationTurn, type PublicPresentationTurnViewer } from "../../game/public-presentation-turn";
 import type { Room } from "./room-contracts";
+import { isLocalCavalryPending, isLocalCavalryPostHint, isLocalCavalrySuccessor } from "./local-room-read-capability";
 import { isLocalGuoJiaLegacyPostHint, isLocalGuoJiaLegacySuccessor } from "./local-room-read-capability";
 import { isLocalStargazingPostHint, isLocalStargazingSuccessor } from "./local-room-read-capability";
 import { isLocalGreenDragonPostHint, isLocalGreenDragonSuccessor } from "./local-room-read-capability";
@@ -393,6 +394,13 @@ export function useRoomEntrySession(): RoomEntrySession {
           && view.viewerId === current.meId && pair.sessionView.epoch === view.epoch
           && pair.sessionView.instance === view.instance && pair.sessionView.viewerId === view.viewerId;
       },
+      canRefreshLocalCavalryFromPost: (current, candidate, view, action, provider, cardId, cardIds) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        return pair.room === current && view.active && Boolean(view.instance) && view.roomCode === current.code
+          && view.viewerId === current.meId && pair.sessionView.epoch === view.epoch
+          && pair.sessionView.instance === view.instance && pair.sessionView.viewerId === view.viewerId
+          && isLocalCavalryPostHint(current, candidate, action, provider, cardId, cardIds);
+      },
       canRefreshLocalJijiangDamageFromPost: (current, candidate, view) => {
         const pair = roomSessionStore.getPairedSnapshot();
         return pair.room === current && view.active && Boolean(view.instance) && view.roomCode === current.code
@@ -464,6 +472,14 @@ export function useRoomEntrySession(): RoomEntrySession {
           && pair.sessionView.instance === view.instance && pair.sessionView.viewerId === view.viewerId
           && (isLocalKirinPending(current, candidate) || isLocalFrostPending(current, candidate)));
       },
+      canWaitForLocalCavalryRead: (candidate, view) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        const current = pair.room;
+        return Boolean(current && view.active && view.instance && view.roomCode === current.code
+          && view.viewerId === current.meId && pair.sessionView.epoch === view.epoch
+          && pair.sessionView.instance === view.instance && pair.sessionView.viewerId === view.viewerId
+          && isLocalCavalryPending(current, candidate));
+      },
       canRefreshLocalAxeFromPost: (current, candidate, view) => {
         const pair = roomSessionStore.getPairedSnapshot();
         return pair.room === current && view.active && Boolean(view.instance) && view.roomCode === current.code
@@ -516,7 +532,7 @@ export function useRoomEntrySession(): RoomEntrySession {
           || isLocalGuoJiaLegacySuccessor(pair.room, candidate) || isLocalStargazingSuccessor(pair.room, candidate) || isLocalLightningSuccessor(pair.room, candidate) || isLocalEightTrigramsSuccessor(pair.room, candidate)
           || isLocalEightTrigramsResponseSuccessor(pair.room, candidate) || isLocalKirinSuccessor(pair.room, candidate) || isLocalFrostSuccessor(pair.room, candidate)
           || isLocalTargetHandSuccessor(pair.room, candidate) || isLocalYinYangSuccessor(pair.room, candidate)
-          || isLocalGreenDragonSuccessor(pair.room, candidate)) {
+          || isLocalGreenDragonSuccessor(pair.room, candidate) || isLocalCavalrySuccessor(pair.room, candidate)) {
           return Boolean(view.instance && view.active && view.viewerId === pair.room?.meId && view.roomCode === pair.room?.code
             && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
             && pair.sessionView.viewerId === view.viewerId);
