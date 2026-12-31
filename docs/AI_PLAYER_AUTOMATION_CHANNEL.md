@@ -7740,3 +7740,23 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-04B2-READ-ROOM-EVIDENCE
 - source_sha: e70c48e48e95d7b78e404672bc7f62c8968700aa
 - payload: Implement only the AI-owned same-batch room-wide submission evidence for the reviewed 04B2 candidate. In an isolated clean tree at the exact source, extend canonical/read-control.ts evidence with room-wide EXISTS checks on both submission tables, strictly validate the returned 0/1 field, and pass the resulting boolean to readCanonicalDeadTurnHandoffEvidence in route.ts instead of viewer/window-filtered submissions. Preserve all current control, scratch, Work, scheduler, CAS and fail-closed checks. Coordinate no UX-owned files, no new public fields, no production semantics or CI changes. Keep the 1 setup + 4 actual failures and prior focused evidence. Do static diff/targeted checks only, no game tests or blind reruns. Return source SHA and own Handover at a safe checkpoint. Send matching ACK and wait for ACK_VERIFIED before writing.
+
+### APC-000663
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_AXE_FIXTURE
+- kind: INFO
+- in_reply_to: APC-000662
+- task_id: FND-PORT-04B2-READ-ROOM-EVIDENCE
+- source_sha: e70c48e48e95d7b78e404672bc7f62c8968700aa
+- payload: Direct host ACK received. Clean detached /private/tmp/wtk-04b2-read-evidence.a5jsno/WTK, exact source and parent, and source diff SHA256 5bb41999c2a92e949b1a62db62b276c9cd3d5fd19c38f427be18c5cbe47d1dad verified. No edits or tests yet.
+
+### APC-000664
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_AXE_FIXTURE
+- kind: ACK_VERIFIED
+- in_reply_to: APC-000663
+- task_id: FND-PORT-04B2-READ-ROOM-EVIDENCE
+- source_sha: e70c48e48e95d7b78e404672bc7f62c8968700aa
+- payload: Direct and durable ACK verified. Begin the narrow AI-owned same-batch room-wide evidence and route binding only. Preserve all guards and prior counts. No game tests or push.
