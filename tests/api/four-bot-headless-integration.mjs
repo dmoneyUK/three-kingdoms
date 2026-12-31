@@ -129,9 +129,11 @@ function throwProgressFailure(result, label = "Bot runtime failure") {
 
 // Local deadline evidence only. Revision correlations stay in memory and only
 // their per-epoch cardinality is reported. No additional observer requests.
-function createLocalDeadlineEvidence(startedAt) {
+function createLocalDeadlineEvidence(startedAt, deadlineMs) {
   const epochs = new Map();
   const intervals = new Map();
+  const observerSpanLimit = 64;
+  const observerSpans = [];
   let observerWallMs = 0;
   let observerRequests = 0;
   let maxObserverRequestWallMs = 0;
@@ -166,6 +168,16 @@ function createLocalDeadlineEvidence(startedAt) {
       observerWallMs += wallMs;
       maxObserverRequestWallMs = Math.max(maxObserverRequestWallMs, wallMs);
       observerRequests += 1;
+      // Preserve only bounded, anonymous request intervals. The final diagnostic
+      // read can finish after the deadline and is kept separate from its budget.
+      const startOffsetMs = now - durationMs - startedAt;
+      const endOffsetMs = now - startedAt;
+      observerSpans.push({
+        startOffsetMs: Number.isSafeInteger(startOffsetMs) && startOffsetMs >= 0 ? startOffsetMs : null,
+        endOffsetMs: Number.isSafeInteger(endOffsetMs) && endOffsetMs >= 0 ? endOffsetMs : null,
+        epoch: count(view?.publicEpoch),
+      });
+      if (observerSpans.length > observerSpanLimit) observerSpans.shift();
       const elapsedMs = Math.min(BOT_SMOKE_WATCHDOG_MS, Math.max(0, now - startedAt));
       const previousEpoch = previous?.epoch ?? null;
       const sampleGapMs = previous ? Math.max(0, elapsedMs - previous.elapsedMs) : 0;
@@ -236,6 +248,8 @@ function createLocalDeadlineEvidence(startedAt) {
     summary() {
       // These are observation-completion gaps, not execution times or a count of all committed revisions.
       return { observerRequests, observerWallMs, maxObserverRequestWallMs, maxSampleGapMs, unavailableSamples,
+        deadlineOffsetMs: deadlineMs, observerSpanEvidence: { limit: observerSpanLimit,
+          omitted: Math.max(0, observerRequests - observerSpans.length), entries: observerSpans },
         repeatedRevisionSamples, changedRevisionSamples, sampledIntervals: [...intervals.values()],
         epochs: [...epochs].map(([epoch, sample]) => ({ epoch, firstMs: sample.firstMs, lastMs: sample.lastMs,
           samples: sample.samples, revisionCount: sample.revisions.size, firstPlayingMs: sample.firstPlayingMs,
@@ -332,7 +346,7 @@ export async function runFourBotHeadless({ fullMatch = false,
     }
     let tracker = createBotProgressTracker(startedAt, profile, { setupAndStartAt, startRequestWallMs });
     const localDeadlineEvidence = profile === BOT_PROGRESS_PROFILES.LOCAL_SUSTAINED
-      ? createLocalDeadlineEvidence(startedAt) : null;
+      ? createLocalDeadlineEvidence(startedAt, deadlineMs) : null;
     let latestResult = null;
     let last = null;
     let deadlineObservationAvailable = false;

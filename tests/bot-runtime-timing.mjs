@@ -24,6 +24,88 @@ function distribution(values) {
   };
 }
 
+// Wall-clock intervals are clipped to the smoke budget. Unioning first avoids
+// counting overlapping requests or concurrent work twice.
+function intervalUnion(spans, deadlineMs) {
+  const ordered = spans.flatMap(([start, end]) => {
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start) return [];
+    const clipped = [Math.max(0, start), Math.min(deadlineMs, end)];
+    return clipped[1] > clipped[0] ? [clipped] : [];
+  }).sort(([a], [b]) => a - b);
+  const union = [];
+  for (const [start, end] of ordered) {
+    const previous = union.at(-1);
+    if (previous && start <= previous[1]) previous[1] = Math.max(previous[1], end);
+    else union.push([start, end]);
+  }
+  return union;
+}
+
+function unionDuration(spans) {
+  return spans.reduce((total, [start, end]) => total + end - start, 0);
+}
+
+function unionOverlap(left, right) {
+  let i = 0, j = 0, total = 0;
+  while (i < left.length && j < right.length) {
+    total += Math.max(0, Math.min(left[i][1], right[j][1]) - Math.max(left[i][0], right[j][0]));
+    if (left[i][1] <= right[j][1]) i += 1;
+    else j += 1;
+  }
+  return total;
+}
+
+function summarizeC07IntervalEvidence(trace, start, end, dispatch, links) {
+  const evidence = trace?.localDeadlineEvidence;
+  const deadlineMs = evidence?.deadlineOffsetMs;
+  const spans = evidence?.observerSpanEvidence;
+  if (!Number.isSafeInteger(deadlineMs) || deadlineMs <= 0 || deadlineMs > end - start
+    || !Array.isArray(spans?.entries) || spans.entries.length > 64) {
+    return { availability: "unavailable", reason: "bounded_observer_intervals_unavailable" };
+  }
+  const valid = spans.entries.filter((entry) => {
+    const a = entry?.startOffsetMs, b = entry?.endOffsetMs;
+    return Number.isSafeInteger(a) && Number.isSafeInteger(b) && a >= 0 && b >= a;
+  });
+  const observer = intervalUnion(valid.map(({ startOffsetMs: a, endOffsetMs: b }) => [a, b]), deadlineMs);
+  const dispatchSpans = dispatch.map(([a, b]) => [a.atMs - start, b.atMs - start]);
+  const scheduledToReady = [], readyToDispatch = [];
+  let invalidAvailability = 0;
+  for (const [, schedule, next] of links) {
+    const available = schedule.availableAtMs;
+    if (!Number.isSafeInteger(available) || available < 0 || available > next.atMs) {
+      invalidAvailability += 1;
+      continue;
+    }
+    // Work may already be available when the schedule event is emitted.
+    const ready = Math.max(schedule.atMs, available);
+    scheduledToReady.push([schedule.atMs - start, ready - start]);
+    readyToDispatch.push([ready - start, next.atMs - start]);
+  }
+  const summarize = (intervals) => {
+    const union = intervalUnion(intervals, deadlineMs);
+    const duration = unionDuration(union);
+    const overlap = observer.length ? unionOverlap(union, observer) : null;
+    return { intervals: intervals.length, unionMs: intervals.length ? duration : null,
+      retainedObserverOverlapMs: intervals.length ? overlap : null,
+      outsideRetainedObserverMs: intervals.length && overlap !== null ? duration - overlap : null };
+  };
+  return {
+    availability: "partial_wall_clock_observation",
+    deadlineMs,
+    observer: { retained: spans.entries.length, omitted: Number.isSafeInteger(spans.omitted) ? spans.omitted : null,
+      invalid: spans.entries.length - valid.length, afterDeadline: valid.filter(({ endOffsetMs }) => endOffsetMs > deadlineMs).length,
+      unionWithinDeadlineMs: valid.length ? unionDuration(observer) : null },
+    scheduling: { linked: links.length, invalidOrClockInconsistentAvailability: invalidAvailability,
+      scheduledToReadyMs: distribution(scheduledToReady.map(([a, b]) => b - a)),
+      readyToDispatchMs: distribution(readyToDispatch.map(([a, b]) => b - a)) },
+    withinDeadline: { dispatch: summarize(dispatchSpans), scheduledToReady: summarize(scheduledToReady),
+      readyToDispatch: summarize(readyToDispatch),
+      combined: summarize([...dispatchSpans, ...scheduledToReady, ...readyToDispatch]) },
+    limitations: "retained observer intervals only; cross-process clock skew unverified; overlap is not causation; D1 elapsed unavailable",
+  };
+}
+
 export function parseBotRuntimeTimingLines(text) {
   const events = [];
   for (const line of String(text).split(/\r?\n/)) {
@@ -196,6 +278,7 @@ export function summarizeLocalC07FailureTimings(events, trace) {
         && !starts.some((a) => sameDecision(a, b) && interval(a, b) === b.elapsedMs)).length,
       clock: "wall_clock_offsets; dispatch_pairs_require_elapsed_agreement; cross_process_skew_unverified",
       entries: dispatchLinks },
+    intervalEvidence: summarizeC07IntervalEvidence(trace, start, end, dispatch, links),
     d1CounterDeltas: Object.fromEntries(d1Keys.map((key) => [key, countStats(d1.map((sample) => sample[key]))])),
   };
 }
