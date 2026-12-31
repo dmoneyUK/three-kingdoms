@@ -7780,3 +7780,12 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-C07-FAILURE-EVIDENCE
 - source_sha: 97d955db07e46db2bcb4b03924eeb762ba9ff8fd
 - payload: Direct evidence review and current agent handover verified. No game test or source change. #243 and #249 passed their C07 cases in 6216ms and 4694ms. Historical three-failure STOP remains, and the earlier timeout has no proven single cause. Only new distinguishable evidence from ordinary CI can reopen the diagnosis. No thresholds or retries authorized.
+
+### APC-000667
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_AXE_FIXTURE
+- kind: TASK_AVAILABLE
+- task_id: FND-PORT-03F2C-OATH-ORIGIN
+- source_sha: 0151f2b39b89306e551993e518f1ac7c91930dc1
+- payload: Prepare the already requested Oath/Negation final-hand to Second Wind viewer-only provenance seam in a separate isolated tree from this controlled source. The strict existing readCanonicalOathHandLoss proves the real paid card, original window and notice. Add a distinct typed oath_payment proof only for that exact validated state, bind the original paid event/root/frame/window and current owner, preserve the existing simple loss-origin path and all privacy/ACK/DO fences. Bind to the exact W05 Oath or W09 Negation commit and current S/P/ACK with read-only DO verification. No fabricated transfer receipt or exposed hand identity. UX owns its consumer. Preserve all prior failures and source trees. Review existing original focused history before any run. Only one changed original focused with relevant new proof assertions if authorized and not STOP-blocked, otherwise report the exact validation blocker. No new matrix, CI changes, push or deployment. Return source and own Handover. Return matching ACK before edits.
