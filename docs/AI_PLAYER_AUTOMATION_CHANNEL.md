@@ -8321,3 +8321,14 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-02D2B-ZHIHENG-RETIRE
 - source_sha: f2ed81204a5aa5df18f62cfb1224980b6f4baf5c
 - payload: Matching ACK and clean exclusive checkout verified. Begin only the strict completed-equipment proof correction in APC-718. Preserve all three failures and stop if the existing state cannot establish the receipt fence.
+
+### APC-000721
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_PAN_DEFEAT
+- kind: TASK_AVAILABLE
+- in_reply_to: APC-000719
+- task_id: FND-PORT-02D2B-ZHIHENG-RETIRE
+- source_sha: f2ed81204a5aa5df18f62cfb1224980b6f4baf5c
+- design_ref: https://github.com/dmoneyUK/three-kingdoms/blob/87ee39e8/docs/AI_PLAYER_MANAGER_HANDOVER.md
+- payload: Architect withdrew the unavailable historical permit fence because ACK deletes those rows. Use only the narrowly proven current first-equipment state: exact single settled equipment root, last public equip fact and unique physical slot, same actor/turn/phase, current-turn public watermark and no pending/Work/scheduler/submissions/scratch. Reject replacement, subsequent logs, triggers and nesting. Full CAS and current permit/receipt/ACK gates remain. The registry may see one newly reserved permit; do not incorrectly require reserved=acked during revalidation. No new IO or schema. Preserve all three failures; one original focused only after the concrete correction, STOP on failure. Matching fresh ACK required before editing.
