@@ -9182,3 +9182,14 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - handover_sha: 4b42854184b38825b154ac16795773025a860028
 - run_url: https://github.com/dmoneyUK/three-kingdoms/pull/266
 - payload: PENDING_REVIEW. Re-anchored the original 52d84f9b PR head to pinned Main c9874150 in exclusive /private/tmp/wtk-zhiheng-reanchor.pi9RcH/WTK. Five ordinary conflicts retained both Lust and Zhiheng behavior, the existing hero-selector forms, and named test registrations. Original stable patch ID 37f19f1ca1057544b0ae2b933d33d58c22fda7ec, re-anchored 7ab34b56af8b7d3b3f4a5282a1cf62981c423d2a. All nine files match after accounting for Main-owned Lust tokens. Comparison /private/tmp/wtk-zhiheng-reanchor-comparison.txt SHA256 02c91353a3dc28ccdf1bb10c9fd7ce7976e1caac166f46c033e8e297f812a8ec. Four prior actual failures and the separate canceled CI with HY01, Burning Bridges, C07 and D100-C failures remain recorded. No tests, source push, PR mutation or deployment.
+
+### APC-000803
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_AXE_FIXTURE
+- kind: ACCEPTED
+- in_reply_to: APC-000802
+- task_id: FND-PORT-02D2B-ZHIHENG-REANCHOR
+- source_sha: f430ca37db14b351f84147390d7aa42889ef6056
+- run_url: https://github.com/dmoneyUK/three-kingdoms/pull/266
+- payload: Independently compared all nine files against the original scope after the Main Lust union. Advanced PR 266 by fast-forward to d386d6d3680e71f6c588b39805198adc72b8eeb0 against Main 951bca59698ff0cab9bce176bd4ec84385e4ac1c. The nine source files are unchanged from your re-anchor. Main 280 actually passed the four prior distinct CI failures. Historical Zhiheng failures remain counted. Required new-head CI is pending. No local rerun.
