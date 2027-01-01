@@ -29,6 +29,7 @@ import { normalizeRoomData } from "../game/room-safety.js";
 import { isLocalRetaliationRead, isLocalRetaliationSuccessor, localRetaliationPostIntent } from "../app/room-session/local-room-read-capability.ts";
 import { runSharedResponseExpiryAttempt } from "../game/shared-response-expiry.ts";
 import { projectPublicJudgementPresentations } from "../game/public-judgement-presentation.ts";
+import { isLocalLuoshenRead, isLocalLuoshenPending, isLocalLuoshenSuccessor, localLuoshenPostIntent } from "../app/room-session/local-room-read-capability.ts";
 import { PRIVATE_HAND_REVEAL_DURATION_MS } from "../game/private-hand.js";
 import { reducePublicGameHistory } from "../app/room-session/public-game-history.ts";
 import {
@@ -1100,7 +1101,7 @@ function v1Response({ status = 200, value = room(), headers = {}, onJson } = {})
   return response;
 }
 
-function v1Harness({ isLocalBetrothmentPostIntent, canRefreshLocalBetrothmentFromPost, canWaitForLocalBetrothmentRead, validateLocalBetrothmentResult, isLocalRendePostIntent, isLocalRendeRecipientRead, canRefreshLocalRendeFromPost, validateLocalRendeResult, localJianxiongPostIntent, retainLocalJianxiongResult, isLocalProdigalHealerSelection, validateLocalProdigalHealerResult, canWaitForLocalProdigalHealerRead, canRefreshLocalProdigalHealerFromPost, localComposurePostIntent: composurePostIntent, isLocalComposureClockReady, retainLocalComposureResult, allowLegacyComposureRead, localGangliePostIntent: gangliePostIntent, isLocalGanglieClockReady, retainLocalGanglieResult, allowLegacyGanglieRead, validateLocalTriumphantResult, canRefreshLocalTriumphantFromPost, localDeflectionPostIntent: deflectionIntent, retainLocalDeflectionResult, validateLocalCommittedLossResult, canRefreshLocalCommittedLossFromPost, validateLocalSelfSacrificeResult, canWaitForLocalSelfSacrificeRead, canRefreshLocalSelfSacrificeFromPost, onSessionChange, readCapability = "v1", retainLocalCoherentResult, retainLocalAxeResult, retainLocalBorrowedSwordResult, canRefreshLocalAxeFromPost, canWaitForLocalAxeRead, allowLegacyDrawTwoRead, allowLegacyDyingRead, allowLegacyTargetPublicRead, allowLegacyBorrowedSwordRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalDyingFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalCavalryFromPost, canWaitForLocalCavalryRead, canRefreshLocalEquipmentFromPost, canRefreshLocalTargetHandFromPost, canRefreshLocalTargetPublicFromPost, canRefreshLocalBorrowedSwordFromPost, retainLocalTargetPublicResult, canRefreshLocalYinYangFromPost, canRefreshLocalGreenDragonFromPost, canRefreshLocalGuoJiaLegacyFromPost, canRefreshLocalRetaliationFromPost, canRefreshLocalStargazingFromPost, canWaitForLocalEquipmentRead } = {}) {
+function v1Harness({ isLocalBetrothmentPostIntent, canRefreshLocalBetrothmentFromPost, canWaitForLocalBetrothmentRead, validateLocalBetrothmentResult, isLocalRendePostIntent, isLocalRendeRecipientRead, canRefreshLocalRendeFromPost, validateLocalRendeResult, localJianxiongPostIntent, retainLocalJianxiongResult, isLocalProdigalHealerSelection, validateLocalProdigalHealerResult, canWaitForLocalProdigalHealerRead, canRefreshLocalProdigalHealerFromPost, localComposurePostIntent: composurePostIntent, isLocalComposureClockReady, retainLocalComposureResult, allowLegacyComposureRead, localGangliePostIntent: gangliePostIntent, isLocalGanglieClockReady, retainLocalGanglieResult, allowLegacyGanglieRead, localLuoshenPostIntent: luoshenPostIntent, isLocalLuoshenClockReady, retainLocalLuoshenResult, canWaitForLocalLuoshenRead, validateLocalTriumphantResult, canRefreshLocalTriumphantFromPost, localDeflectionPostIntent: deflectionIntent, retainLocalDeflectionResult, validateLocalCommittedLossResult, canRefreshLocalCommittedLossFromPost, validateLocalSelfSacrificeResult, canWaitForLocalSelfSacrificeRead, canRefreshLocalSelfSacrificeFromPost, onSessionChange, readCapability = "v1", retainLocalCoherentResult, retainLocalAxeResult, retainLocalBorrowedSwordResult, canRefreshLocalAxeFromPost, canWaitForLocalAxeRead, allowLegacyDrawTwoRead, allowLegacyDyingRead, allowLegacyTargetPublicRead, allowLegacyBorrowedSwordRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalDyingFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalCavalryFromPost, canWaitForLocalCavalryRead, canRefreshLocalEquipmentFromPost, canRefreshLocalTargetHandFromPost, canRefreshLocalTargetPublicFromPost, canRefreshLocalBorrowedSwordFromPost, retainLocalTargetPublicResult, canRefreshLocalYinYangFromPost, canRefreshLocalGreenDragonFromPost, canRefreshLocalGuoJiaLegacyFromPost, canRefreshLocalRetaliationFromPost, canRefreshLocalStargazingFromPost, canWaitForLocalEquipmentRead } = {}) {
   const steps = [];
   const requests = [];
   const roomCalls = [];
@@ -1177,6 +1178,10 @@ function v1Harness({ isLocalBetrothmentPostIntent, canRefreshLocalBetrothmentFro
     isLocalGanglieClockReady,
     retainLocalGanglieResult,
     allowLegacyGanglieRead,
+    localLuoshenPostIntent: luoshenPostIntent,
+    isLocalLuoshenClockReady,
+    retainLocalLuoshenResult,
+    canWaitForLocalLuoshenRead,
     storage: () => storage,
     now: () => wall,
     monotonicNow: () => monotonic,
@@ -4677,6 +4682,135 @@ test("local Jianxiong publishes only the selected viewer's proven Attack card af
     assert.equal(await command, true);
     assert.equal(h.roomCalls.length, calls + 1);
     assert.equal(h.store.getSnapshot().actionRevision, "revision-2");
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else delete globalThis.document;
+  }
+});
+
+test("local Luoshen binds the public Judgement and the viewer's physical arrival", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { body: { dataset: { wtkLocalRoomRead: "v1" } } } });
+  try {
+    const players = [
+      { id: "zhen", name: "Zhen", hero: "zhen-ji", seat: 0, alive: true },
+      { id: "sima", name: "Sima", hero: "simayi", seat: 1, alive: true },
+    ];
+    const original = { id: "original", kind: "Peach", suit: "♥", rank: "4" };
+    const replacement = { id: "replacement", kind: "Dodge", suit: "♣", rank: "2" };
+    const held = { id: "held", kind: "Attack", suit: "♠", rank: "7" };
+    const notice = { type: "message", id: "offer", publicSequence: 1, message: "Zhen may use Godess of Luo River." };
+    const activation = { type: "message", id: "activation", publicSequence: 2, actorId: "zhen",
+      resolutionId: "resolution", message: "Zhen uses Godess of Luo River." };
+    const reveal = stage => ({
+      type: "card", id: "judgement", publicSequence: 3, resolutionId: "resolution", player: "Zhen", target: "Zhen",
+      card: original, action: "reveal", judgement: true, presentation: true,
+      publicJudgementPresentation: { semantics: "PROVEN", visibility: "PUBLIC", judgementId: "judgement",
+        targetId: "zhen", judgingPlayerId: "zhen", purpose: "luoshen", continuationKind: "luoshen",
+        originatingAction: { eventId: "activation", resolutionId: "resolution" }, resolutionId: "resolution",
+        causal: { interactionId: "interaction", frameId: "frame" }, stage, originalStatus: "unsatisfied",
+        ...(stage === "FINAL" ? { finalStatus: "satisfied", replacementEventId: "replace", replacementActorId: "sima" } : {}) },
+    });
+    const effect = { semantics: "PROVEN", eventId: "replace", effectId: "sima_yi_guicai", effectClass: "JUDGEMENT",
+      activationOwnerId: "sima", targetId: "zhen", outcome: "REPLACED_JUDGEMENT",
+      rootEventId: "judgement", rootResolutionId: "resolution", interactionId: "interaction", rootFrameId: "frame",
+      materials: [{ cardId: replacement.id, ownerId: "sima", fromZone: "HAND", toZone: "JUDGEMENT" }] };
+    const replaced = { type: "card", id: "replace", publicSequence: 4, resolutionId: "resolution", player: "Sima", target: "Zhen",
+      card: replacement, action: "reveal", judgement: true, presentation: true, publicCardEffects: [effect] };
+    const repeat = { type: "message", id: "repeat", publicSequence: 5, resolutionId: "resolution",
+      message: "Zhen may use Godess of Luo River again." };
+    const arrival = { type: "card", id: "arrival", player: "Zhen", target: "Zhen", card: replacement, action: "gain",
+      presentation: false, privateToPlayerId: "zhen", privateHandTransfer: { semantics: "PRIVATE_PROVEN",
+        transferId: "arrival", cardId: replacement.id, recipientId: "zhen", sourcePlayerId: "zhen",
+        sourceZone: "judgement", destinationZone: "hand", rootEventId: "replace", rootResolutionId: "resolution",
+        interactionId: "interaction", frameId: "frame", committedAt: 1000, revealUntil: 1000 + PRIVATE_HAND_REVEAL_DURATION_MS } };
+    const base = { players, phase: "response", pending: { kind: "trigger" }, turnSeat: 0, isTestRoom: false,
+      isTestController: false, publicPresentationTurn: { epoch: 4, startPublicSequence: 0 } };
+    const trigger = (actorId, triggerEvent, readyAfterEventId, options, legalActions) => ({
+      version: 3, kind: "trigger", actorId, triggerEvent, deadline: 1000, legalActions, triggerOptions: options,
+      ...(legalActions.includes("decline_trigger") ? { declineAction: "decline_trigger" } : {}),
+      presentation: { resolutionId: "resolution", readyAfterEventId },
+    });
+    const luoshen = [{ effectId: "zhen_ji_luoshen", label: "Godess of Luo River", selection: null, allowDecline: true }];
+    const scene = { semantics: "PROVEN", stage: "JUDGEMENT", interactionId: "interaction", rootFrameId: "frame",
+      activeFrameId: "frame", parentFrameId: null, sourceId: "zhen", activeSourceId: "zhen", activeTargetIds: ["zhen"],
+      decisionActorId: "sima", activeResolverId: "sima" };
+    const current = room("ABCDE", "zhen", { ...base, actionRevision: "offer-rev", isMyTurn: true, isMyAction: true,
+      myHand: [held], timeline: [notice], presentationSnapshot: null,
+      currentAction: trigger("zhen", "turn_start", "offer", luoshen, ["trigger", "decline_trigger"]) });
+    const openTimeline = [notice, activation, reveal("OPEN")];
+    const openFacts = projectPublicJudgementPresentations(openTimeline, [], players);
+    const pending = viewer => room("ABCDE", viewer, { ...base, actionRevision: "judgement-rev",
+      isMyTurn: viewer === "zhen", isMyAction: viewer === "sima", myHand: viewer === "zhen" ? [held] : [replacement],
+      timeline: openTimeline, presentationSnapshot: { interaction: scene, publicJudgementPresentations: openFacts },
+      currentAction: trigger("sima", "judgement_revealed", "judgement", viewer === "sima"
+        ? [{ effectId: "sima_yi_guicai", label: "Necromancy", selection: { type: "cards", min: 1, max: 1, eligibleCardIds: ["replacement"] } }] : [],
+        viewer === "sima" ? ["trigger", "decline_trigger"] : []) });
+    const finalTimeline = [notice, activation, reveal("FINAL"), replaced, repeat];
+    const finalFacts = projectPublicJudgementPresentations(finalTimeline, [{ ...effect, cards: [replacement] }], players);
+    const resumed = viewer => room("ABCDE", viewer, { ...base, actionRevision: "repeat-rev", serverNow: 1100,
+      isMyTurn: viewer === "zhen", isMyAction: viewer === "zhen",
+      myHand: viewer === "zhen" ? [held, replacement] : [], timeline: viewer === "zhen" ? [...finalTimeline, arrival] : finalTimeline,
+      presentationSnapshot: { interaction: { ...scene, decisionActorId: "zhen", activeResolverId: "zhen" },
+        publicJudgementPresentations: finalFacts },
+      currentAction: trigger("zhen", "turn_start", "repeat", viewer === "zhen" ? luoshen : [],
+        viewer === "zhen" ? ["trigger", "decline_trigger"] : []) });
+    const zhenPending = pending("zhen"), simaPending = pending("sima"), zhenRepeat = resumed("zhen"), simaRepeat = resumed("sima");
+    assert.equal(isLocalLuoshenRead(current), true);
+    assert.equal(isLocalLuoshenRead(zhenPending), true);
+    assert.equal(isLocalLuoshenRead(simaPending), true);
+    assert.equal(isLocalLuoshenSuccessor(current, zhenPending, { kind: "open" }), true);
+    assert.equal(isLocalLuoshenSuccessor(zhenPending, zhenRepeat), true);
+    assert.equal(isLocalLuoshenSuccessor(zhenPending, { ...zhenRepeat, timeline: finalTimeline }), false);
+    assert.equal(isLocalLuoshenSuccessor(zhenPending, { ...zhenRepeat, meId: "sima" }), false);
+    assert.equal(isLocalLuoshenSuccessor(simaPending, simaRepeat, { kind: "replace", cardId: "other" }), false);
+    const choice = localLuoshenPostIntent(simaPending, "trigger", { providerId: "sima_yi_guicai", cardId: "replacement" });
+    assert.deepEqual(choice, { kind: "replace", cardId: "replacement" });
+    assert.equal(isLocalLuoshenSuccessor(simaPending, simaRepeat, choice), true);
+    assert.equal(isLocalLuoshenPending(current, { ...current, phase: "resolving", pending: null, isMyAction: false,
+      currentAction: { kind: "none", actorId: null, legalActions: [] } }), true);
+    const red = reveal("FINAL");
+    red.publicJudgementPresentation = { ...red.publicJudgementPresentation, finalStatus: "unsatisfied",
+      replacementEventId: undefined, replacementActorId: undefined };
+    const redTimeline = [notice, activation, red];
+    const draw = room("ABCDE", "zhen", { ...base, phase: "draw", pending: null, actionRevision: "draw-rev",
+      isMyTurn: true, isMyAction: true, myHand: [held], timeline: redTimeline,
+      currentAction: { version: 3, kind: "turn", actorId: "zhen", legalActions: ["draw"] },
+      presentationSnapshot: { publicJudgementPresentations: projectPublicJudgementPresentations(redTimeline, [], players) } });
+    assert.equal(isLocalLuoshenSuccessor(current, draw, { kind: "open" }), true);
+    assert.deepEqual(localLuoshenPostIntent(draw, "draw", {}), { kind: "draw" });
+    const drawn = [{ id: "d1", kind: "Dodge", suit: "♥", rank: "3" }, { id: "d2", kind: "Attack", suit: "♣", rank: "5" }];
+    const drawFact = { semantics: "PROVEN", visibility: "PUBLIC", eventId: "draw-event", rootEventId: "draw-event",
+      category: "EFFECT_APPLIED", actorId: "zhen", affectedPlayerIds: ["zhen"], effect: { kind: "draw_phase" },
+      committedOutcome: { semantics: "PROVEN", visibility: "PUBLIC", eventId: "draw-event", rootEventId: "draw-event",
+        source: { kind: "phase", label: "Draw Phase" },
+        changes: [{ kind: "CARD_DRAWN", playerId: "zhen", amount: 2, fromZone: "DECK", toZone: "HAND" }] } };
+    const draws = drawn.map((card, i) => ({ type: "card", id: "arrival-" + i, card, action: "draw", presentation: false,
+      privateToPlayerId: "zhen", privateHandTransfer: { semantics: "PRIVATE_PROVEN", transferId: "arrival-" + i,
+        cardId: card.id, recipientId: "zhen", sourceZone: "deck", destinationZone: "hand", rootEventId: "draw-event",
+        committedAt: 1000, revealUntil: 1000 + PRIVATE_HAND_REVEAL_DURATION_MS } }));
+    const play = { ...draw, phase: "play", actionRevision: "play-rev", serverNow: 1100, myHand: [held, ...drawn],
+      currentAction: { version: 3, kind: "turn", actorId: "zhen", legalActions: ["play_card"] },
+      timeline: [...redTimeline, { type: "message", id: "draw-event", actorId: "zhen", publicFact: { category: "EFFECT_APPLIED" } }, ...draws],
+      presentationSnapshot: { ...draw.presentationSnapshot, publicEventFacts: [drawFact] } };
+    assert.equal(isLocalLuoshenSuccessor(draw, play, { kind: "draw" }), true);
+    assert.equal(isLocalLuoshenSuccessor(draw, { ...play, timeline: play.timeline.slice(0, -1) }, { kind: "draw" }), false);
+    const h = v1Harness({ readCapability: candidate => localRoomReadCapability(candidate ?? h.store.getSnapshot()),
+      localLuoshenPostIntent: (value, _view, action, extra) => localLuoshenPostIntent(value, action, extra),
+      isLocalLuoshenClockReady: () => true,
+      retainLocalLuoshenResult: (before, after, _view, intent) => isLocalLuoshenSuccessor(before, after, intent) });
+    h.queue(json(current));
+    await h.gateway.restoreSavedSession();
+    h.queue(v1Response({ value: current }));
+    assert.ok(await h.gateway.refresh());
+    h.queue(json({ room: zhenPending }), () => {
+      assert.equal(h.store.getSnapshot().actionRevision, "offer-rev");
+      return v1Response({ value: zhenPending });
+    });
+    assert.equal(await h.gateway.command({ action: "trigger", name: "Zhen", code: "ABCDE", room: current,
+      extra: { providerId: "zhen_ji_luoshen" } }), true);
+    assert.equal(h.store.getSnapshot().actionRevision, "judgement-rev");
+    assert.ok(h.store.getClockSnapshot());
   } finally {
     if (previous) Object.defineProperty(globalThis, "document", previous);
     else delete globalThis.document;
