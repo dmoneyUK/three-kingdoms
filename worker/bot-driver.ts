@@ -15,6 +15,7 @@ import {
 } from "./bot-outcome";
 import { createBotRuntimeCounters, type BotRuntimeCounters } from "./bot-runtime-counters";
 import { BotMutationPrepareError, botMutationGuardedDatabase, createBotD1AccessStats,
+  finishLocalBotD1AwaitEvidence, startLocalBotD1AwaitEvidence,
   withBotD1AccessStats, withBotMutationGuard } from "./bot-mutation-guard";
 import {
   createBotContinuationEvent,
@@ -2000,6 +2001,8 @@ async function executeBotProgressOneImpl(
       generation: options.diagnostics?.generation, leaseValid: work.lease_until > dispatchStartedAt,
     });
     const runtimeFence = { runToken, roomLeaseToken, workLeaseToken: ownedWorkLeaseToken };
+    const localD1AwaitEnabled = options.diagnostics?.localD1AwaitEvidenceEnabled && snapshot.localC07D1AwaitRoom;
+    if (localD1AwaitEnabled) startLocalBotD1AwaitEvidence(options.diagnostics?.d1Access);
     const actionOutcome = snapshot.status === "heroes" && !options.dispatch
       ? await handlers.runCanonicalBotHeroSelection(attachBotExecutionContext(createBotActionPrincipal({
         roomId: identity.roomId, botId: actorId, actionRevision: snapshot.actionRevision,
@@ -2014,6 +2017,7 @@ async function executeBotProgressOneImpl(
         runtimeFence,
         diagnostics: options.diagnostics,
       });
+    if (localD1AwaitEnabled) finishLocalBotD1AwaitEvidence(options.diagnostics?.d1Access);
     const dispatchEndedAt = clock();
     emitBotDiagnostic(options.diagnostics, { event: "bot_runtime_timing", roomCode: identity.roomCode,
       decisionId: work.decision_id, stage: "dispatch_end", elapsedMs: dispatchEndedAt - dispatchStartedAt,

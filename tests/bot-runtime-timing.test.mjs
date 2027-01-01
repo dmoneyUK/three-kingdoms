@@ -7,6 +7,41 @@ const firstDecision = "d713f8a3-55c2-4b45-8f89-8095bd1557c2";
 const secondDecision = "ebf24bf4-652e-4ded-8fb7-8f7f7c5547e1";
 const ticketId = "00000000-0000-4000-8000-000000000003";
 
+test("C07 local D1 await evidence is decision-scoped, bounded and clock-qualified", () => {
+  const roomId = "0a0a0a0a-1111-4111-8111-111111111111";
+  const start = 20_000;
+  const base = { component: "bot_scheduler", event: "bot_runtime_timing", roomCode: "ABCDE", roomId,
+    decisionId: firstDecision, ticketId, generation: 1 };
+  const records = [
+    { ...base, stage: "dispatch_start", atMs: start + 100, elapsedMs: 0 },
+    { ...base, stage: "dispatch_end", atMs: start + 160, elapsedMs: 60, localD1Await: {
+      startWallMs: start + 101, elapsedMs: 58, clockStable: true, uncovered: 2, inFlight: 0, omitted: 1,
+      spans: [{ kind: "read", startMs: 0, endMs: 20, private: "secret" },
+        { kind: "batch_write", startMs: 10, endMs: 30 }, { kind: "write", startMs: 40, endMs: 50 }],
+    } },
+  ];
+  const trace = { roomId, lastProgressAt: start + 9000, lastProgressAgeMs: 1000, elapsedMs: 10_000,
+    localDeadlineEvidence: { deadlineOffsetMs: 10_000, observerSpanEvidence: {
+      entries: [{ startOffsetMs: 110, endOffsetMs: 125 }, { startOffsetMs: 120, endOffsetMs: 145 }],
+    } } };
+  const parse = (values) => parseBotRuntimeTimingLines(values.map((value) => JSON.stringify(value)).join("\n"));
+  const result = summarizeLocalC07FailureTimings(parse(records), trace).localD1AwaitEvidence;
+  assert.equal(result.usableDispatches, 1);
+  assert.equal(result.entries[0].coveredUnionMs, 40, "overlapping D1 waits are unioned");
+  assert.equal(result.entries[0].nominalObserverOverlapMs, 25);
+  assert.equal(result.entries[0].verifiedObserverOverlapMs, null);
+  assert.equal(result.entries[0].uncoveredKnownCalls, 2);
+  assert.equal(result.entries[0].byKind.batch_write.count, 1);
+  assert.equal(JSON.stringify(result).includes("secret"), false);
+  assert.equal(JSON.stringify(result).includes(roomId), false);
+  const unstable = structuredClone(records);
+  unstable[1].localD1Await.clockStable = false;
+  assert.equal(summarizeLocalC07FailureTimings(parse(unstable), trace).localD1AwaitEvidence.entries[0].nominalObserverOverlapMs, null);
+  const invalid = structuredClone(records);
+  invalid[1].localD1Await.spans[0].kind = "secret";
+  assert.equal(summarizeLocalC07FailureTimings(parse(invalid), trace).localD1AwaitEvidence.missingOrInvalidDispatches, 1);
+});
+
 test("C07 failure evidence links only unique ordered ticket stages for the three slowest successors", () => {
   const roomId = "0a0a0a0a-1111-4111-8111-111111111111";
   const events = [100, 300, 200, 400, 500].flatMap((delay, i) => {

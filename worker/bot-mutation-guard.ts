@@ -70,6 +70,19 @@ async function waitAtLocalTurnBoundaryMutationPause(sql: string) {
   }
 }
 
+export type BotD1AwaitKind = "read" | "write" | "batch_read" | "batch_write" | "batch_unknown";
+export type BotD1AwaitEvidence = {
+  startWallMs: number;
+  startMonoMs: number;
+  elapsedMs: number;
+  clockStable: boolean;
+  active: boolean;
+  inFlight: number;
+  uncovered: number;
+  omitted: number;
+  spans: { kind: BotD1AwaitKind; startMs: number; endMs: number }[];
+};
+
 export type BotD1AccessStats = {
   roundTrips: number;
   readRoundTrips: number;
@@ -79,7 +92,52 @@ export type BotD1AccessStats = {
   readStatements: number;
   writeStatements: number;
   unknownStatements: number;
+  awaitEvidence?: BotD1AwaitEvidence;
 };
+
+const MAX_LOCAL_D1_AWAIT_SPANS = 96;
+
+/** Enabled only for an explicitly opted-in local diagnostic dispatch. */
+export function startLocalBotD1AwaitEvidence(stats: BotD1AccessStats | undefined) {
+  if (!stats) return;
+  stats.awaitEvidence = { startWallMs: Date.now(), startMonoMs: performance.now(), elapsedMs: 0,
+    clockStable: true, active: true, inFlight: 0, uncovered: 0, omitted: 0, spans: [] };
+}
+
+export function finishLocalBotD1AwaitEvidence(stats: BotD1AccessStats | undefined) {
+  const evidence = stats?.awaitEvidence;
+  if (!evidence) return;
+  evidence.active = false;
+  evidence.elapsedMs = Math.max(0, Math.round(performance.now() - evidence.startMonoMs));
+  if (Math.abs(Date.now() - evidence.startWallMs - evidence.elapsedMs) > 25) evidence.clockStable = false;
+}
+
+/** Time only the D1 promise, excluding mutation-intent and test-pause work. */
+function localTimedD1Call<T>(kind: BotD1AwaitKind | D1Statement[], call: () => Promise<T>): Promise<T> {
+  const evidence = currentD1AccessStats.getStore()?.awaitEvidence;
+  if (!evidence?.active) return call();
+  const classification = typeof kind === "string" ? kind : localBatchKind(kind);
+  evidence.inFlight += 1;
+  const startMs = Math.max(0, Math.round(performance.now() - evidence.startMonoMs));
+  return (async () => {
+    try { return await call(); }
+    finally {
+      evidence.inFlight -= 1;
+      if (evidence.active) {
+        const endMs = Math.max(startMs, Math.round(performance.now() - evidence.startMonoMs));
+        if (Math.abs(Date.now() - evidence.startWallMs - endMs) > 25) evidence.clockStable = false;
+        if (evidence.spans.length < MAX_LOCAL_D1_AWAIT_SPANS) evidence.spans.push({ kind: classification, startMs, endMs });
+        else evidence.omitted += 1;
+      }
+    }
+  })();
+}
+
+function localBatchKind(statements: D1Statement[]): BotD1AwaitKind {
+  const kinds = statements.map((statement) => readOrWrite(preparedQueries.get(statement) ?? ""));
+  if (kinds.includes("unknown")) return "batch_unknown";
+  return kinds.includes("write") ? "batch_write" : "batch_read";
+}
 
 const currentD1AccessStats = new AsyncLocalStorage<BotD1AccessStats>();
 
@@ -128,12 +186,15 @@ function recordD1BatchAccess(statements: D1Statement[]) {
 
 /** Count a raw Worker D1 access that intentionally bypasses the route wrapper. */
 export function recordBotD1Access(sql: string) {
+  const evidence = currentD1AccessStats.getStore()?.awaitEvidence;
+  if (evidence?.active) evidence.uncovered += 1;
   recordD1Access(sql);
 }
 
 export function recordBotD1BatchAccess(sql: readonly string[]) {
   const stats = currentD1AccessStats.getStore();
   if (!stats) return;
+  if (stats.awaitEvidence?.active) stats.awaitEvidence.uncovered += 1;
   stats.roundTrips += 1;
   stats.readRoundTrips += 1;
   stats.batchRoundTrips += 1;
@@ -269,11 +330,11 @@ function wrapStatement(statement: D1Statement, sql: string): D1Statement {
       if (["run", "all", "first", "raw"].includes(String(property)) && typeof value === "function") {
         return async (...arguments_: unknown[]) => {
           recordD1Access(sql);
-          if (!isWriteQuery(sql)) return await Reflect.apply(value, target, arguments_);
+          if (!isWriteQuery(sql)) return await localTimedD1Call("read", () => Reflect.apply(value, target, arguments_));
           const intent = await prepareLiveWriteIntent();
           guardStartedWrite();
           try {
-            const result = await Reflect.apply(value, target, arguments_);
+            const result = await localTimedD1Call("write", () => Reflect.apply(value, target, arguments_));
             await waitAtLocalTurnBoundaryMutationPause(sql);
             guardFinishedWrite(intent);
             return result;
@@ -302,12 +363,12 @@ export function botMutationGuardedDatabase(database: D1Database): D1Database {
         return async (statements: D1Statement[]) => {
           recordD1BatchAccess(statements);
           if (!statements.some((statement) => isWriteQuery(preparedQueries.get(statement) ?? ""))) {
-            return await Reflect.apply(value, target, [statements]);
+            return await localTimedD1Call(statements, () => Reflect.apply(value, target, [statements]));
           }
           const intent = await prepareLiveWriteIntent();
           guardStartedWrite();
           try {
-            const result = await Reflect.apply(value, target, [statements]);
+            const result = await localTimedD1Call(statements, () => Reflect.apply(value, target, [statements]));
             await waitAtLocalTurnBoundaryMutationPause(statements.map((statement) => preparedQueries.get(statement) ?? "").join("\n"));
             guardFinishedWrite(intent);
             return result;
@@ -320,11 +381,11 @@ export function botMutationGuardedDatabase(database: D1Database): D1Database {
       if (property === "exec" && typeof value === "function") {
         return async (sql: string) => {
           recordD1Access(sql);
-          if (!isWriteQuery(sql)) return await Reflect.apply(value, target, [sql]);
+          if (!isWriteQuery(sql)) return await localTimedD1Call("read", () => Reflect.apply(value, target, [sql]));
           const intent = await prepareLiveWriteIntent();
           guardStartedWrite();
           try {
-            const result = await Reflect.apply(value, target, [sql]);
+            const result = await localTimedD1Call("write", () => Reflect.apply(value, target, [sql]));
             await waitAtLocalTurnBoundaryMutationPause(sql);
             guardFinishedWrite(intent);
             return result;

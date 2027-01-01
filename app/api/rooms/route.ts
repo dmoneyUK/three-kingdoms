@@ -17381,6 +17381,8 @@ export async function botControllerSnapshot(code: string, advanceExpiredWindows 
   heroFinalizationRequired: boolean;
   pacingKind: BotPacingKind;
   allBotMode: boolean;
+  /** Private local diagnostic selector. Never include in a room projection. */
+  localC07D1AwaitRoom: boolean;
   humanEligible: boolean;
   canonicalObligationKind: string;
   roomStamp: string;
@@ -17546,6 +17548,9 @@ async function readBotControllerSnapshotFromRows(
     : null;
   const checkpointName = parsedImmediateCheckpoint?.kind ?? null;
   const allBotMode = room.test_room === 1 && allBotTestRoom(room, players);
+  const testController = players.find((player) => player.id === room.host_player_id);
+  const localC07D1AwaitRoom = room.test_room === 1 && room.write_protocol === 0
+    && isTestControllerPlayer(testController) && testController?.name === "C07 D1 local smoke";
   let obligation: BotCanonicalObligation;
   if (invariantError) obligation = { kind: "invalid", code: invariantError };
   else if (room.status === "finished") obligation = { kind: "terminal" };
@@ -17595,7 +17600,7 @@ async function readBotControllerSnapshotFromRows(
     : undefined;
   return { roomId: room.id, status: room.status, botIds, eligibleBotIds, actorSeat, roomStamp,
     heroFinalizationRequired: completedHeroRoster, pacingKind,
-    allBotMode, humanEligible, obligation,
+    allBotMode, localC07D1AwaitRoom, humanEligible, obligation,
     canonicalObligationKind: obligation.kind === "timer" ? obligation.timerKind
       : obligation.kind === "immediate_checkpoint" ? obligation.checkpointKind
         : obligation.kind,
