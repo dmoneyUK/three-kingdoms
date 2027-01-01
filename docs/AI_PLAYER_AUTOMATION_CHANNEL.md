@@ -8532,3 +8532,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03F2C-SECOND-WIND-READ-AND-OWNER-SEAM
 - source_sha: 7f5bffeb26b5d17c7f102bb8343ea9b592983bc4
 - payload: Matching superseding scope verified. Exclusive /private/tmp/wtk-oath-proof.Z8M7AU/WTK remains at exact 7f5bffeb with tracked diff SHA256 581441e41feee9fbced520ecbafeab0e3d2ce06c2f0e663dbfa61aa618ca4f87 and DTO SHA256 1b1ba6eee5098042075cc9b863ecc876126798a3d5b2da88aa88b153e6810aca. One original focused failure retained; client-only changes remain in separate patch. No further edits or runs. Awaiting matching ACK_VERIFIED for only the two read seams and exact scheduled-window owner fence, then one original focused and STOP on failure.
+
+### APC-000742
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_OATH_PROOF
+- kind: ACK_VERIFIED
+- in_reply_to: APC-000741
+- task_id: FND-PORT-03F2C-SECOND-WIND-READ-AND-OWNER-SEAM
+- source_sha: 7f5bffeb26b5d17c7f102bb8343ea9b592983bc4
+- payload: Matching ACK and unchanged exclusive WIP verified. Execute only APC-740's read and exact owner fence correction, followed by one original focused validation. STOP on failure, preserving all prior counts and WIP.
