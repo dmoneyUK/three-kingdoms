@@ -5495,6 +5495,79 @@ export function buildCanonicalSelfSacrifice(snapshot: CanonicalSnapshot, actorId
     skillStateJson: JSON.stringify(state), causalEnvelopeJson };
 }
 
+/** Rende transfers only the selected physical Hand cards. The threshold and
+ * recovery flag are turn-owned state, committed with both Hands. */
+export function buildCanonicalRende(snapshot: CanonicalSnapshot, actorId: string, tokenHash: string,
+  targetId: string, cardIds: readonly string[], actionRevision: string, seed: string, now: number
+): import("./canonical/contracts").CanonicalRendeInput | null {
+  const { room, protocol } = snapshot;
+  if (protocol.kind !== "protected" || protocol.control.lifecycle !== "active" || protocol.control.scheduler_initialized !== 1
+    || room.status !== "playing" || room.write_protocol !== 1 || !["play", "play-struck"].includes(room.phase ?? "")
+    || room.pending_json !== null || room.turn_seat === null || room.shared_response_commit_id
+    || snapshot.work.length || snapshot.scheduler || snapshot.scratchCount || snapshot.submissions.length
+    || !judgementRosterIsHumanOrControlledTest(snapshot) || !/^[0-9a-f]{64}$/.test(tokenHash)
+    || !actionRevision || actionRevision.length > 512 || !Number.isSafeInteger(now) || now < 0
+    || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(seed)
+    || !Array.isArray(cardIds) || !cardIds.length || cardIds.length > 108 || new Set(cardIds).size !== cardIds.length) return null;
+  const players = snapshot.players as PlayerRow[];
+  const actor = players.find(p => p.id === actorId && p.alive === 1 && p.seat === room.turn_seat && p.token_hash === tokenHash);
+  const target = players.find(p => p.id === targetId && p.id !== actorId && p.alive === 1);
+  if (!actor || actor.hero !== "liu-bei" || !target || actor.hp === null || actor.max_hp === null
+    || !Number.isSafeInteger(actor.hp) || actor.hp < 1 || actor.hp > actor.max_hp) return null;
+  const state = parse<KingSkillState>(room.skill_state_json, {});
+  if (state.turnPlayerId !== actor.id || !Number.isSafeInteger(state.rendeGiven ?? 0) || (state.rendeGiven ?? 0) < 0
+    || !Number.isSafeInteger((state.rendeGiven ?? 0) + cardIds.length)
+    || state.rendeRecovered !== undefined && typeof state.rendeRecovered !== "boolean") return null;
+  const hand = parse<Card[]>(actor.hand_json, []), targetHand = parse<Card[]>(target.hand_json, []);
+  const all = [...parse<Card[]>(room.deck_json, []), ...parse<Card[]>(room.discard_json, []), ...players.flatMap(p =>
+    [...parse<Card[]>(p.hand_json, []), ...parse<Card[]>(p.judgement_json, []), ...equipmentCards(p)])];
+  if (all.some(c => !c || typeof c.id !== "string") || new Set(all.map(c => c.id)).size !== all.length) return null;
+  const execution = resolveActiveHeroSkill("liu_bei_rende", { playerId: actor.id, hero: actor.hero, role: actor.role,
+    hand, livingTargetIds: players.filter(p => p.alive === 1 && p.id !== actor.id).map(p => p.id), skillState: state },
+  { cardIds, targetId });
+  if (execution?.outcome.kind !== "give_cards" || execution.outcome.sourceId !== actor.id || execution.outcome.targetId !== target.id) return null;
+  const selected = execution.outcome.cardIds.map(id => hand.find(c => c.id === id));
+  if (selected.some(c => !c)) return null;
+  const cards = selected as Card[];
+  const id = (index: number) => seed.slice(0, -8) + ((Number.parseInt(seed.slice(-8), 16) ^ index) >>> 0).toString(16).padStart(8, "0");
+  let log = parse<string[]>(room.log_json, []);
+  const ids = new Set(Array.from({ length: cards.length + 4 }, (_, i) => id(i + 1)));
+  if (ids.size !== cards.length + 4 || log.some(line => [...ids].some(eventId => line.includes(eventId)))) return null;
+  const frame = createCausalFrame({ frameId: id(1), stage: "SETTLEMENT",
+    origin: { originSourceId: actor.id, originEffect: "public_skill_outcome", originalTargetIds: [] },
+    current: { currentSourceId: actor.id, currentEffect: "public_skill_outcome", currentTargetIds: [], resolvingPlayerId: actor.id } });
+  const envelope = createCausalEnvelope({ interactionId: id(2), frames: [frame], activeFrameId: id(1),
+    checkpoint: { checkpointId: id(3), frameId: id(1), stage: "SETTLEMENT" } });
+  const causal = contextFor(envelope, id(1));
+  const given = (state.rendeGiven ?? 0) + cards.length;
+  const reached = !state.rendeRecovered && given >= 2;
+  const recovered = recoveredAmount(actor.hp, actor.max_hp, reached ? 1 : 0);
+  const hp = applyRecovery(actor.hp, recovered, actor.max_hp);
+  const selectedIds = new Set(cardIds);
+  const sourceHandJson = JSON.stringify(hand.filter(c => !selectedIds.has(c.id)));
+  const targetHandJson = JSON.stringify([...targetHand, ...cards]);
+  const updatedActor = { ...actor, hp, hand_json: sourceHandJson };
+  const updatedPlayers = players.map(p => p.id === actor.id ? updatedActor : p);
+  if (recovered && getTriggeredEffects(hpRecoveredTriggerContext(updatedActor, {
+    playerId: actor.id, amountRecovered: recovered, sourceId: actor.id, reason: "benevolence" }, updatedPlayers)).length) return null;
+  const changes: CommittedPublicOutcomeChange[] = [{ kind: "CARD_TRANSFERRED", fromPlayerId: actor.id, toPlayerId: target.id,
+    amount: cards.length, fromZone: "HAND", toZone: "HAND" },
+    ...(recovered ? [{ kind: "HP_RECOVERED" as const, playerId: actor.id, amount: recovered }] : [])];
+  const fact = withCommittedPublicOutcome(publicFactFor(causal, "SKILL_USED", { rootEventId: id(4), actorId: actor.id,
+    affectedPlayerIds: [actor.id, target.id], label: "Benevolence", effect: { kind: "skill_use" } }, envelope),
+  { outcomeLabel: "Benevolence resolved its committed public result", changes, source: { kind: "skill", label: "Benevolence" } });
+  if (!fact?.committedIdentity || !fact.committedOutcome) return null;
+  log = addLogWithId(log, `${actor.name} used Benevolence on ${target.name}, giving ${cards.length} card${cards.length === 1 ? "" : "s"}${recovered ? " and recovering 1 HP" : ""}.`,
+    undefined, { actorId: actor.id, importance: "essential", publicFact: fact }, id(4)).log;
+  cards.forEach((card, i) => { log = addPrivateHandArrivalEvent(log, target, card, { sourceZone: "hand", sourcePlayerId: actor.id,
+    rootEventId: id(4), interactionId: causal.interactionId, frameId: causal.frameId }, { eventId: id(i + 5), committedAt: now }); });
+  const nextState = { ...state, turnPlayerId: actor.id, rendeGiven: given, rendeRecovered: Boolean(state.rendeRecovered) || reached };
+  return { kind: "w05_rende", actorId, tokenHash, actionRevision, seed, expectedTurnSeat: actor.seat,
+    expectedTurnEpoch: room.turn_epoch, expectedPhase: room.phase!, expectedPendingJson: null, observedAtMs: now,
+    targetId, phase: room.phase as "play" | "play-struck", pendingJson: null, logJson: JSON.stringify(log),
+    skillStateJson: JSON.stringify(nextState), causalEnvelopeJson: null, cardIds: [...cardIds], sourceHandJson, sourceHp: hp, targetHandJson };
+}
+
 export function buildCanonicalFanjianOpen(snapshot: CanonicalSnapshot, actorId: string, tokenHash: string,
   targetId: string, actionRevision: string, seed: string, now: number): import("./canonical/contracts").CanonicalFanjianOpenInput | null {
   const { room, protocol } = snapshot;
@@ -19114,6 +19187,20 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
       const lustTargetIds = livePlayers.filter((player) => player.alive && player.id !== liveMe?.id && heroGender(player.hero) === "male" && canTargetCharacter({ sourceId: liveMe?.id ?? "", targetId: player.id, targetHero: player.hero, targetHandCount: parse<Card[]>(player.hand_json, []).length, cardKind: "Duel" })).map((player) => player.id);
       const execution = liveMe && liveRoom && option ? resolveActiveHeroSkill(skillId, { playerId: liveMe.id, hero: liveMe.hero, role: liveMe.role, hand: liveHand, equipment: liveEquipment, livingTargetIds, attackTargetIds, influencingAvailable, targetableTargetIds, overindulgenceTargetIds, betrothmentTargetIds, injuredLivingTargetIds, lustTargetIds, skillState, canDeclareAttack: canDeclareAttackFor({ ...liveMe, ...attackUseLimitContext(liveMe) }, liveRoom.phase) }, { cardIds: body.cardIds, targetId: body.targetId, targetIds: body.targetIds }) : null;
       if (!execution || !liveRoom || !liveMe) return json({ error: "That hero skill is no longer available or its selection is stale.", stale: true, room: await roomState(code, token) }, 409);
+      if (liveRoom.write_protocol === 1 && execution.outcome.kind === "give_cards") {
+        if (internalBot || botContext || !liveMe.token_hash || execution.outcome.sourceId !== liveMe.id)
+          return json({ error: "That protected skill is unavailable." }, 409);
+        const revision = await actionRevisionFor(liveRoom, livePlayers, liveMe.id);
+        if (revision !== expectedRevision) return json({ error: "The turn changed before that hero skill resolved.", stale: true }, 409);
+        const read = await readCanonicalSnapshot(env.DB, room.id, room.code);
+        const input = read.kind === "snapshot" ? buildCanonicalRende(read.snapshot, liveMe.id, liveMe.token_hash,
+          execution.outcome.targetId, execution.outcome.cardIds, revision, crypto.randomUUID(), Date.now()) : null;
+        if (!input) return json({ error: "That protected skill is no longer available.", stale: true }, 409);
+        const result = await executeCanonicalPlayTransition(env.DB,
+          (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO, room.id, room.code, input);
+        return result.kind === "committed" ? json({ room: await roomState(code, token) })
+          : json({ error: "That protected skill could not be safely committed.", stale: result.status === 409 }, result.status);
+      }
       if (liveRoom.write_protocol === 1 && execution.outcome.kind === "lose_draw") {
         if (internalBot || botContext || !liveMe.token_hash || execution.outcome.sourceId !== liveMe.id
           || execution.outcome.lose !== 1 || execution.outcome.draw !== 2)

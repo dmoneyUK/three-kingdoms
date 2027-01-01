@@ -6105,3 +6105,84 @@ registerProtectedRuntimeTest("FND-PORT-03F2B protected Stargazing orders the act
   const final = privateChoiceControl(room);
   assert.ok(Object.keys(after).every(key => final[key] === after[key] + 1), "ordering commits and acknowledges one revision");
 });
+
+registerProtectedRuntimeTest("FND-PORT-02D2B protected Liu Bei Rende transfers real cards and recovers once", { timeout: 90_000 }, async () => {
+  const hands = Object.fromEntries(Array.from({ length: 4 }, (_, seat) => [seat, ["Attack", "Dodge", "Peach", "Attack"]]));
+  const room = await openPrivateChoiceGame("guan-yu", "liu-bei", hands);
+  const readRoom = () => JSON.parse(query(`SELECT json_object('phase',phase,'seat',turn_seat,'epoch',turn_epoch,
+    'pending',json(pending_json),'skill',json(skill_state_json),'deck',json(deck_json),'discard',json(discard_json))
+    FROM rooms WHERE id=${quote(room.roomUuid)}`));
+  const readPlayers = () => JSON.parse(query(`SELECT json_group_array(json_object('id',id,'seat',seat,'hp',hp,'max',max_hp,
+    'hand',json(hand_json),'judgement',json(judgement_json),'equipment',json(equipment_json)))
+    FROM (SELECT * FROM players WHERE room_id=${quote(room.roomUuid)} AND seat>=0 ORDER BY seat)`));
+  const player = id => readPlayers().find(p => p.id === id);
+  const source = player(room.other.id), target = player(room.lord.id);
+  const observer = readPlayers().find(p => p.id !== source.id && p.id !== target.id);
+  assert.ok(source && target && observer);
+  const inventory = () => {
+    const r = readRoom();
+    return [...r.deck, ...r.discard, ...readPlayers().flatMap(p => [...p.hand, ...p.judgement, ...Object.values(p.equipment).filter(Boolean)])]
+      .map(c => c.id).sort();
+  };
+  const initial = inventory();
+  assert.equal(initial.length, 108);
+  assert.equal(new Set(initial).size, 108);
+  const act = async (action, id, values = {}) => {
+    const result = await protectedRoomActAs(action, room, id, values);
+    assert.equal(result.status, 200, `${action} protected Benevolence`);
+    return result;
+  };
+  await act("draw", target.id);
+  const attack = player(target.id).hand.find(c => c.kind === "Attack");
+  assert.ok(attack);
+  await act("play_card", target.id, { cardId: attack.id, targetId: source.id });
+  await act("decline_response", source.id);
+  const injuredHp = player(source.id).hp;
+  assert.equal(injuredHp, source.hp - 1);
+  await act("end_turn", target.id);
+  const until = Date.now() + 15_000;
+  while (!(readRoom().phase === "draw" && readRoom().seat === source.seat) && Date.now() < until)
+    await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(readRoom().phase, "draw");
+  assert.equal(readRoom().seat, source.seat);
+  await act("draw", source.id);
+  const beforeHand = player(source.id).hand;
+  assert.ok(beforeHand.length >= 3);
+  const give = async (card, expectedHp, expectedGiven) => {
+    const before = privateChoiceControl(room);
+    const sourceHand = player(source.id).hand.map(c => c.id);
+    const targetHand = player(target.id).hand.map(c => c.id);
+    await act("trigger", source.id, { providerId: "liu_bei_rende", targetId: target.id, cardIds: [card.id] });
+    assert.equal(player(source.id).hp, expectedHp);
+    assert.deepEqual(player(source.id).hand.map(c => c.id), sourceHand.filter(id => id !== card.id));
+    assert.deepEqual(player(target.id).hand.map(c => c.id), [...targetHand, card.id]);
+    assert.equal(readRoom().skill.rendeGiven, expectedGiven);
+    assert.equal(Boolean(readRoom().skill.rendeRecovered), expectedGiven >= 2);
+    assert.ok(readRoom().phase.startsWith("play") && readRoom().pending === null);
+    const after = privateChoiceControl(room);
+    assert.ok(Object.keys(before).every(k => after[k] === before[k] + 1), "one complete protected receipt per gift");
+    const targetView = (await state(room.code, room.token, false, target.id)).data;
+    const sourceView = (await state(room.code, room.token, false, source.id)).data;
+    const observerView = (await state(room.code, room.token, false, observer.id)).data;
+    const arrivals = targetView.timeline.filter(e => e.privateHandTransfer?.cardId === card.id && e.privateHandTransfer?.sourceZone === "hand");
+    assert.equal(arrivals.length, 1);
+    assert.equal(arrivals[0].privateHandTransfer.recipientId, target.id);
+    assert.equal(arrivals[0].privateHandTransfer.sourcePlayerId, source.id);
+    for (const view of [sourceView, observerView])
+      assert.equal(view.timeline.some(e => e.privateHandTransfer?.cardId === card.id && e.privateHandTransfer?.sourceZone === "hand"), false);
+    const root = targetView.timeline.find(e => e.id === arrivals[0].privateHandTransfer.rootEventId);
+    assert.ok(root?.publicFact?.committedOutcome?.changes?.some(c => c.kind === "CARD_TRANSFERRED"
+      && c.fromPlayerId === source.id && c.toPlayerId === target.id && c.amount === 1));
+    assert.equal(JSON.stringify(root.publicFact).includes(card.id), false);
+    assert.deepEqual(inventory(), initial);
+  };
+  await give(beforeHand[0], injuredHp, 1);
+  await give(beforeHand[1], injuredHp + 1, 2);
+  await give(beforeHand[2], injuredHp + 1, 3);
+  const settled = privateChoiceControl(room);
+  const replay = await protectedRoomActAs("trigger", room, source.id,
+    { providerId: "liu_bei_rende", targetId: target.id, cardIds: [beforeHand[0].id] });
+  assert.equal(replay.status, 409);
+  assert.deepEqual(privateChoiceControl(room), settled);
+  assert.deepEqual(inventory(), initial);
+});
