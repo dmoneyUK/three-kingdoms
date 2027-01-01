@@ -1,12 +1,12 @@
 # WTK Game Product Planner — 当前项目状态
 
-**2027-01-01 01:09 UTC · Main `9426aec1` · 产品清单 R15**
+**2027-01-01 01:09 UTC · Main `d730cb40` · 产品清单 R15**
 
 [产品交付清单](WTK_PRODUCT_DELIVERY_SCORECARD.md) 的整项完成为 AI 9/27（33.3%）、UX3 4/11（36.4%）、合计 13/38（34.2%）。固定场景覆盖为 AI 16.1667/27（59.9%）、UX3 5.4167/11（49.2%）、合计 21.5833/38（56.8%）。比例不代表剩余工时。
 
 ## 最近交付
 
-- [#251](https://github.com/dmoneyUK/three-kingdoms/pull/251) 合入潘凤斧非致死摸牌的授权私牌到达与恢复出牌，[Main CI/CD](https://github.com/dmoneyUK/three-kingdoms/actions/runs/53040387744) 成功。致濒死分支与其余路径仍开放，固定分不变。
+- [#251](https://github.com/dmoneyUK/three-kingdoms/pull/251) 合入潘凤斧非致死摸牌的授权私牌到达与恢复出牌，[Main CI/CD](https://github.com/dmoneyUK/three-kingdoms/actions/runs/53040387744) 成功。[#253](https://github.com/dmoneyUK/three-kingdoms/pull/253) 已补致濒死救援与恢复，其 Main CI 运行中。其他路径仍开放，固定分不变。
 
 - [#249](https://github.com/dmoneyUK/three-kingdoms/pull/249) 合入潘凤斧的真实摸牌或体力代价及濒死续接，AI-14 其他范围仍开放。[Main CI/CD](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52905151688) 成功。#221 与 #247 的 Main CI/CD 也已成功。固定分不变。
 
