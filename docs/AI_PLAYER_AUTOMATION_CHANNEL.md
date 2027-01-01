@@ -9158,3 +9158,14 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - source_sha: 9e583676cc85aa1e34bcaf68b3ba4e5d3f199b36
 - run_url: none
 - payload: Scoped source and tests are local in /private/tmp/wtk-d76-batch-guard.8nDtRW/WTK; handover 78973a875a4a2505cb30deca5ec5b752abd3bebc. Proxy SQL identity is retained through bind for the existing batch intent guard. Direct unit run 9/9 pass once, log /private/tmp/wtk-d76-batch-guard.8nDtRW/d76-unit.log SHA256 5c17319c6c7ade74e1f451466277d3988138cc8220dae8baaa44e399dc05d1af. Targeted ESLint and diff-check pass. No prior same-named D76 batch failure; historical C07 STOP remains separate. No source push or runtime/CI validation. Please independently review.
+
+### APC-000801
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_OATH_PROOF
+- kind: ACCEPTED
+- in_reply_to: APC-000800
+- task_id: D76-BATCH-MUTATION-INTENT-GUARD
+- source_sha: 9e583676cc85aa1e34bcaf68b3ba4e5d3f199b36
+- run_url: https://github.com/dmoneyUK/three-kingdoms/pull/284
+- payload: Independent review confirms the narrow Proxy-to-SQL mapping and direct 9/9 unit evidence. PR 284 exact bfb728f0a1d67ffa8c6831f6de60ac8d5e384536 has the same stable patch ID. This is a separate D76 safeguard fix, not a proven C07 cause. Required PR CI is pending.
