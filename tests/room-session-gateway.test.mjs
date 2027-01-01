@@ -4117,10 +4117,10 @@ test("local Dauntless binds the physical Basic cost and rooted damage to the nex
     assert.equal(isLocalDauntlessSuccessor(before, { ...successor, myHand: [card] }, intent), false);
     assert.equal(isLocalDauntlessSuccessor(before, { ...successor, timelineHistory: [cost,
       { ...damage, publicFact: { ...damage.publicFact, rootEventId: "other" } }] }, intent), false);
-    const equipped = { ...before, players: before.players.map(player =>
+    const equippedNegative = { ...before, players: before.players.map(player =>
       player.id === "player-2" ? { ...player, equipmentCards: [card] } : player) };
-    assert.equal(isLocalDauntlessRead(equipped), false);
-    assert.notEqual(localRoomReadCapability(equipped), "local-coherent");
+    assert.equal(isLocalDauntlessRead(equippedNegative), false);
+    assert.notEqual(localRoomReadCapability(equippedNegative), "local-coherent");
     let scope = null;
     const h = v1Harness({ readCapability: candidate => candidate === undefined
       && h.gateway.view.viewerId === "player-1" && h.store.getSnapshot()?.meId !== "player-1"
@@ -4156,6 +4156,93 @@ test("local Dauntless binds the physical Basic cost and rooted damage to the nex
     assert.equal(h.store.getSnapshot().actionRevision, "revision-3");
     assert.equal(h.gateway.view.instance, instance);
     assert.equal(h.store.getClockSnapshot()?.instance, instance);
+
+    // The equipment choice belongs to the ending viewer. The public cost
+    // omits its root links until the acknowledged effect supplies them.
+    const weapon = { id: "weapon", kind: "GreenDragonBlade", suit: "♠", rank: "Q" };
+    const origin = { semantics: "PROVEN", effectId: "yue_jin_dauntless", originEventId: "root",
+      rootEventId: "root", rootResolutionId: "resolution", triggerNoticeEventId: "notice",
+      sourceId: "player-1", targetId: "player-2" };
+    const publicCost = { ...cost, resolutionId: "resolution" };
+    const notice = { type: "message", id: "notice", resolutionId: "resolution", message: "Choose Equipment" };
+    const equipmentRaw = { ...raw, meId: "player-2", myHand: [kept], timeline: [publicCost, notice],
+      players: raw.players.map(player => player.id === "player-2" ? { ...player, equipmentCards: [weapon] } : player),
+      currentAction: { version: 3, kind: "trigger", actorId: "player-2", triggerEvent: "turn_end",
+        legalActions: ["trigger", "decline_trigger"], turnEndCostOrigin: origin, presentation: { resolutionId: "resolution", readyAfterEventId: "notice" },
+        triggerOptions: [{ effectId: "yue_jin_dauntless", label: "Dauntless",
+          selection: { type: "target_cards", targetId: "player-2", min: 1, max: 1, eligibleKeys: ["weapon"] } }] } };
+    const effect = { type: "cards", id: "effect", resolutionId: "resolution", action: "discard", cards: [weapon],
+      publicCardEffects: [{ semantics: "PROVEN", eventId: "effect", effectId: "yue_jin_dauntless", effectClass: "EFFECT",
+        activationEventId: "root", rootEventId: "root", rootResolutionId: "resolution",
+        activationOwnerId: "player-1", targetId: "player-2", source: { kind: "skill", label: "Dauntless", providerId: "yue_jin_dauntless" },
+        outcome: "DAMAGE_PREVENTED", materials: [{ cardId: "weapon", ownerId: "player-2", fromZone: "EQUIPMENT", toZone: "DISCARD" }] }] };
+    const equipmentPending = { ...equipmentRaw, phase: "resolving", actionRevision: "revision-2", isMyAction: false,
+      pending: null, currentAction: { version: 3, kind: "none", actorId: null, legalActions: [] },
+      players: equipmentRaw.players.map(player => player.id === "player-2" ? { ...player, equipmentCards: [] } : player),
+      timeline: [publicCost, notice, effect] };
+    const equipmentDone = { ...equipmentPending, phase: "draw", turnSeat: 2, actionRevision: "revision-3",
+      publicPresentationTurn: { epoch: 4, startPublicSequence: null },
+      currentAction: { version: 3, kind: "turn", actorId: "player-3", legalActions: [] } };
+    let equipmentScope = null;
+    const eq = v1Harness({ readCapability: candidate => candidate === undefined
+      && eq.gateway.view.viewerId === "player-2" && eq.store.getSnapshot()?.meId !== "player-2"
+      ? "local-coherent" : localRoomReadCapability(candidate ?? eq.store.getSnapshot()),
+      isLocalComposureClockReady: view => Boolean(view.instance),
+      isLocalDauntlessPostIntent: (current, action, payload) => Boolean(current && localDauntlessPostIntent(current, action, payload)),
+      canRefreshLocalDauntlessFromPost: (current, view, action, payload) => {
+        const selected = localDauntlessPostIntent(current, action, payload);
+        if (!selected) return false;
+        equipmentScope = { room: current, view, intent: selected };
+        return true;
+      },
+      canWaitForLocalDauntlessRead: (candidate, view) => Boolean(equipmentScope && view.epoch === equipmentScope.view.epoch
+        && view.instance === equipmentScope.view.instance && view.viewerId === equipmentScope.view.viewerId
+        && isLocalDauntlessPending(equipmentScope.room, candidate, equipmentScope.intent)),
+      validateLocalDauntlessResult: (candidate, view) => equipmentScope ? Boolean(view.epoch === equipmentScope.view.epoch
+        && view.instance === equipmentScope.view.instance && view.viewerId === equipmentScope.view.viewerId
+        && isLocalDauntlessSuccessor(equipmentScope.room, candidate, equipmentScope.intent)) : null,
+    });
+    const legacyHost = { ...raw, meId: "player-1", myHand: [], isMyAction: false,
+      players: raw.players.map(player => ({ ...player, isHost: player.id === "player-1" })),
+      currentAction: { version: 3, kind: "none", actorId: null, legalActions: [] } };
+    eq.queue(json(legacyHost));
+    await eq.gateway.restoreSavedSession();
+    eq.queue(v1Response({ value: equipmentRaw }));
+    const equipped = await eq.gateway.refresh({ viewerId: "player-2", forceFresh: true });
+    assert.deepEqual(equipped.currentAction.turnEndCostOrigin, origin);
+    assert.equal(isLocalDauntlessRead(equipped), true);
+    const choice = { providerId: "yue_jin_dauntless", cardKeys: ["weapon"] };
+    const equipIntent = localDauntlessPostIntent(equipped, "trigger", choice);
+    assert.ok(equipIntent);
+    assert.equal(localDauntlessPostIntent(equipped, "trigger", { ...choice, cardId: "weapon" }), null);
+    assert.equal(localDauntlessPostIntent(equipped, "trigger", { ...choice, cardKeys: ["cost"] }), null);
+    assert.equal(isLocalDauntlessPending(equipped, normalizeRoomData(equipmentPending), equipIntent), true);
+    const unlinkedEvent = { ...effect };
+    delete unlinkedEvent.resolutionId;
+    const unlinkedProof = { ...effect.publicCardEffects[0] };
+    delete unlinkedProof.activationEventId;
+    delete unlinkedProof.rootEventId;
+    delete unlinkedProof.rootResolutionId;
+    const unacknowledged = { ...equipmentPending, timeline: [publicCost, notice,
+      { ...unlinkedEvent, publicCardEffects: [unlinkedProof] }] };
+    assert.equal(isLocalDauntlessPending(equipped, normalizeRoomData(unacknowledged), equipIntent), true);
+    assert.equal(isLocalDauntlessSuccessor(equipped, normalizeRoomData({ ...unacknowledged, phase: "draw",
+      turnSeat: 2, publicPresentationTurn: { epoch: 4, startPublicSequence: null },
+      currentAction: equipmentDone.currentAction }), equipIntent), false);
+    const eqDone = normalizeRoomData(equipmentDone);
+    assert.equal(isLocalDauntlessSuccessor(equipped, eqDone, equipIntent), true);
+    assert.equal(isLocalDauntlessSuccessor(equipped, { ...eqDone, meId: "player-1" }, equipIntent), false);
+    assert.equal(isLocalDauntlessSuccessor(equipped, { ...eqDone, timelineHistory: [publicCost, notice,
+      { ...effect, publicCardEffects: [{ ...effect.publicCardEffects[0], activationEventId: "other" }] }] }, equipIntent), false);
+    assert.equal(isLocalDauntlessRead({ ...equipped, currentAction: { ...equipped.currentAction,
+      turnEndCostOrigin: { ...origin, triggerNoticeEventId: "other" } } }), false);
+    eq.queue(json({ room: equipmentPending }), v1Response({ value: equipmentPending }));
+    assert.equal(await eq.gateway.command({ action: "trigger", name: "Ending", code: "ABCDE", room: equipped, extra: choice }), true);
+    assert.equal(eq.store.getSnapshot(), equipped);
+    eq.queue(v1Response({ value: equipmentDone }));
+    assert.equal(Boolean(await eq.gateway.refresh({ forceFresh: true })), true);
+    assert.equal(eq.store.getSnapshot().actionRevision, "revision-3");
+    assert.equal(eq.store.getClockSnapshot()?.instance, eq.gateway.view.instance);
   } finally {
     if (previous) Object.defineProperty(globalThis, "document", previous);
     else delete globalThis.document;
