@@ -1,6 +1,7 @@
 import { resyncStaleResponseTimer } from "../../game/game-screen-recovery";
 import { RoomGetError, RoomPollRecovery } from "../../game/room-poll-recovery";
 import { normalizeRoomData } from "../../game/room-safety.js";
+import { parsePublicPanFengDefeat } from "../../game/pan-feng-defeat";
 import { estimateRoomClock, sampleRoomClock, type RoomClockSnapshot } from "./room-clock";
 import { interpretRoomReadResponse, type AcceptedRoomReadBody, type RoomReadResponseContext, type RoomReadScope } from "./room-read-response";
 
@@ -304,7 +305,11 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
 
   constructor(options: RoomCommandGatewayOptions<TRoom> = {}) {
     this.fetcher = options.fetcher ?? ((input, init) => globalThis.fetch(input, init));
-    this.normalize = options.normalize ?? ((value, serverNowHeader) => normalizeRoomData(value, serverNowHeader) as TRoom | null);
+    this.normalize = options.normalize ?? ((value, serverNowHeader) => {
+      const room = normalizeRoomData(value, serverNowHeader);
+      if (!room || !("publicPanFengDefeat" in room)) return room as TRoom | null;
+      return { ...room, publicPanFengDefeat: parsePublicPanFengDefeat(room.publicPanFengDefeat) } as TRoom;
+    });
     this.callbacks = options.callbacks ?? {};
     this.storage = options.storage ?? (() => typeof window === "undefined" ? null : window.localStorage);
     this.now = options.now ?? Date.now;

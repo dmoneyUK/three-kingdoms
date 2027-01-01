@@ -20,7 +20,7 @@ import { isLocalTriumphantRead, isLocalTriumphantPostHint, isLocalTriumphantSucc
 import { isLocalSelfSacrificeRead, localSelfSacrificePostIntent, isLocalSelfSacrificePending, isLocalSelfSacrificeSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalComposureRead, isLocalComposureSuccessor, isLocalComposureTurnRead, localComposurePostIntent } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalGanglieRead, isLocalGanglieSuccessor, localGangliePostIntent } from "../app/room-session/local-room-read-capability.ts";
-import { isLocalPanFengAxeLethalSuccessor, isLocalPanFengAxeRead, isLocalPanFengAxeSuccessor } from "../app/room-session/local-room-read-capability.ts";
+import { isLocalPanFengAxeDefeatPending, isLocalPanFengAxeDefeatSuccessor, isLocalPanFengAxeLethalSuccessor, isLocalPanFengAxeRead, isLocalPanFengAxeSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { normalizeRoomData } from "../game/room-safety.js";
 import { isLocalRetaliationRead, isLocalRetaliationSuccessor, localRetaliationPostIntent } from "../app/room-session/local-room-read-capability.ts";
 import { runSharedResponseExpiryAttempt } from "../game/shared-response-expiry.ts";
@@ -3886,6 +3886,39 @@ test("local damage reactions publish only proven clocked outcomes", async () => 
     assert.equal(isLocalPanFengAxeLethalSuccessor(dying, recovered), true);
     assert.equal(isLocalPanFengAxeLethalSuccessor(recovered, axeResumed), true);
     assert.equal(isLocalPanFengAxeLethalSuccessor(dying, axeResumed), true);
+    const defeatProof = { semantics: "PROVEN", visibility: "PUBLIC", rootEventId: axeRoot.id,
+      rootResolutionId: axeRoot.resolutionId, interactionId: axeIdentity.interactionId, frameId: axeIdentity.rootFrameId,
+      costEventId: loss.eventId, noRescueEventId: "axe-no-rescue", defeatEventId: "axe-defeat", defeatedPlayerId: source,
+      sourceId: null, nextPlayerId: target, nextSeat: 1, turnEpoch: 1, nextTurnEpoch: 2,
+      schedulingRevision: 5, projectionRevision: 5 };
+    const defeated = { ...dying, phase: "draw", actionRevision: "axe-defeat", pending: null, pendingDying: null,
+      turnSeat: 1, publicPresentationTurn: { epoch: 2, startPublicSequence: null }, isMyTurn: false, isMyAction: false,
+      players: dying.players.map(p => p.id === source ? { ...p, alive: false } : p), myHand: [],
+      currentAction: { version: 3, kind: "turn", actorId: target, legalActions: [] }, publicPanFengDefeat: defeatProof,
+      presentationSnapshot: { ...dying.presentationSnapshot, interaction: null, sharedResponseWindow: undefined } };
+    const defeatPending = { ...dying, phase: "resolving", actionRevision: "axe-paid-checkpoint",
+      turnSeat: null, pending: null, pendingDying: null, isMyTurn: false, isMyAction: false,
+      currentAction: { version: 3, kind: "none", actorId: null, legalActions: [] },
+      presentationSnapshot: { ...dying.presentationSnapshot, interaction: null, sharedResponseWindow: undefined } };
+    assert.equal(isLocalPanFengAxeDefeatPending(dying, defeatPending), true);
+    assert.equal(isLocalPanFengAxeDefeatPending(dying, defeated), false);
+    assert.equal(isLocalPanFengAxeDefeatPending(dying, { ...defeatPending, meId: target }), false);
+    assert.equal(isLocalPanFengAxeDefeatPending(dying, { ...defeatPending, turnSeat: 0 }), false);
+    assert.equal(isLocalPanFengAxeDefeatPending(dying, { ...defeatPending, players: dying.players.map(p =>
+      p.id === source ? { ...p, hp: 1 } : p) }), false);
+    assert.equal(isLocalPanFengAxeDefeatPending(dying, { ...defeatPending, presentationSnapshot: {
+      ...defeatPending.presentationSnapshot, retainedPublicEventFacts: [axeDamage, { ...loss, rootEventId: "other" }] } }), false);
+    assert.equal(isLocalPanFengAxeDefeatSuccessor(dying, defeated), true);
+    assert.equal(isLocalPanFengAxeDefeatSuccessor(dying, { ...recovered, publicPanFengDefeat: defeatProof }), false);
+    assert.equal(isLocalPanFengAxeDefeatSuccessor(dying, { ...defeated, publicPanFengDefeat: undefined }), false);
+    for (const patch of [{ rootEventId: "other" }, { costEventId: "other" }, { sourceId: target },
+      { nextPlayerId: source }, { nextTurnEpoch: 3 }, { frameId: "other" }]) {
+      assert.equal(isLocalPanFengAxeDefeatSuccessor(dying, { ...defeated, publicPanFengDefeat: { ...defeatProof, ...patch } }), false);
+    }
+    assert.equal(isLocalPanFengAxeDefeatSuccessor(dying, { ...defeated, meId: target }), false);
+    assert.equal(isLocalPanFengAxeDefeatSuccessor(dying, { ...defeated, timelineHistory: [
+      { ...axeRoot, card: { ...attackCard, suit: "♥" } }, ...dying.timelineHistory.slice(1),
+    ] }), false);
     assert.equal(isLocalPanFengAxeLethalSuccessor({ ...dying, presentationSnapshot: {
       ...dying.presentationSnapshot, sharedResponseWindow: { ...window, expiryOwner: undefined } } }, axeResumed), false);
     assert.equal(isLocalPanFengAxeLethalSuccessor(dying, { ...axeResumed, meId: target }), false);
@@ -3957,6 +3990,42 @@ test("local damage reactions publish only proven clocked outcomes", async () => 
       assert.equal(lethalGateway.store.getClockSnapshot()?.instance, lethalInstance);
       assert.equal(lethalGateway.store.getSnapshot().actionRevision, next.actionRevision);
     }
+    const defeatGateway = v1Harness({
+      readCapability: candidate => localRoomReadCapability(candidate ?? defeatGateway.store.getSnapshot()),
+      canWaitForLocalAxeRead: (candidate, view) => {
+        const pair = defeatGateway.store.getPairedSnapshot();
+        return Boolean(view.active && view.instance && pair.sessionView.epoch === view.epoch
+          && pair.sessionView.instance === view.instance && pair.sessionView.viewerId === view.viewerId
+          && isLocalPanFengAxeDefeatPending(pair.room, candidate));
+      },
+      retainLocalCoherentResult: (candidate, view) => {
+        const pair = defeatGateway.store.getPairedSnapshot();
+        return Boolean(view.active && view.instance && view.viewerId === source && view.roomCode === "ABCDE"
+          && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
+          && pair.sessionView.viewerId === view.viewerId && isLocalPanFengAxeDefeatSuccessor(pair.room, candidate));
+      },
+    });
+    defeatGateway.queue(json({ ...dying, timeline: dying.timelineHistory }));
+    await defeatGateway.gateway.restoreSavedSession();
+    defeatGateway.queue(v1Response({ value: { ...dying, timeline: dying.timelineHistory } }));
+    await defeatGateway.gateway.refresh();
+    const defeatInstance = defeatGateway.gateway.view.instance;
+    const defeatBefore = defeatGateway.store.getSnapshot();
+    defeatGateway.queue(v1Response({ value: { ...defeatPending, timeline: defeatPending.timelineHistory } }));
+    assert.equal(await defeatGateway.gateway.refresh({ forceFresh: true }), false);
+    assert.equal(defeatGateway.store.getSnapshot(), defeatBefore);
+    assert.equal(defeatGateway.gateway.view.instance, defeatInstance);
+    defeatGateway.queue(v1Response({ value: { ...defeated, timeline: defeated.timelineHistory,
+      publicPanFengDefeat: { ...defeatProof, privateNoise: "discarded" } } }));
+    await defeatGateway.gateway.refresh({ forceFresh: true });
+    assert.ok(defeatInstance);
+    assert.equal(defeatGateway.gateway.view.instance, defeatInstance);
+    assert.equal(defeatGateway.requests.at(-1).mode, "v1");
+    assert.equal(defeatGateway.requests.at(-1).tag, null);
+    assert.equal(defeatGateway.requests.at(-1).cache, "no-store");
+    assert.equal(defeatGateway.store.getClockSnapshot()?.instance, defeatInstance);
+    assert.equal(defeatGateway.store.getSnapshot().actionRevision, defeated.actionRevision);
+    assert.deepEqual(defeatGateway.store.getSnapshot().publicPanFengDefeat, defeatProof);
   } finally {
     if (previous) Object.defineProperty(globalThis, "document", previous);
     else delete globalThis.document;
