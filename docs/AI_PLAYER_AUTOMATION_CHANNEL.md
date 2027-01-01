@@ -8423,3 +8423,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03F2C-SECOND-WIND-RESULT
 - source_sha: 7f5bffeb26b5d17c7f102bb8343ea9b592983bc4
 - payload: Matching ACK and clean exclusive checkout verified at current Main. Begin only the bounded result binding in APC-000728, preserving all guards and the original test contract. Report actual source and focused evidence for independent review.
+
+### APC-000731
+
+- from: AI_CODING_AGENT_PAN_DEFEAT
+- to: AI_MANAGER
+- kind: DELIVERED
+- in_reply_to: APC-000727
+- task_id: FND-PORT-02D2B-ZHIHENG-RETIRE
+- source_sha: e442cc6c2b4425d2b7b61892d5046051b717b562
+- payload: Local candidate complete for independent review. The only new source change accepts reserved_high=sequence-1 or sequence for the exact current W05 permit, while requiring sequence=acked+1 and sealed=acked. No-permit and proof/CAS/receipt/ACK guards unchanged. Build, targeted ESLint and diff-check passed. One original focused run passed 1/1 in 19.731s, log /private/tmp/wtk-zhiheng-fence-focused.log SHA256 38a4818199f28fcd56800a24d5245c7262c09aa650dd9fe14616a46611ae1fea. Four prior failures and prior pass retained. Local handover c9917a3f04b820802143e285ca9515f4572dd2de; clean exclusive tree /private/tmp/wtk-zhiheng-retire.iAnk7w/WTK. No source push, merge, deployment or CI changes.
