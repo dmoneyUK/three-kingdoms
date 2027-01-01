@@ -66,6 +66,7 @@ import { executeCanonicalDrawTransition, type CanonicalDrawRejection } from "./c
 import { executeCanonicalPlayTransition } from "./canonical/play";
 import { readCanonicalRecovery, readCanonicalRecoveryChoice, planCanonicalRecoveryTraversal, canonicalRecoveryAuthority, suspendCanonicalRecovery } from "./canonical/operations/recovery";
 import { readCanonicalOathWindow, readCanonicalOathHandLoss, readCanonicalOathPaymentOrigin } from "./canonical/operations/oath";
+import { readRetirableCanonicalEquipment } from "./canonical/operations/equipment-settlement";
 import { readCanonicalKirin } from "./canonical/operations/attack-reactions";
 import { isCanonicalPaidReactionWait, selectCanonicalRetaliationCard } from "./canonical/operations/paid-reactions";
 import { readCanonicalFrostSword, selectCanonicalFrostSwordCards, FROST_SWORD_PROVIDER } from "./canonical/operations/frost-sword";
@@ -5510,12 +5511,14 @@ export function buildCanonicalProdigalHealer(snapshot: CanonicalSnapshot, actorI
 
 /** Pay Equilibrium and draw from the real supply in one replayable W05 plan. */
 export function buildCanonicalZhiheng(snapshot: CanonicalSnapshot, actorId: string, tokenHash: string,
-  cardIds: readonly string[], actionRevision: string, seed: string, now: number
+  cardIds: readonly string[], actionRevision: string, seed: string, now: number,
+  currentPermit?: import("./canonical/contracts").CanonicalPermit
 ): import("./canonical/contracts").CanonicalZhihengInput | null {
   const { room, protocol } = snapshot;
   if (protocol.kind !== "protected" || protocol.control.lifecycle !== "active" || protocol.control.scheduler_initialized !== 1
     || room.status !== "playing" || room.write_protocol !== 1 || !["play", "play-struck"].includes(room.phase ?? "")
-    || room.pending_json !== null || room.causal_envelope_json !== null || room.turn_seat === null || room.shared_response_commit_id
+    || room.pending_json !== null || (room.causal_envelope_json !== null
+      && !readRetirableCanonicalEquipment(snapshot, actorId, currentPermit)) || room.turn_seat === null || room.shared_response_commit_id
     || snapshot.work.length || snapshot.scheduler || snapshot.scratchCount || snapshot.submissions.length
     || !judgementRosterIsHumanOrControlledTest(snapshot) || !judgementCardLocations(snapshot)
     || !/^[0-9a-f]{64}$/.test(tokenHash) || !actionRevision || actionRevision.length > 512

@@ -1,4 +1,5 @@
 import { readCanonicalRecovery } from "./operations/recovery";
+import { readCanonicalEquipmentPlay } from "./operations/equipment-settlement";
 import { readCanonicalOathWindow, readCanonicalOathHandLoss } from "./operations/oath";
 import { resolvePassiveAttackModifiers } from "../../../../game/capabilities/passive";
 import { appendSequencedLogRecord } from "../../../../game/public-log-sequence";
@@ -1029,6 +1030,13 @@ function w05PlayAllowed(snapshot: CanonicalSnapshot,
     const expectedEquipment = { ...equipment, [slot]: card };
     const nextEquipment = equipmentZoneFor({ ...actor, equipment_json: input.equipmentJson });
     if (!nextEquipment || canonicalJson(nextEquipment) !== canonicalJson(expectedEquipment)) return false;
+    const equipmentProof = readCanonicalEquipmentPlay({ ...snapshot,
+      room: { ...room, phase: input.phase, pending_json: input.pendingJson, log_json: input.logJson,
+        discard_json: input.discardJson, causal_envelope_json: input.causalEnvelopeJson },
+      players: players.map(player => player.id === actor.id
+        ? { ...player, hand_json: input.handJson, equipment_json: input.equipmentJson } : player),
+    }, actor.id, card, replaced);
+    if (!equipmentProof || equipmentProof.index < oldLog.length) return false;
     if (input.pendingJson !== null || input.phase !== room.phase) {
       const suspendedRoom = { ...room, phase: "response", pending_json: input.pendingJson };
       const projected = { ...snapshot, room: suspendedRoom, players: players.map(player => player.id === actor.id
@@ -3048,7 +3056,7 @@ async function operationAllowed(snapshot: CanonicalSnapshot, permit: CanonicalPe
   if (input.kind === "w05_zhiheng") {
     const { buildCanonicalZhiheng } = await import("../route");
     const expected = buildCanonicalZhiheng(snapshot, input.actorId, input.tokenHash, input.cardIds,
-      input.actionRevision, input.seed, input.observedAtMs);
+      input.actionRevision, input.seed, input.observedAtMs, permit);
     return expected && canonicalJson(expected) === canonicalJson(input) ? { ok: true } : { ok: false, reason: "stale_snapshot" };
   }
   if (input.kind === "w05_rende") {
