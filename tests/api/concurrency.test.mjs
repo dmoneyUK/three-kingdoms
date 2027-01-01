@@ -5526,6 +5526,96 @@ function privateChoiceControl(room) {
     FROM canonical_room_control WHERE room_uuid=${quote(room.roomUuid)}`));
 }
 
+registerProtectedRuntimeTest("FND-PORT-03F2A protected Jianxiong obtains or declines the physical Attack", { timeout: 90_000 }, async () => {
+  const hands = Object.fromEntries(Array.from({ length: 4 }, (_, seat) => [seat, ["Attack", "Attack", "Dodge", "Peach"]]));
+  const room = await openPrivateChoiceGame("liu-bei", "cao-cao", hands);
+  const source = room.lord, target = room.other;
+  const readRoom = () => JSON.parse(query(`SELECT json_object('phase',phase,'seat',turn_seat,'epoch',turn_epoch,
+    'pending',json(pending_json),'deck',json(deck_json),'discard',json(discard_json)) FROM rooms WHERE id=${quote(room.roomUuid)}`));
+  const readPlayers = () => JSON.parse(query(`SELECT json_group_array(json_object('id',id,'seat',seat,'hp',hp,
+    'hand',json(hand_json),'judgement',json(judgement_json),'equipment',json(equipment_json)))
+    FROM (SELECT * FROM players WHERE room_id=${quote(room.roomUuid)} AND seat>=0 ORDER BY seat)`));
+  const player = id => readPlayers().find(p => p.id === id);
+  const inventory = () => {
+    const r = readRoom();
+    return [...r.deck, ...r.discard, ...readPlayers().flatMap(p => [...p.hand, ...p.judgement, ...Object.values(p.equipment).filter(Boolean)])]
+      .map(c => c.id).sort();
+  };
+  const initial = inventory();
+  assert.equal(initial.length, 108);
+  assert.equal(new Set(initial).size, 108);
+  const act = async (action, p, values = {}) => {
+    const result = await protectedRoomActAs(action, room, p.id, values);
+    assert.equal(result.status, 200, `${action} protected Jianxiong`);
+    return result;
+  };
+  const wait = async (predicate, label) => {
+    const until = Date.now() + 15_000;
+    do {
+      if (predicate()) return;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    } while (Date.now() < until);
+    assert.fail(label);
+  };
+  const ready = async (afterEpoch = -1) => {
+    for (let i = 0; i < 12; i++) {
+      await wait(() => ["draw", "play", "play-struck", "discard"].includes(readRoom().phase), "a turn becomes available");
+      const r = readRoom(), current = readPlayers().find(p => p.seat === r.seat);
+      assert.ok(current);
+      if (r.phase === "draw") { await act("draw", current); continue; }
+      if (r.seat === source.seat && r.epoch > afterEpoch && ["play", "play-struck"].includes(r.phase)) return;
+      if (r.phase === "discard") {
+        const excess = current.hand.length - current.hp;
+        assert.ok(excess > 0);
+        await act("discard_cards", current, { cardIds: current.hand.slice(0, excess).map(c => c.id) });
+      } else await act("end_turn", current);
+      await wait(() => readRoom().epoch > r.epoch || readRoom().phase === "discard", "turn handoff completes");
+    }
+    assert.fail("The next source turn was not reached.");
+  };
+  for (const apply of [true, false]) {
+    await ready(apply ? -1 : readRoom().epoch);
+    const attack = player(source.id).hand.find(c => c.kind === "Attack");
+    assert.ok(attack);
+    const hp = player(target.id).hp, hand = player(target.id).hand.map(c => c.id);
+    const before = privateChoiceControl(room);
+    await act("play_card", source, { cardId: attack.id, targetId: target.id });
+    await act("decline_response", target);
+    assert.equal(player(target.id).hp, hp - 1);
+    const view = (await state(room.code, room.token, false, target.id)).data;
+    assert.equal(view.currentAction.actorId, target.id);
+    assert.equal(view.currentAction.triggerOptions[0].effectId, "cao_cao_jianxiong");
+    assert.deepEqual((await state(room.code, room.token, false, source.id)).data.currentAction.triggerOptions, []);
+    await act(apply ? "trigger" : "decline_trigger", target, apply ? { providerId: "cao_cao_jianxiong" } : {});
+    assert.equal(readRoom().phase, "play-struck");
+    assert.equal(readRoom().pending, null);
+    assert.equal(player(target.id).hp, hp - 1);
+    assert.deepEqual(player(target.id).hand.map(c => c.id), apply ? [...hand, attack.id] : hand);
+    assert.equal(readRoom().discard.filter(c => c.id === attack.id).length, apply ? 0 : 1);
+    const ownerView = (await state(room.code, room.token, false, target.id)).data;
+    const arrival = ownerView.timeline.find(e => e.privateHandTransfer?.cardId === attack.id && e.privateHandTransfer?.sourceZone === "damage_cards");
+    assert.equal(Boolean(arrival), apply);
+    if (apply) {
+      const root = ownerView.timeline.find(e => e.type === "card" && e.action === "play" && e.card?.id === attack.id);
+      assert.equal(arrival.privateHandTransfer.rootEventId, root?.id);
+      assert.equal(arrival.privateHandTransfer.recipientId, target.id);
+      const publicView = (await state(room.code, room.token, false, source.id)).data;
+      const visibleArrivals = publicView.timeline.flatMap(e => e.privateHandTransfer ? [e.privateHandTransfer] : []);
+      assert.ok(visibleArrivals.every(transfer => transfer.recipientId === source.id));
+      assert.equal(visibleArrivals.some(transfer => transfer.sourceZone === "damage_cards"
+        && transfer.cardId === attack.id && transfer.recipientId === target.id), false);
+      const fact = ownerView.timeline.find(e => e.publicFact?.effect?.kind === "gain_damage_cards");
+      assert.ok(fact);
+      assert.equal(JSON.stringify(fact).includes(attack.id), false);
+    }
+    await wait(() => Object.keys(before).every(k => privateChoiceControl(room)[k] === before[k] + 3), "three exact protected commits acknowledge");
+    const settled = privateChoiceControl(room);
+    assert.equal((await protectedRoomActAs("trigger", room, target.id, { providerId: "cao_cao_jianxiong" })).status, 409);
+    assert.deepEqual(privateChoiceControl(room), settled);
+    assert.deepEqual(inventory(), initial);
+  }
+});
+
 registerProtectedRuntimeTest("FND-PORT-03F2A protected Triumphant resolves the red Attack source choice", { timeout: 90_000 }, async () => {
   // The runtime profile's fixed Standard-deck seed gives seat 2 three red Attacks.
   const hands = Object.fromEntries(Array.from({ length: 4 }, (_, seat) => [seat, ["Attack", "Attack", "Attack", "Attack"]]));
