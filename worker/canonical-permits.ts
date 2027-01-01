@@ -432,6 +432,7 @@ export function canonicalPermitOperationKind(operation: CanonicalOperationInput)
     w05_influencing_attack: "f1.w05.play",
     w05_fanjian: "f1.w05.play",
     w05_rende: "f1.w05.play",
+    w05_betrothment: "f1.w05.play",
     w05_self_sacrifice: "f1.w05.play",
     w05_prodigal_healer: "f1.w05.play",
     w08_window_claim: "f1.w08.window_claim",
@@ -1316,6 +1317,26 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(operation.seed)
       || !Number.isSafeInteger(operation.hp) || (operation.hp as number) < 0 || (operation.hp as number) > 19) return null;
     return operation as unknown as Extract<CanonicalOperationInput, { kind: "w05_self_sacrifice" }>;
+  }
+  if (operation.kind === "w05_betrothment") {
+    const uuid = (v: unknown) => typeof v === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(v);
+    const text = (v: unknown) => typeof v === "string" && v.length > 0 && v.length <= 100_000;
+    const hp = (v: unknown) => safeCounter(v) && (v as number) >= 1 && (v as number) <= 19;
+    if (!exactRecord(operation, ["kind", "actorId", "tokenHash", "actionRevision", "seed", "expectedTurnSeat",
+      "expectedTurnEpoch", "expectedPhase", "expectedPendingJson", "observedAtMs", "targetId", "phase", "pendingJson",
+      "logJson", "skillStateJson", "causalEnvelopeJson", "cardIds", "sourceHandJson", "sourceHp", "targetHp", "discardJson"])
+      || !uuid(operation.actorId) || !uuid(operation.targetId) || operation.actorId === operation.targetId || !uuid(operation.seed)
+      || !validCredentialHash(operation.tokenHash) || typeof operation.actionRevision !== "string"
+      || !operation.actionRevision.length || operation.actionRevision.length > 512
+      || !safeCounter(operation.expectedTurnSeat) || (operation.expectedTurnSeat as number) >= 6
+      || !safeCounter(operation.expectedTurnEpoch) || !safeCounter(operation.observedAtMs)
+      || !["play", "play-struck"].includes(String(operation.expectedPhase)) || operation.phase !== "resolving"
+      || operation.expectedPendingJson !== null || !text(operation.pendingJson) || !text(operation.causalEnvelopeJson)
+      || !isCanonicalRoomLogJson(operation.logJson) || !text(operation.skillStateJson) || !text(operation.sourceHandJson)
+      || !text(operation.discardJson) || !hp(operation.sourceHp) || !hp(operation.targetHp)
+      || !Array.isArray(operation.cardIds) || operation.cardIds.length !== 2 || !operation.cardIds.every(uuid)
+      || new Set(operation.cardIds).size !== 2) return null;
+    return operation as unknown as Extract<CanonicalOperationInput, { kind: "w05_betrothment" }>;
   }
   if (operation.kind === "w05_rende") {
     const uuid = (v: unknown) => typeof v === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(v);

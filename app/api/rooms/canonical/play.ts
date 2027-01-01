@@ -9,7 +9,7 @@ export type CanonicalPlayOperationResult =
   | { kind: "committed"; snapshot: CanonicalSnapshot }
   | { kind: "blocked"; status: 409 | 503 };
 
-type CanonicalPlayMutation = Extract<CanonicalOperationInput, { kind: "w13_turn_reaction" | "w05_fanjian" | "w05_rende" | "w05_prodigal_healer" | "w05_self_sacrifice" | "w05_borrowed_sword" | "w14_idle_expiry" | "w11_ordinary_damage" | "w12_dying" | "w12_continue" | "w05_play" | "w11_jijiang_damage" | "w11_yin_yang_damage" | "w11_kirin" | "w11_frost" | "w11_axe" | "w11_green_dragon" | "w05_yin_yang_choice" | "w05_deflection_choice" | "w09_harvest_step" | "w09_target_hand" | "w09_target_card" | "w09_private_choice" }>;
+type CanonicalPlayMutation = Extract<CanonicalOperationInput, { kind: "w13_turn_reaction" | "w05_fanjian" | "w05_rende" | "w05_betrothment" | "w05_prodigal_healer" | "w05_self_sacrifice" | "w05_borrowed_sword" | "w14_idle_expiry" | "w11_ordinary_damage" | "w12_dying" | "w12_continue" | "w05_play" | "w11_jijiang_damage" | "w11_yin_yang_damage" | "w11_kirin" | "w11_frost" | "w11_axe" | "w11_green_dragon" | "w05_yin_yang_choice" | "w05_deflection_choice" | "w09_harvest_step" | "w09_target_hand" | "w09_target_card" | "w09_private_choice" }>;
 
 /** Commits one complete ordinary Play action and its physical effect atomically. */
 export async function executeCanonicalPlayTransition(database: D1Database,
