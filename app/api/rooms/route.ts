@@ -5818,6 +5818,107 @@ export function buildCanonicalBetrothment(snapshot: CanonicalSnapshot, actorId: 
     causalEnvelopeJson, sourceHandJson, sourceHp, targetHp, discardJson };
 }
 
+/** Target restrictions apply when Lust opens the Duel, not after an Attack is paid. */
+function lustPairCanStartDuel(first: PlayerRow, second: PlayerRow) {
+  return ([[first, second], [second, first]] as const).every(([source, target]) =>
+    canTargetCharacter({ sourceId: source.id, targetId: target.id, targetHero: target.hero,
+      targetHandCount: parse<Card[]>(target.hand_json, []).length, cardKind: "Duel" }));
+}
+
+/** This subset excludes every nested damage, hand-loss, delegation and multi-Attack
+ * window before the cost is paid. Both possible losers must be safe. */
+function lustPairHasOrdinaryContinuation(first: PlayerRow, second: PlayerRow, players: PlayerRow[],
+  room: RoomRow, firstHand = parse<Card[]>(first.hand_json, []), secondHand = parse<Card[]>(second.hand_json, [])) {
+  if (first.hero === "lü-bu" || second.hero === "lü-bu") return false;
+  const skill = parse<KingSkillState>(room.skill_state_json, {});
+  for (const [source, target, hand] of [[first, second, firstHand], [second, first, secondHand]] as const) {
+    if (!source.alive || !target.alive || target.hp === null || target.hp <= 1
+      || damageTriggerOptions(source, target).length) return false;
+    const amount = resolveDamageModifiers({ sourceId: source.id, sourceHero: source.hero, cause: "duel", baseAmount: 1, turnState: skill });
+    if (amount !== 1 || damageSufferedTriggerOptions(source, { ...target, hp: target.hp - 1 }, 1,
+      undefined, [], [], [], "duel", undefined, skill, true, []).length) return false;
+    // A physical Attack may be the last Hand card. Do not skip a real hand-loss reaction.
+    if (hand.some(c => c.kind === "Attack") && getTriggeredEffects({ event: "hand_lost", sourceId: source.id,
+      sourceEquipment: equipmentCards(source), sourceHand: [], lostCards: [...hand],
+      playerId: source.id, hero: source.hero }).length) return false;
+    const probe = { kind: "response", actorId: source.id, requirement: { kind: "attack", sourceId: first.id,
+      actorId: source.id, count: 1, context: "duel" }, reason: "Respond to Duel", deadline: 0,
+      continuation: { kind: "duel", sourceId: first.id, targetId: source.id, opponentId: target.id, resumePhase: "play" } } satisfies ResponsePending;
+    const choices = responseDecisionFor(probe, { ...responseContext(source, players, room.turn_seat), hand });
+    if (!choices || choices.options.some(option => option.providerId !== "card")) return false;
+  }
+  return true;
+}
+
+/** Pay the real Lust cost and open the ordered Duel in one protected W05 write. */
+export function buildCanonicalLust(snapshot: CanonicalSnapshot, actorId: string, tokenHash: string, firstId: string,
+  secondId: string, cardId: string, actionRevision: string, seed: string, now: number): import("./canonical/contracts").CanonicalLustInput | null {
+  const { room, protocol } = snapshot;
+  if (protocol.kind !== "protected" || protocol.control.lifecycle !== "active" || protocol.control.scheduler_initialized !== 1
+    || room.status !== "playing" || room.write_protocol !== 1 || !["play", "play-struck"].includes(room.phase ?? "")
+    || room.pending_json !== null || room.turn_seat === null || room.shared_response_commit_id
+    || snapshot.work.length || snapshot.scheduler || snapshot.scratchCount || snapshot.submissions.length
+    || !judgementRosterIsHumanOrControlledTest(snapshot) || !/^[0-9a-f]{64}$/.test(tokenHash)
+    || !actionRevision || actionRevision.length > 512 || !Number.isSafeInteger(now) || now < 0
+    || !harvestStepIdsAvailable(parse<string[]>(room.log_json, []), seed, 6)
+    || new Set([actorId, firstId, secondId]).size !== 3) return null;
+  const players = snapshot.players as PlayerRow[];
+  const actor = players.find(p => p.id === actorId && p.alive === 1 && p.seat === room.turn_seat && p.token_hash === tokenHash);
+  const first = players.find(p => p.id === firstId && p.alive === 1 && heroGender(p.hero) === "male");
+  const second = players.find(p => p.id === secondId && p.alive === 1 && heroGender(p.hero) === "male");
+  if (!actor || actor.hero !== "diao-chan" || !first || !second || !lustPairCanStartDuel(first, second)
+    || !lustPairHasOrdinaryContinuation(first, second, players, room)) return null;
+  const hand = parse<Card[]>(actor.hand_json, []), equipment = equipmentZone(actor), equipped = equipmentCards(actor);
+  const discard = parse<Card[]>(room.discard_json, []);
+  const all = [...parse<Card[]>(room.deck_json, []), ...discard, ...players.flatMap(p =>
+    [...parse<Card[]>(p.hand_json, []), ...parse<Card[]>(p.judgement_json, []), ...equipmentCards(p)])];
+  if (all.some(c => !c || typeof c.id !== "string") || new Set(all.map(c => c.id)).size !== all.length) return null;
+  const state = parse<KingSkillState>(room.skill_state_json, {});
+  const legal = players.filter(p => p.alive === 1 && p.id !== actor.id && heroGender(p.hero) === "male"
+    && canTargetCharacter({ sourceId: actor.id, targetId: p.id, targetHero: p.hero,
+      targetHandCount: parse<Card[]>(p.hand_json, []).length, cardKind: "Duel" })).map(p => p.id);
+  const execution = resolveActiveHeroSkill("diao_chan_lust", { playerId: actor.id, hero: actor.hero, role: actor.role,
+    hand, equipment: equipped, livingTargetIds: legal, lustTargetIds: legal, skillState: state }, { cardIds: [cardId], targetIds: [firstId, secondId] });
+  const selected = [...hand, ...equipped].find(c => c.id === cardId);
+  if (!selected || execution?.outcome.kind !== "lust" || execution.outcome.cardIds[0] !== cardId
+    || !execution.outcome.targetIds.every((id, i) => id === [firstId, secondId][i])) return null;
+  if (hand.length === 1 && hand[0]?.id === cardId && getTriggeredEffects({ event: "hand_lost", sourceId: actor.id,
+    sourceEquipment: equipped, sourceHand: [], lostCards: hand, playerId: actor.id, hero: actor.hero }).length) return null;
+  const materials = publicCardMaterials([selected], [{ playerId: actor.id, hand, equipment: equipped }], "DISCARD");
+  if (!materials) return null;
+  const id = (n: number) => harvestStepId(seed, n);
+  const frame = createCausalFrame({ frameId: id(3), stage: "DUEL_EXCHANGE",
+    origin: { originSourceId: actor.id, originEffect: "diao_chan_lust", originalTargetIds: [first.id, second.id] },
+    current: { currentSourceId: first.id, currentEffect: "duel", currentTargetIds: [first.id, second.id], resolvingPlayerId: first.id } });
+  const envelope = createCausalEnvelope({ interactionId: id(4), frames: [frame], activeFrameId: frame.frameId,
+    checkpoint: { checkpointId: id(5), frameId: frame.frameId, stage: "DUEL_EXCHANGE" } });
+  const causal = contextFor(envelope), resolutionId = id(6);
+  const cost = addCardGroupEventWithPublicEffect(parse<string[]>(room.log_json, []), actor.name, [selected], "discard", actor.name,
+    { effectId: "diao_chan_lust", effectClass: "COST", activationOwnerId: actor.id, materials,
+      source: { kind: "skill", label: "Lust", providerId: "diao_chan_lust" }, targetIds: [first.id, second.id],
+      outcome: "DUEL_DECLARED", activationEventId: id(2) }, undefined, { resolutionId }, id(1));
+  const fact = publicFactFor(causal, "SKILL_USED", { rootEventId: id(2), actorId: actor.id,
+    affectedPlayerIds: [first.id, second.id], label: "Lust", effect: { kind: "skill_use" } }, envelope);
+  if (!fact?.committedIdentity) return null;
+  const activation = addLogWithId(cost.log, `${actor.name} uses Lust: ${first.name} and ${second.name} enter a Duel. ${first.name} plays Attack first.`,
+    undefined, { resolutionId, actorId: actor.id, importance: "essential", publicFact: fact, ...hostileTargetMeta({ ...room, last_activity_at: null }, [first.id, second.id]),
+      publicDiaoChanNotice: { semantics: "PROVEN", effectId: "diao_chan_lust", notice: "ACTIVATION", sourceId: actor.id,
+        firstParticipantId: first.id, secondParticipantId: second.id, firstActorId: first.id, costEventId: id(1) } }, id(2));
+  const lust = { rootEventId: id(2), ownerId: actor.id, firstParticipantId: first.id, secondParticipantId: second.id, firstActorId: first.id };
+  const pending: ResponsePending = withPresentationBarrier<ResponsePending>({ kind: "response", actorId: first.id, causal,
+    requirement: { kind: "attack", sourceId: first.id, actorId: first.id, count: 1, context: "duel" },
+    reason: "Respond to Lust Duel: select Attack or take 1 damage", deadline: 0, resolutionId,
+    continuation: { kind: "duel", sourceId: first.id, targetId: first.id, opponentId: second.id, resumePhase: room.phase!,
+      causal, attackResponseCount: 0, resumePlayerId: actor.id, rootEventId: id(2), requiredAttackCount: 1, damageCards: [], lust } }, activation.log, id(2));
+  const nextEquipment = { ...equipment };
+  for (const slot of Object.keys(nextEquipment) as (keyof EquipmentZone)[]) if (nextEquipment[slot]?.id === cardId) delete nextEquipment[slot];
+  return { kind: "w05_lust", actorId, tokenHash, targetId: firstId, secondTargetId: secondId, cardId, actionRevision, seed,
+    expectedTurnSeat: actor.seat, expectedTurnEpoch: room.turn_epoch, expectedPhase: room.phase!, expectedPendingJson: null,
+    observedAtMs: now, phase: "response", pendingJson: serializePending(pending), logJson: JSON.stringify(activation.log),
+    skillStateJson: JSON.stringify({ ...state, turnPlayerId: actor.id, lustUsed: true }), causalEnvelopeJson: JSON.stringify(envelope),
+    handJson: JSON.stringify(hand.filter(c => c.id !== cardId)), equipmentJson: JSON.stringify(nextEquipment), discardJson: JSON.stringify([...discard, selected]) };
+}
+
 export function buildCanonicalFanjianOpen(snapshot: CanonicalSnapshot, actorId: string, tokenHash: string,
   targetId: string, actionRevision: string, seed: string, now: number): import("./canonical/contracts").CanonicalFanjianOpenInput | null {
   const { room, protocol } = snapshot;
@@ -5877,6 +5978,69 @@ function canonicalPhysicalAttackRoot(log: string[], continuation: {
     && Array.isArray(targets) && targets.length === 1 && targets[0] === target.id);
 }
 
+/** Rebuild the exact public Lust root and the alternating, physically paid responses. */
+function readCanonicalLust(snapshot: CanonicalSnapshot) {
+  const { room, protocol } = snapshot;
+  if (protocol.kind !== "protected" || protocol.control.lifecycle !== "active" || protocol.control.scheduler_initialized !== 1
+    || room.write_protocol !== 1 || room.status !== "playing" || room.phase !== "response" || room.turn_seat === null
+    || room.shared_response_commit_id || snapshot.work.length || snapshot.scheduler || snapshot.scratchCount
+    || snapshot.submissions.length || !judgementRosterIsHumanOrControlledTest(snapshot)) return null;
+  const pending = parse<Pending | null>(room.pending_json, null);
+  if (!pending || pending.kind !== "response" || pending.continuation.kind !== "duel" || !pending.continuation.lust
+    || pending.delegation || pending.disabledProviderIds?.length || pending.requirement.kind !== "attack"
+    || pending.requirement.context !== "duel" || pending.requirement.count !== 1) return null;
+  const c = pending.continuation, lust = c.lust!, rows = snapshot.players as PlayerRow[];
+  const owner = rows.find(p => p.id === lust.ownerId && p.alive === 1 && p.hero === "diao-chan" && p.seat === room.turn_seat);
+  const first = rows.find(p => p.id === lust.firstParticipantId && p.alive === 1 && heroGender(p.hero) === "male");
+  const second = rows.find(p => p.id === lust.secondParticipantId && p.alive === 1 && heroGender(p.hero) === "male");
+  const count = c.attackResponseCount;
+  if (!owner || !first || !second || new Set([owner.id, first.id, second.id]).size !== 3
+    || !Number.isSafeInteger(count) || count! < 0 || c.requiredAttackCount !== 1
+    || c.sourceId !== first.id || c.targetId !== first.id || c.resumePlayerId !== owner.id
+    || c.rootEventId !== lust.rootEventId || !["play", "play-struck"].includes(c.resumePhase ?? "")) return null;
+  const actor = count! % 2 === 0 ? first : second, opponent = actor === first ? second : first;
+  if (pending.actorId !== actor.id || pending.requirement.actorId !== actor.id
+    || pending.requirement.sourceId !== first.id || c.opponentId !== opponent.id) return null;
+  const causal = pending.causal, envelope = parseCausalEnvelope(room.causal_envelope_json);
+  const frame = envelope?.frames.find(f => f.frameId === causal?.frameId);
+  if (!causal || !c.causal || !envelope || !frame || envelope.interactionId !== causal.interactionId
+    || envelope.activeFrameId !== causal.frameId || c.causal.interactionId !== causal.interactionId
+    || c.causal.frameId !== causal.frameId || frame.stage !== "DUEL_EXCHANGE"
+    || frame.origin.originSourceId !== owner.id || frame.origin.originEffect !== "diao_chan_lust"
+    || JSON.stringify(frame.origin.originalTargetIds) !== JSON.stringify([first.id, second.id])
+    || frame.current.currentSourceId !== first.id || frame.current.currentEffect !== "duel"
+    || frame.current.resolvingPlayerId !== actor.id
+    || JSON.stringify(frame.current.currentTargetIds) !== JSON.stringify([actor.id, opponent.id])) return null;
+  const log = parse<string[]>(room.log_json, []);
+  const proof = lustDuelAttackResponseProof(log, pending, actor.id, opponent.id, actor.id, count! + 1, []);
+  const discard = parse<Card[]>(room.discard_json, []);
+  if (!proof || !publicIdentityFromCommittedRoot(log, lust.rootEventId, causal)
+    || discard.filter(card => card.id === proof.costCardId).length !== 1) return null;
+  const responses = gameTimeline(log).map(e => ({ event: e, proof: record(e.lustDuelAttackResponse) }))
+    .filter(e => e.proof?.activationEventId === lust.rootEventId);
+  if (responses.length !== count) return null;
+  for (let i = 0; i < responses.length; i++) {
+    const entry = responses[i]!, expected = i % 2 === 0 ? first : second, other = expected === first ? second : first;
+    const card = record(entry.event.card), fact = record(entry.event.publicFact);
+    const paid = discard.filter(c => c.id === card?.id);
+    if (entry.proof?.semantics !== "PROVEN" || entry.proof?.relation !== "LUST_DUEL_EXCHANGE"
+      || entry.proof?.ordinal !== i + 1 || entry.proof?.decisionActorId !== expected.id
+      || entry.proof?.responseActorId !== expected.id || entry.proof?.sourceId !== expected.id
+      || entry.proof?.targetId !== other.id || entry.proof?.rootFrameId !== causal.frameId
+      || entry.proof?.interactionId !== causal.interactionId || entry.proof?.costCardId !== proof.costCardId
+      || entry.proof?.costEventId !== proof.costEventId || entry.proof?.activationResolutionId !== proof.activationResolutionId
+      || entry.proof?.ownerId !== owner.id || entry.proof?.firstParticipantId !== first.id || entry.proof?.secondParticipantId !== second.id
+      || !Array.isArray(entry.proof?.responseCardIds) || entry.proof.responseCardIds.length !== 1 || entry.proof.responseCardIds[0] !== card?.id
+      || entry.event.type !== "card" || entry.event.action !== "play" || entry.event.player !== expected.name
+      || entry.event.target !== other.name || entry.event.resolutionId !== proof.activationResolutionId || card?.kind !== "Attack"
+      || fact?.category !== "CARD_PLAYED" || fact.rootEventId !== lust.rootEventId || fact.actorId !== expected.id
+      || !Array.isArray(fact.affectedPlayerIds) || fact.affectedPlayerIds.length !== 1 || fact.affectedPlayerIds[0] !== other.id
+      || paid.length !== 1 || paid[0]?.kind !== card.kind || paid[0]?.suit !== card.suit || paid[0]?.rank !== card.rank) return null;
+  }
+  if (!lustPairHasOrdinaryContinuation(first, second, rows, room)) return null;
+  return { pending, c, lust, owner, first, second, actor, opponent, causal, envelope, count: count!, log };
+}
+
 export function buildCanonicalPrivateChoice(snapshot: CanonicalSnapshot, step: CanonicalPrivateChoiceInput["step"],
   actorId: string, tokenHash: string, seed: string, now: number,
   assignments: readonly { cardId: string; recipientId: string }[] = [],
@@ -5928,9 +6092,35 @@ export function buildCanonicalPrivateChoice(snapshot: CanonicalSnapshot, step: C
     return drawn;
   };
   if (step !== "legacy_assign" && step !== "ganglie_discard" && assignments.length || step !== "stargazing_order" && (topIds.length || bottomIds.length)
-    || (step === "retaliation_apply" || step === "fanjian_combined" || step === "fanjian_card") !== (targetCardKey !== null)
+    || (step === "retaliation_apply" || step === "fanjian_combined" || step === "fanjian_card" || step === "lust_attack") !== (targetCardKey !== null)
     || (step === "fanjian_combined" || step === "fanjian_suit") !== (guess !== null)) return null;
-  if (step === "attack_damage") {
+  if (step === "lust_attack") {
+    const bound = readCanonicalLust(snapshot);
+    if (!bound || bound.actor.id !== actor.id || !targetCardKey || assignments.length) return null;
+    const { pending: response, c, opponent, causal, envelope: currentEnvelope, count, first } = bound;
+    const hand = parse<Card[]>(actor.hand_json, []);
+    const card = hand.find(item => item.id === targetCardKey && item.kind === "Attack");
+    const execution = resolveResponseDecision(response, responseContext(actor, players, room.turn_seat), "card", { cardId: targetCardKey });
+    if (!card || execution?.status !== "satisfied" || execution.providerId !== "card"
+      || execution.consumeCardIds?.length !== 1 || execution.consumeCardIds[0] !== card.id) return null;
+    const proof = lustDuelAttackResponseProof(log, response, actor.id, opponent.id, actor.id, count + 1, [card]);
+    const fact = publicFactFor(causal, "CARD_PLAYED", { rootEventId: bound.lust.rootEventId, actorId: actor.id,
+      affectedPlayerIds: [opponent.id], label: "Attack", effect: { kind: "card_play", label: "Attack" } }, currentEnvelope,
+      publicIdentityFromCommittedRoot(log, bound.lust.rootEventId, causal));
+    if (!proof || !fact?.committedIdentity) return null;
+    const presentation = addCardEventWithId(log, actor.name, card, opponent.name, "play", true,
+      { actorId: actor.id, resolutionId: proof.activationResolutionId, lustDuelAttackResponse: proof, publicFact: fact }, eventId());
+    log = presentation.log;
+    const advanced = { ...c, attackResponseCount: count + 1 };
+    nextPending = withPresentationBarrier<ResponsePending>(nextDuelResponse(response, advanced, opponent.id, actor.id, 0), log, presentation.eventId);
+    const nextEnvelope = causalEnvelopeAtStage({ ...room, last_activity_at: null }, causal, "DUEL_EXCHANGE",
+      { currentSourceId: first.id, currentEffect: "duel", currentTargetIds: [opponent.id, actor.id], resolvingPlayerId: opponent.id },
+      harvestStepId(seed, 12));
+    if (!nextEnvelope) return null;
+    envelope = JSON.stringify(nextEnvelope);
+    nextDiscard.push(card);
+    changes.push({ playerId: actor.id, handJson: JSON.stringify(hand.filter(item => item.id !== card.id)), hp: actor.hp });
+  } else if (step === "attack_damage") {
     const attack = attackResponse(pending.kind === "response" ? pending : null);
     if (!attack || attack.response.actorId !== actor.id || attack.response.delegation
       || attack.continuation.origin !== "card" || attack.continuation.targetId !== actor.id
@@ -9056,6 +9246,38 @@ export function buildCanonicalDying(snapshot: CanonicalSnapshot, command: DyingC
     if (!damage) return null;
     return { ...damage, actorId: actor.id, tokenHash: command.tokenHash, expectedTurnSeat: room.turn_seat,
       expectedTurnEpoch: room.turn_epoch, expectedPhase: room.phase, expectedPendingJson: room.pending_json };
+  }
+  if (command.kind === "w11_ordinary_damage" && command.stage === "damage" && room.phase === "response") {
+    const bound = readCanonicalLust(snapshot);
+    if (bound) {
+      if (bound.actor.id !== actor.id || command.providerId !== null || command.cardId !== null) return null;
+      const { pending, c, owner, first, second, opponent, causal, envelope } = bound;
+      const skill = parse<KingSkillState>(room.skill_state_json, {});
+      const amount = resolveDamageModifiers({ sourceId: opponent.id, sourceHero: opponent.hero, cause: "duel", baseAmount: 1, turnState: skill });
+      const hp = applyDamage(actor.hp!, amount);
+      if (amount !== 1 || isDying(hp) || damageTriggerOptions(opponent, bound.actor).length
+        || damageSufferedTriggerOptions(opponent, { ...bound.actor, hp }, amount, undefined, [], [], [], "duel", undefined, skill, true, []).length) return null;
+      const fact = publicFactFor(causal, "DAMAGE_APPLIED", { rootEventId: bound.lust.rootEventId, actorId: opponent.id,
+        affectedPlayerIds: [actor.id], label: "Duel", amount, outcomeLabel: "lost 1 HP to damage", effect: { kind: "damage_applied" },
+        committedOutcome: { source: { kind: "damage", label: "Duel", cardKind: "Duel" },
+          changes: [{ kind: "DAMAGE_APPLIED", playerId: actor.id, amount }] } }, envelope,
+        publicIdentityFromCommittedRoot(bound.log, bound.lust.rootEventId, causal));
+      if (!fact?.committedIdentity) return null;
+      let log = addLogWithId(bound.log, actor.name + " takes 1 damage from Duel.", undefined,
+        { actorId: opponent.id, publicFact: fact, ...(pending.resolutionId ? { resolutionId: pending.resolutionId } : {}) }, id(1)).log;
+      log = attachDiaoChanNotice(log, { semantics: "PROVEN", effectId: "diao_chan_lust", notice: "DUEL_RESULT",
+        rootEventId: bound.lust.rootEventId, sourceId: owner.id, firstParticipantId: first.id, secondParticipantId: second.id,
+        firstActorId: first.id, failedPlayerId: actor.id, damageSourceId: opponent.id, damageAmount: amount,
+        outcome: "DAMAGE_APPLIED", interactionId: causal.interactionId, rootFrameId: causal.frameId,
+        responseCount: bound.count, settledAt: command.now });
+      return { ...command, expectedTurnSeat: room.turn_seat, expectedTurnEpoch: room.turn_epoch, expectedPhase: room.phase,
+        expectedPendingJson: room.pending_json, turnSeat: room.turn_seat, turnEpoch: room.turn_epoch,
+        skillStateJson: room.skill_state_json, turnStartPublicSequence: room.turn_start_public_sequence,
+        status: room.status, phase: c.resumePhase!, pendingJson: null, deckJson: room.deck_json, discardJson: room.discard_json,
+        logJson: JSON.stringify(log), causalEnvelopeJson: null,
+        playerChanges: [{ playerId: actor.id, hp, alive: actor.alive, handJson: actor.hand_json,
+          judgementJson: actor.judgement_json, equipmentJson: actor.equipment_json }] };
+    }
   }
   const rows = players as PlayerRow[];
   const r: RoomRow = { ...room, last_activity_at: null };
@@ -16368,6 +16590,17 @@ async function commitCanonicalResponse(input: {
     const liveRoom = await db.prepare("SELECT * FROM rooms WHERE id = ?").bind(room.id).first<RoomRow>(); const stored = pendingForDomainResolution(liveRoom); const pending = duelResponse(stored?.kind === "response" ? stored : null);
     if (!liveRoom || liveRoom.phase !== "response" && !isSharedDomainResolution(liveRoom) || liveRoom.pending_json !== room.pending_json || !pending) return json({ error: "That Duel response is stale; the decision has already advanced.", stale: true, room: await roomState(code, token) }, 409);
     if (pending.response.actorId !== me.id) return json({ error: "You are not the acting player for this Duel response." }, 409);
+    if (pending.continuation.lust && liveRoom.write_protocol === 1) {
+      if (botContext || pending.response.delegation) return json({ error: "That protected Lust response is unavailable." }, 409);
+      if (canonicalResponseDeclined) {
+        const result = await commitCanonicalDying(liveRoom, me, "w11_ordinary_damage", "damage");
+        return result.kind === "committed" ? json({ room: await roomState(code, token, false, isTestController ? me.id : undefined) })
+          : json({ error: "That protected Lust damage could not be committed.", stale: result.status === 409 }, result.status);
+      }
+      if (!responseExecution || responseExecution.status !== "satisfied" || responseExecution.providerId !== "card" || responseExecution.consumeCardIds?.length !== 1)
+        return json({ error: "That protected Lust response is unavailable." }, 409);
+      return commitPrivateChoice(liveRoom, me, token, isTestController, "lust_attack", [], [], [], responseExecution.consumeCardIds[0]!);
+    }
     const semanticActorId = semanticResponseActor(pending.response);
     const semanticActor = (await db.prepare("SELECT * FROM players WHERE id = ? AND alive = 1").bind(semanticActorId).first<PlayerRow>()) ?? null;
     const costActorId = responseCostActor(pending.response);
@@ -19640,6 +19873,22 @@ async function postRoomCore(request: Request, routeContext?: unknown, drawTrace?
       const lustTargetIds = livePlayers.filter((player) => player.alive && player.id !== liveMe?.id && heroGender(player.hero) === "male" && canTargetCharacter({ sourceId: liveMe?.id ?? "", targetId: player.id, targetHero: player.hero, targetHandCount: parse<Card[]>(player.hand_json, []).length, cardKind: "Duel" })).map((player) => player.id);
       const execution = liveMe && liveRoom && option ? resolveActiveHeroSkill(skillId, { playerId: liveMe.id, hero: liveMe.hero, role: liveMe.role, hand: liveHand, equipment: liveEquipment, livingTargetIds, attackTargetIds, influencingAvailable, targetableTargetIds, overindulgenceTargetIds, betrothmentTargetIds, injuredLivingTargetIds, lustTargetIds, skillState, canDeclareAttack: canDeclareAttackFor({ ...liveMe, ...attackUseLimitContext(liveMe) }, liveRoom.phase) }, { cardIds: body.cardIds, targetId: body.targetId, targetIds: body.targetIds }) : null;
       if (!execution || !liveRoom || !liveMe) return json({ error: "That hero skill is no longer available or its selection is stale.", stale: true, room: await roomState(code, token) }, 409);
+      if (liveRoom.write_protocol === 1 && execution.outcome.kind === "lust") {
+        if (internalBot || botContext || !liveMe.token_hash || execution.outcome.sourceId !== liveMe.id
+          || execution.outcome.cardIds.length !== 1 || execution.outcome.targetIds.length !== 2)
+          return json({ error: "That protected Lust is unavailable." }, 409);
+        const revision = await actionRevisionFor(liveRoom, livePlayers, liveMe.id);
+        if (revision !== expectedRevision) return json({ error: "The turn changed before that hero skill resolved.", stale: true }, 409);
+        const read = await readCanonicalSnapshot(env.DB, room.id, room.code);
+        const input = read.kind === "snapshot" ? buildCanonicalLust(read.snapshot, liveMe.id, liveMe.token_hash,
+          execution.outcome.targetIds[0]!, execution.outcome.targetIds[1]!, execution.outcome.cardIds[0]!,
+          revision, crypto.randomUUID(), Date.now()) : null;
+        if (!input) return json({ error: "That protected Lust continuation is unavailable.", stale: true }, 409);
+        const result = await executeCanonicalPlayTransition(env.DB,
+          (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO, room.id, room.code, input);
+        return result.kind === "committed" ? json({ room: await roomState(code, token) })
+          : json({ error: "That protected Lust could not be safely opened.", stale: result.status === 409 }, result.status);
+      }
       if (liveRoom.write_protocol === 1 && execution.outcome.kind === "give_cards") {
         if (internalBot || botContext || !liveMe.token_hash || execution.outcome.sourceId !== liveMe.id)
           return json({ error: "That protected skill is unavailable." }, 409);

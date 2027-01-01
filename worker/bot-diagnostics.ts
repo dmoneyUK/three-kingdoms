@@ -194,7 +194,7 @@ const TARGET_CARD_ISSUE_STAGES = new Set<TargetCardIssueEvent["stage"]>([
 ]);
 
 export type BotRuntimeTimingStage = "work_schedule" | "alarm_entry" | "alarm_retry_entry"
-  | "queue_send_start" | "queue_send_end" | "queue_send_failed" | "queue_send_unknown" | "queue_receive" | "claim"
+  | "queue_send_start" | "queue_send_call" | "queue_send_end" | "queue_send_failed" | "queue_send_unknown" | "queue_receive" | "claim"
   | "dispatch_start" | "dispatch_end" | "hero_auth" | "hero_auth_nested" | "hero_auth_cache"
   | "hero_selection_started" | "hero_human_commit" | "hero_route_reads" | "hero_lease_renewal" | "hero_decision"
   | "hero_canonical_write" | "begin_match" | "work_consumed" | "successor_schedule" | "do_completion" | "next_schedule";
@@ -209,6 +209,7 @@ type BotRuntimeTimingEvent = {
   createdAtMs?: number;
   availableAtMs?: number;
   dueAtMs?: number;
+  sendCallStartedAtMs?: number;
   ticketId?: string;
   generation?: number;
   attempt?: number;
@@ -406,7 +407,7 @@ const SAFE_CANONICAL_ACTIONS = new Set<BotCanonicalActionName>([
   "choose_target_card", "choose_borrowed_sword_target", "trigger",
 ]);
 const RUNTIME_TIMING_STAGES = new Set<BotRuntimeTimingStage>([
-  "work_schedule", "alarm_entry", "alarm_retry_entry", "queue_send_start", "queue_send_end", "queue_send_failed", "queue_send_unknown", "queue_receive", "claim",
+  "work_schedule", "alarm_entry", "alarm_retry_entry", "queue_send_start", "queue_send_call", "queue_send_end", "queue_send_failed", "queue_send_unknown", "queue_receive", "claim",
   "dispatch_start", "dispatch_end", "hero_auth", "hero_auth_nested", "hero_auth_cache", "hero_route_reads",
   "hero_selection_started", "hero_human_commit", "hero_lease_renewal", "hero_decision",
   "hero_canonical_write", "begin_match", "work_consumed", "successor_schedule", "do_completion", "next_schedule",
@@ -973,6 +974,8 @@ export function emitBotDiagnostic(context: BotSchedulerDiagnosticContext | undef
         ...(boundedTimestamp(event.createdAtMs) === undefined ? {} : { createdAtMs: boundedTimestamp(event.createdAtMs) }),
         ...(boundedTimestamp(event.availableAtMs) === undefined ? {} : { availableAtMs: boundedTimestamp(event.availableAtMs) }),
         ...(boundedTimestamp(event.dueAtMs) === undefined ? {} : { dueAtMs: boundedTimestamp(event.dueAtMs) }),
+        ...(event.stage !== "queue_send_call" || boundedTimestamp(event.sendCallStartedAtMs) === undefined
+          ? {} : { sendCallStartedAtMs: boundedTimestamp(event.sendCallStartedAtMs) }),
         ...(ticketId ? { ticketId } : {}),
         ...(Number.isSafeInteger(event.generation ?? context.generation) && (event.generation ?? context.generation)! > 0
           ? { generation: boundedCount((event.generation ?? context.generation)!, 1_000_000) } : {}),

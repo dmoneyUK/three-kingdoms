@@ -1,10 +1,17 @@
 # WTK Game Product Planner — 当前项目状态
 
-**2027-01-01 02:52 UTC · Main `6a0719cf` · 产品清单 R17**
+**2027-01-01 16:12 UTC · Main `92855878` · 产品清单 R20**
 
 [产品交付清单](WTK_PRODUCT_DELIVERY_SCORECARD.md) 的整项完成为 AI 9/27（33.3%）、UX3 4/11（36.4%）、合计 13/38（34.2%）。固定场景覆盖为 AI 16.1667/27（59.9%）、UX3 5.4167/11（49.2%）、合计 21.5833/38（56.8%）。比例不代表剩余工时。
 
 ## 最近交付
+
+- [#272](https://github.com/dmoneyUK/three-kingdoms/pull/272) 离间决斗服务端、[#274](https://github.com/dmoneyUK/three-kingdoms/pull/274) 仁德与 [#276](https://github.com/dmoneyUK/three-kingdoms/pull/276) 结姻客户端续读已合入。#272 的实际投影因果根仍需修复。#274 Main 因 C07 超时未部署，后继 [#276 Main CI/CD](https://github.com/dmoneyUK/three-kingdoms/actions/runs/53141726139) 成功。固定分不变。
+
+
+- [#255](https://github.com/dmoneyUK/three-kingdoms/pull/255) 奸雄取牌、[#257](https://github.com/dmoneyUK/three-kingdoms/pull/257) 仁德给牌回血、[#259](https://github.com/dmoneyUK/three-kingdoms/pull/259) 主动给牌救治、[#263](https://github.com/dmoneyUK/three-kingdoms/pull/263) 结姻恢复和 [#267](https://github.com/dmoneyUK/three-kingdoms/pull/267) 连营私有因果证明已合入。[#267 Main CI/CD](https://github.com/dmoneyUK/three-kingdoms/actions/runs/53103663467) 成功，包含前述源码。固定分不变。
+- [#268](https://github.com/dmoneyUK/three-kingdoms/pull/268) 华佗私牌恢复与 [#273](https://github.com/dmoneyUK/three-kingdoms/pull/273) 奸雄私牌恢复已合入；[Main #268](https://github.com/dmoneyUK/three-kingdoms/actions/runs/53132489195)、[Main #273](https://github.com/dmoneyUK/three-kingdoms/actions/runs/53134558920) 的自动 CI/CD 均成功。UX 固定场景组未全部完成，分数不变。
+- [#269](https://github.com/dmoneyUK/three-kingdoms/pull/269) 八卦阵测试夹具修正的 Main CI/CD 已成功，不计产品分。
 
 - [#264](https://github.com/dmoneyUK/three-kingdoms/pull/264) 合入潘凤斧未救败亡后授权续读，[Main CI/CD](https://github.com/dmoneyUK/three-kingdoms/actions/runs/53084409487) 已成功，包含 #256 代码。挂载浏览器及同库重启未验证，固定分不变。
 

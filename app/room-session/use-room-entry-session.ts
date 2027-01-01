@@ -4,6 +4,7 @@ import { runSharedResponseExpiryAttempt } from "../../game/shared-response-expir
 import { shouldAcceptPublicPresentationTurn, type PublicPresentationTurnViewer } from "../../game/public-presentation-turn";
 import type { Room } from "./room-contracts";
 import { isLocalCavalryPending, isLocalCavalryPostHint, isLocalCavalrySuccessor } from "./local-room-read-capability";
+import { isLocalLuoshenRead, isLocalLuoshenPending, isLocalLuoshenSuccessor, localLuoshenPostIntent } from "./local-room-read-capability";
 import { isLocalGuoJiaLegacyPostHint, isLocalGuoJiaLegacySuccessor } from "./local-room-read-capability";
 import { isLocalStargazingPostHint, isLocalStargazingSuccessor } from "./local-room-read-capability";
 import { isLocalGreenDragonPostHint, isLocalGreenDragonSuccessor } from "./local-room-read-capability";
@@ -15,10 +16,14 @@ import { isLocalAxePending, isLocalAxePostHint, isLocalAxeSuccessor } from "./lo
 import { isLocalDyingPostHint, isLocalDyingWindowRead, ownsCanonicalDyingExpiry } from "./local-room-read-capability";
 import { isLocalComposureRead, isLocalComposureSuccessor, isLocalComposureTurnRead, isLocalOrdinaryDiscardRead, localComposurePostIntent } from "./local-room-read-capability";
 import { isLocalGanglieRead, isLocalGanglieSuccessor, localGangliePostIntent } from "./local-room-read-capability";
+import { isLocalJianxiongRead, isLocalJianxiongSuccessor, localJianxiongPostIntent } from "./local-room-read-capability";
 import { isLocalPanFengAxeDefeatPending, isLocalPanFengAxeDefeatSuccessor, isLocalPanFengAxeLethalSuccessor, isLocalPanFengAxeSuccessor } from "./local-room-read-capability";
 import { isLocalCommittedLossWindow, isLocalCommittedLossSuccessor, localCommittedLossPostIntent } from "./local-room-read-capability";
 import { isLocalTriumphantRead, isLocalTriumphantPostHint, isLocalTriumphantSuccessor } from "./local-room-read-capability";
 import { isLocalSelfSacrificeRead, localSelfSacrificePostIntent, isLocalSelfSacrificePending, isLocalSelfSacrificeSuccessor } from "./local-room-read-capability";
+import { isLocalBetrothmentRead, localBetrothmentPostIntent, isLocalBetrothmentPending, isLocalBetrothmentSuccessor } from "./local-room-read-capability";
+import { isLocalProdigalHealerRead, localProdigalHealerPostIntent, isLocalProdigalHealerPending, isLocalProdigalHealerSuccessor } from "./local-room-read-capability";
+import { isLocalRendeRead, isLocalRendeRecipientRead, localRendePostIntent, isLocalRendeSuccessor } from "./local-room-read-capability";
 import { isLocalRetaliationRead, isLocalRetaliationSuccessor, localRetaliationPostIntent, type LocalRetaliationReadIntent } from "./local-room-read-capability";
 import { resolveTestControllerHeroViewer, RoomCommandGateway, type RoomSessionView, type TestControllerHeroViewerReturn } from "./room-command-gateway";
 import { RoomSessionStore, useRoomActionClock, type RoomActionClock } from "./room-session-store";
@@ -72,6 +77,9 @@ type OrdinaryDiscardRead = { roomCode: string; viewerId: string; epoch: number; 
 type CommittedLossRead = { roomCode: string; viewerId: string; epoch: number; instance: string; revision: string; intent: NonNullable<ReturnType<typeof localCommittedLossPostIntent>> };
 type TriumphantRead = Omit<CommittedLossRead, "intent">;
 type SelfSacrificeRead = TriumphantRead & { room: Room };
+type BetrothmentRead = SelfSacrificeRead & { intent: NonNullable<ReturnType<typeof localBetrothmentPostIntent>> };
+type ProdigalHealerRead = SelfSacrificeRead & { intent: NonNullable<ReturnType<typeof localProdigalHealerPostIntent>> };
+type RendeRead = SelfSacrificeRead & { intent: NonNullable<ReturnType<typeof localRendePostIntent>> };
 type RetaliationRead = { roomCode: string; viewerId: string; epoch: number; instance: string; revision: string; intent: LocalRetaliationReadIntent };
 
 function createOrdinaryDiscardReadScope() {
@@ -92,9 +100,40 @@ function createTriumphantReadScope() {
   return { get: () => scope, set: (next: TriumphantRead | null) => { scope = next; } };
 }
 
+function createRendeReadScope() {
+  let scope: RendeRead | null = null;
+  return { get: () => scope, set: (next: RendeRead | null) => { scope = next; } };
+}
+
 function createSelfSacrificeReadScope() {
   let scope: SelfSacrificeRead | null = null;
   return { get: () => scope, set: (next: SelfSacrificeRead | null) => { scope = next; } };
+}
+
+function createBetrothmentReadScope() {
+  let scope: BetrothmentRead | null = null;
+  return { get: () => scope, set: (next: BetrothmentRead | null) => { scope = next; } };
+}
+
+function betrothmentReadIntent(scope: BetrothmentRead | null, pair: ReturnType<RoomSessionStore<Room>["getPairedSnapshot"]>, view: RoomSessionView) {
+  if (!scope || pair.room !== scope.room || !view.active || view.roomCode !== scope.roomCode
+    || view.viewerId !== scope.viewerId || view.epoch !== scope.epoch || view.instance !== scope.instance
+    || pair.sessionView.epoch !== view.epoch || pair.sessionView.instance !== view.instance
+    || pair.sessionView.viewerId !== view.viewerId || pair.room.actionRevision !== scope.revision
+    || pair.room.code !== scope.roomCode || pair.room.meId !== scope.viewerId) return null;
+  return scope.intent;
+}
+
+function createProdigalHealerReadScope() {
+  let scope: ProdigalHealerRead | null = null;
+  return { get: () => scope, set: (next: ProdigalHealerRead | null) => { scope = next; } };
+}
+
+function currentProdigalHealerRead(scope: ProdigalHealerRead, pair: ReturnType<RoomSessionStore["getPairedSnapshot"]>, view: RoomSessionView) {
+  return pair.room === scope.room && view.active && view.roomCode === scope.roomCode && view.viewerId === scope.viewerId
+    && view.epoch === scope.epoch && view.instance === scope.instance && pair.sessionView.epoch === view.epoch
+    && pair.sessionView.instance === view.instance && pair.sessionView.viewerId === view.viewerId
+    && pair.room.actionRevision === scope.revision && pair.room.code === scope.roomCode && pair.room.meId === scope.viewerId;
 }
 
 function selfSacrificeReadIntent(scope: SelfSacrificeRead | null, pair: ReturnType<RoomSessionStore["getPairedSnapshot"]>,
@@ -165,6 +204,9 @@ export function useRoomEntrySession(): RoomEntrySession {
   const [committedLossRead] = useState(createCommittedLossReadScope);
   const [triumphantRead] = useState(createTriumphantReadScope);
   const [selfSacrificeRead] = useState(createSelfSacrificeReadScope);
+  const [betrothmentRead] = useState(createBetrothmentReadScope);
+  const [prodigalHealerRead] = useState(createProdigalHealerReadScope);
+  const [rendeRead] = useState(createRendeReadScope);
   const lastPublicCounterReadIdentity = useRef<string | null>(null);
   const pendingTestViewerFocusIdRef = useRef<string | null>(null);
   const automaticHeroViewerReturnRef = useRef<TestControllerHeroViewerReturn | null>(null);
@@ -236,8 +278,112 @@ export function useRoomEntrySession(): RoomEntrySession {
           && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
           && pair.sessionView.viewerId === view.viewerId && isLocalGanglieSuccessor(current, candidate, intent));
       },
-      allowLegacyRetaliationRead: (candidate) => isLocalRetaliationRead(candidate ?? null) || isLocalCommittedLossWindow(candidate ?? null)
-        || isLocalTriumphantRead(candidate ?? null) || isLocalSelfSacrificeRead(candidate ?? null),
+      localLuoshenPostIntent: (current, view, action, extra) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        return pair.room === current && view.active && view.roomCode === current.code && view.viewerId === current.meId
+          && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
+          && pair.sessionView.viewerId === view.viewerId ? localLuoshenPostIntent(current, action, extra) : null;
+      },
+      allowLegacyLuoshenRead: (candidate) => isLocalLuoshenRead(candidate ?? null),
+      isLocalLuoshenClockReady: (view) => {
+        const clock = roomSessionStore.getClockSnapshot();
+        return Boolean(view.active && view.instance && clock && clock.epoch === view.epoch
+          && clock.instance === view.instance && clock.viewerId === view.viewerId
+          && estimateRoomClock(clock, performance.now(), typeof document === "undefined" || document.visibilityState !== "hidden"));
+      },
+      retainLocalLuoshenResult: (current, candidate, view, intent) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        return Boolean(view.active && view.instance && view.roomCode === current.code && view.viewerId === current.meId
+          && pair.room === current && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
+          && pair.sessionView.viewerId === view.viewerId && isLocalLuoshenSuccessor(current, candidate, intent));
+      },
+      canWaitForLocalLuoshenRead: (candidate, view) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        const current = pair.room;
+        return Boolean(current && view.active && view.instance && view.roomCode === current.code
+          && view.viewerId === current.meId && pair.sessionView.epoch === view.epoch
+          && pair.sessionView.instance === view.instance && pair.sessionView.viewerId === view.viewerId
+          && isLocalLuoshenPending(current, candidate));
+      },
+      localJianxiongPostIntent: (current, view, action, extra) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        return pair.room === current && view.active && view.roomCode === current.code && view.viewerId === current.meId
+          && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
+          && pair.sessionView.viewerId === view.viewerId ? localJianxiongPostIntent(current, action, extra) : null;
+      },
+      retainLocalJianxiongResult: (current, candidate, view, intent) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        return Boolean(view.active && view.instance && view.roomCode === current.code && view.viewerId === current.meId
+          && pair.room === current && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
+          && pair.sessionView.viewerId === view.viewerId && isLocalJianxiongSuccessor(current, candidate, intent));
+      },
+      isLocalBetrothmentPostIntent: (current, action, extra) => Boolean(localBetrothmentPostIntent(current, action, extra)),
+      canRefreshLocalBetrothmentFromPost: (current, view, action, extra) => {
+        const pair = roomSessionStore.getPairedSnapshot(), intent = localBetrothmentPostIntent(current, action, extra);
+        if (!intent || !current.actionRevision || !view.active || !view.instance || view.roomCode !== current.code
+          || view.viewerId !== current.meId || pair.room !== current || pair.sessionView.epoch !== view.epoch
+          || pair.sessionView.instance !== view.instance || pair.sessionView.viewerId !== view.viewerId) return false;
+        // The POST may contain a host projection. Retain only the original scope and choice.
+        betrothmentRead.set({ roomCode: current.code, viewerId: current.meId, epoch: view.epoch, instance: view.instance,
+          revision: current.actionRevision, room: current, intent });
+        return true;
+      },
+      canWaitForLocalBetrothmentRead: (candidate, view) => {
+        const scope = betrothmentRead.get(), intent = betrothmentReadIntent(scope, roomSessionStore.getPairedSnapshot(), view);
+        return Boolean(scope && intent && isLocalBetrothmentPending(scope.room, candidate, intent));
+      },
+      validateLocalBetrothmentResult: (candidate, view) => {
+        const scope = betrothmentRead.get();
+        if (!scope) return null;
+        const intent = betrothmentReadIntent(scope, roomSessionStore.getPairedSnapshot(), view);
+        return Boolean(intent && isLocalBetrothmentSuccessor(scope.room, candidate, intent));
+      },
+      isLocalProdigalHealerSelection: (current, action, extra) => Boolean(localProdigalHealerPostIntent(current, action, extra)),
+      canRefreshLocalProdigalHealerFromPost: (current, view, action, extra) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        const intent = localProdigalHealerPostIntent(current, action, extra);
+        if (!intent || !current.actionRevision || !view.active || !view.instance || view.roomCode !== current.code
+          || view.viewerId !== current.meId || pair.room !== current || pair.sessionView.epoch !== view.epoch
+          || pair.sessionView.instance !== view.instance || pair.sessionView.viewerId !== view.viewerId) return false;
+        // The POST body can be a host projection. The selected viewer's GET supplies the proof.
+        prodigalHealerRead.set({ roomCode: current.code, viewerId: current.meId, epoch: view.epoch,
+          instance: view.instance, revision: current.actionRevision, room: current, intent });
+        return true;
+      },
+      canWaitForLocalProdigalHealerRead: (candidate, view) => {
+        const scope = prodigalHealerRead.get();
+        return Boolean(scope && currentProdigalHealerRead(scope, roomSessionStore.getPairedSnapshot(), view)
+          && isLocalProdigalHealerPending(scope.room, candidate, scope.intent));
+      },
+      validateLocalProdigalHealerResult: (candidate, view) => {
+        const scope = prodigalHealerRead.get();
+        return scope ? currentProdigalHealerRead(scope, roomSessionStore.getPairedSnapshot(), view)
+          && isLocalProdigalHealerSuccessor(scope.room, candidate, scope.intent) : null;
+      },
+      isLocalRendePostIntent: (current, action, extra) => Boolean(localRendePostIntent(current, action, extra)),
+      isLocalRendeRecipientRead,
+      canRefreshLocalRendeFromPost: (current, view, action, extra) => {
+        const pair = roomSessionStore.getPairedSnapshot(), intent = localRendePostIntent(current, action, extra);
+        if (!intent || !current.actionRevision || !view.active || !view.instance || view.roomCode !== current.code || view.viewerId !== current.meId
+          || pair.room !== current || pair.sessionView.epoch !== view.epoch || pair.sessionView.instance !== view.instance
+          || pair.sessionView.viewerId !== view.viewerId) return false;
+        rendeRead.set({ roomCode: current.code, viewerId: current.meId, epoch: view.epoch, instance: view.instance,
+          revision: current.actionRevision, room: current, intent });
+        return true;
+      },
+      validateLocalRendeResult: (candidate, view) => {
+        const scope = rendeRead.get();
+        if (!scope) return null;
+        const pair = roomSessionStore.getPairedSnapshot();
+        return Boolean(view.active && view.roomCode === scope.roomCode && view.viewerId === scope.viewerId
+          && view.epoch === scope.epoch && view.instance === scope.instance && pair.room === scope.room
+          && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
+          && pair.sessionView.viewerId === view.viewerId && pair.room.actionRevision === scope.revision
+          && isLocalRendeSuccessor(scope.room, candidate, scope.intent));
+      },
+      allowLegacyRetaliationRead: (candidate) => isLocalRetaliationRead(candidate ?? null) || isLocalCommittedLossWindow(candidate ?? null) || isLocalJianxiongRead(candidate ?? null)
+        || isLocalTriumphantRead(candidate ?? null) || isLocalSelfSacrificeRead(candidate ?? null) || isLocalProdigalHealerRead(candidate ?? null) || isLocalBetrothmentRead(candidate ?? null)
+        || isLocalRendeRead(candidate ?? null) || isLocalRendeRecipientRead(candidate ?? null),
       canRefreshLocalSelfSacrificeFromPost: (current, view, action, provider) => {
         const pair = roomSessionStore.getPairedSnapshot();
         if (!isLocalSelfSacrificeRead(current) || action !== "trigger" || provider !== "huang_gai_kurou"
@@ -533,7 +679,8 @@ export function useRoomEntrySession(): RoomEntrySession {
           || isLocalGuoJiaLegacySuccessor(pair.room, candidate) || isLocalStargazingSuccessor(pair.room, candidate) || isLocalLightningSuccessor(pair.room, candidate) || isLocalEightTrigramsSuccessor(pair.room, candidate)
           || isLocalEightTrigramsResponseSuccessor(pair.room, candidate) || isLocalKirinSuccessor(pair.room, candidate) || isLocalFrostSuccessor(pair.room, candidate)
           || isLocalTargetHandSuccessor(pair.room, candidate) || isLocalYinYangSuccessor(pair.room, candidate)
-          || isLocalGreenDragonSuccessor(pair.room, candidate) || isLocalCavalrySuccessor(pair.room, candidate)) {
+          || isLocalGreenDragonSuccessor(pair.room, candidate) || isLocalCavalrySuccessor(pair.room, candidate)
+          || isLocalLuoshenSuccessor(pair.room, candidate)) {
           return Boolean(view.instance && view.active && view.viewerId === pair.room?.meId && view.roomCode === pair.room?.code
             && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
             && pair.sessionView.viewerId === view.viewerId);
@@ -560,6 +707,9 @@ export function useRoomEntrySession(): RoomEntrySession {
         committedLossRead.set(null);
         triumphantRead.set(null);
         selfSacrificeRead.set(null);
+        betrothmentRead.set(null);
+        prodigalHealerRead.set(null);
+        rendeRead.set(null);
         latestTurnPresentationScope.current = null;
         roomRef.current = null;
         if (view.instance !== null && view.instance !== previous.instance) {
@@ -580,6 +730,9 @@ export function useRoomEntrySession(): RoomEntrySession {
         if (committedLossRead.get() && nextRoom.actionRevision !== committedLossRead.get()?.revision) committedLossRead.set(null);
         if (triumphantRead.get() && nextRoom.actionRevision !== triumphantRead.get()?.revision) triumphantRead.set(null);
         if (selfSacrificeRead.get() && nextRoom.actionRevision !== selfSacrificeRead.get()?.revision) selfSacrificeRead.set(null);
+        if (betrothmentRead.get() && nextRoom.actionRevision !== betrothmentRead.get()?.revision) betrothmentRead.set(null);
+        if (prodigalHealerRead.get() && nextRoom.actionRevision !== prodigalHealerRead.get()?.revision) prodigalHealerRead.set(null);
+        if (rendeRead.get() && nextRoom.actionRevision !== rendeRead.get()?.revision) rendeRead.set(null);
         const discard = ordinaryDiscardRead.get();
         if (discard && (nextRoom.status !== "playing" || (nextRoom.publicPresentationTurn?.epoch ?? -1) > discard.turnEpoch)) {
           ordinaryDiscardRead.set(null);
@@ -620,7 +773,7 @@ export function useRoomEntrySession(): RoomEntrySession {
         ) as Record<string, unknown>);
       },
     });
-  }, [gateway, acceptPublicPresentationTurn, ordinaryDiscardRead, retaliationRead, committedLossRead, triumphantRead, selfSacrificeRead, roomSessionStore]);
+  }, [gateway, acceptPublicPresentationTurn, ordinaryDiscardRead, retaliationRead, committedLossRead, triumphantRead, selfSacrificeRead, betrothmentRead, prodigalHealerRead, roomSessionStore]);
 
   const fetchRoom = useCallback((options: { viewerId?: string | null; forceFresh?: boolean; reason?: string } = {}) => gateway.refresh(options), [gateway]);
 

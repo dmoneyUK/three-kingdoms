@@ -454,6 +454,7 @@ export function canonicalPermitOperationKind(operation: CanonicalOperationInput)
     w11_green_dragon: "f1.w11.green_dragon",
     w05_influencing_attack: "f1.w05.play",
     w05_fanjian: "f1.w05.play",
+    w05_lust: "f1.w05.play",
     w05_rende: "f1.w05.play",
     w05_betrothment: "f1.w05.play",
     w05_zhiheng: "f1.w05.play",
@@ -1342,6 +1343,24 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || !Number.isSafeInteger(operation.hp) || (operation.hp as number) < 0 || (operation.hp as number) > 19) return null;
     return operation as unknown as Extract<CanonicalOperationInput, { kind: "w05_self_sacrifice" }>;
   }
+  if (operation.kind === "w05_lust") {
+    const uuid = (v: unknown) => typeof v === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(v);
+    const text = (v: unknown) => typeof v === "string" && v.length > 0 && v.length <= 100_000;
+    if (!exactRecord(operation, ["kind", "actorId", "tokenHash", "actionRevision", "seed", "expectedTurnSeat",
+      "expectedTurnEpoch", "expectedPhase", "expectedPendingJson", "observedAtMs", "targetId", "secondTargetId", "cardId",
+      "phase", "pendingJson", "logJson", "skillStateJson", "causalEnvelopeJson", "handJson", "equipmentJson", "discardJson"])
+      || ![operation.actorId, operation.targetId, operation.secondTargetId, operation.cardId, operation.seed].every(uuid)
+      || new Set([operation.actorId, operation.targetId, operation.secondTargetId]).size !== 3
+      || !validCredentialHash(operation.tokenHash) || typeof operation.actionRevision !== "string"
+      || !operation.actionRevision.length || operation.actionRevision.length > 512
+      || !safeCounter(operation.expectedTurnSeat) || (operation.expectedTurnSeat as number) >= 6
+      || !safeCounter(operation.expectedTurnEpoch) || !safeCounter(operation.observedAtMs)
+      || !["play", "play-struck"].includes(String(operation.expectedPhase)) || operation.phase !== "response"
+      || operation.expectedPendingJson !== null || !text(operation.pendingJson) || !text(operation.causalEnvelopeJson)
+      || !isCanonicalRoomLogJson(operation.logJson) || !text(operation.skillStateJson) || !text(operation.handJson)
+      || !text(operation.equipmentJson) || !text(operation.discardJson)) return null;
+    return operation as unknown as Extract<CanonicalOperationInput, { kind: "w05_lust" }>;
+  }
   if (operation.kind === "w05_betrothment") {
     const uuid = (v: unknown) => typeof v === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(v);
     const text = (v: unknown) => typeof v === "string" && v.length > 0 && v.length <= 100_000;
@@ -1478,14 +1497,15 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
     const ids = (value: unknown) => Array.isArray(value) && value.length <= 5 && value.every(uuid);
     const stargazing = operation.step === "stargazing_open" || operation.step === "stargazing_decline" || operation.step === "stargazing_order";
     const retaliation = operation.step === "retaliation_apply";
+    const lust = operation.step === "lust_attack";
     const fanjianKey = operation.step === "fanjian_combined" || operation.step === "fanjian_card";
     const fanjianGuess = operation.step === "fanjian_combined" || operation.step === "fanjian_suit";
     if (!exactRecord(operation, ["kind", "step", "actorId", "tokenHash", "seed", "now", "assignments",
-      ...(stargazing ? ["topIds", "bottomIds"] : []), ...(retaliation || fanjianKey ? ["targetCardKey"] : []), ...(fanjianGuess ? ["guess"] : []), "expectedTurnSeat", "expectedTurnEpoch", "expectedPhase",
+      ...(stargazing ? ["topIds", "bottomIds"] : []), ...(retaliation || fanjianKey || lust ? ["targetCardKey"] : []), ...(fanjianGuess ? ["guess"] : []), "expectedTurnSeat", "expectedTurnEpoch", "expectedPhase",
       "expectedPendingJson", "phase", "pendingJson", "deckJson", "discardJson", "logJson", "causalEnvelopeJson", "playerChanges"])
       || !["attack_damage", "legacy_open", "legacy_decline", "legacy_assign", "stargazing_open", "stargazing_decline", "stargazing_order",
         "triumphant_recover", "triumphant_draw", "triumphant_decline", "jianxiong_apply", "jianxiong_decline",
-        "daredevil_apply", "daredevil_decline", "retaliation_apply", "retaliation_decline", "retaliation_hand_loss_apply", "retaliation_hand_loss_decline", "oath_hand_loss_apply", "oath_hand_loss_decline", "ganglie_discard", "divine_apply", "divine_decline", "fanjian_combined", "fanjian_suit", "fanjian_card"].includes(String(operation.step))
+        "daredevil_apply", "daredevil_decline", "retaliation_apply", "retaliation_decline", "retaliation_hand_loss_apply", "retaliation_hand_loss_decline", "oath_hand_loss_apply", "oath_hand_loss_decline", "ganglie_discard", "divine_apply", "divine_decline", "fanjian_combined", "fanjian_suit", "fanjian_card", "lust_attack"].includes(String(operation.step))
       || !uuid(operation.actorId) || !uuid(operation.seed) || !validCredentialHash(operation.tokenHash)
       || !safeCounter(operation.now) || !safeCounter(operation.expectedTurnSeat) || !safeCounter(operation.expectedTurnEpoch)
       || operation.expectedPhase !== "response"
@@ -1495,6 +1515,7 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
       || !text(operation.expectedPendingJson) || !text(operation.deckJson) || !text(operation.discardJson) || !isCanonicalRoomLogJson(operation.logJson) || !operation.logJson.length
       || ![operation.pendingJson, operation.causalEnvelopeJson].every(value => value === null || text(value))
       || stargazing && (!ids(operation.topIds) || !ids(operation.bottomIds))
+      || lust && !uuid(operation.targetCardKey)
       || fanjianKey && !(typeof operation.targetCardKey === "string" && /^hand:(0|[1-9][0-9]*)$/.test(operation.targetCardKey))
       || fanjianGuess && !["♥", "♦", "♣", "♠"].includes(String(operation.guess))
       || retaliation && !(uuid(operation.targetCardKey) || typeof operation.targetCardKey === "string" && /^hand:(0|[1-9][0-9]*)$/.test(operation.targetCardKey))
