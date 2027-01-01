@@ -6791,3 +6791,149 @@ registerProtectedRuntimeTest("FND-PORT-02D2B protected Sun Quan Equilibrium pays
   assert.ok(nextView.currentAction.triggerOptions.some(o => o.effectId === "sun_quan_zhiheng"));
   assert.deepEqual(inventory(), initial);
 });
+
+registerProtectedRuntimeTest("FND-PORT-04B2 protected lethal Dauntless rescues or defeats the ending player", {
+  timeout: 120_000,
+}, async () => {
+  for (const rescue of [true, false]) {
+    let room, roster;
+    // Deal real roles; the opening physical cards are bound to seats.
+    for (let attempt = 0; attempt < 48; attempt++) {
+      const created = await protectedRoomPost("create-protected-lobby", { hostName: "Lethal Dauntless" }, { localCanonical: true });
+      assert.equal(created.status, 201);
+      room = { code: created.data.room.code, token: created.data.token,
+        roomUuid: query(`SELECT id FROM rooms WHERE code=${quote(created.data.room.code)}`) };
+      assert.equal((await protectedRoomPost("add_test_players", { code: room.code, token: room.token, count: 3, name: "Dauntless" })).status, 200);
+      assert.equal((await protectedRoomPost("enable_test_room", { code: room.code, token: room.token })).status, 200);
+      const handsBySeat = {
+        0: ["ZhugeCrossbow", "Attack", "Attack", "Dismantle"],
+        1: ["Dismantle", "Dismantle", "Dismantle", "Dodge"],
+        2: ["Lightning", "Overindulgence", "YellowHoofedFlyingLightning", "Duel"],
+        3: ["Dodge", "Dodge", "Peach", "Peach"],
+      };
+      assert.equal((await protectedRoomPost("configure_test_hands", { code: room.code, token: room.token,
+        presetId: "custom", handsBySeat, expectedRevision: 0 })).status, 200);
+      assert.equal((await protectedRoomPost("start", { code: room.code, token: room.token })).status, 200);
+      roster = JSON.parse(query(`SELECT json_group_array(json_object('id',id,'seat',seat,'role',role))
+        FROM (SELECT * FROM players WHERE room_id=${quote(room.roomUuid)} AND seat>=0 ORDER BY seat)`));
+      if (roster[0].role === "Lord") break;
+    }
+    assert.equal(roster[0].role, "Lord", "the physical opening belongs to the Lord");
+    const [lord, ending, next, yue] = roster;
+    const heroes = ["zhao-yun", "sun-shangxiang", "guan-yu", "yue-jin"];
+    while (query(`SELECT status FROM rooms WHERE id=${quote(room.roomUuid)}`) === "heroes") {
+      const selector = JSON.parse(query(`SELECT json_object('id',id,'seat',seat,'options',json(hero_options_json))
+        FROM players WHERE room_id=${quote(room.roomUuid)} AND seat>=0 AND hero IS NULL
+        ORDER BY CASE WHEN role='Lord' THEN 0 ELSE 1 END,seat LIMIT 1`));
+      assert.ok(selector.options.some(hero => hero.id === heroes[selector.seat]), "the requested hero is offered");
+      assert.equal((await protectedRoomActAs("choose_hero", room, selector.id, { heroId: heroes[selector.seat] })).status, 200);
+    }
+    const readRoom = () => JSON.parse(query(`SELECT json_object('phase',phase,'status',status,'seat',turn_seat,'epoch',turn_epoch,
+      'pending',json(pending_json),'deck',json(deck_json),'discard',json(discard_json)) FROM rooms WHERE id=${quote(room.roomUuid)}`));
+    const player = id => JSON.parse(query(`SELECT json_object('hp',hp,'alive',alive,'hand',json(hand_json),
+      'equipment',json(equipment_json)) FROM players WHERE id=${quote(id)}`));
+    const physical = () => {
+      const r = readRoom();
+      const zones = JSON.parse(query(`SELECT json_group_array(json_object('hand',json(hand_json),
+        'judgement',json(judgement_json),'equipment',json(equipment_json))) FROM players WHERE room_id=${quote(room.roomUuid)}`));
+      const ids = [...r.deck, ...r.discard, ...zones.flatMap(p => [...p.hand, ...p.judgement, ...Object.values(p.equipment).filter(Boolean)])]
+        .map(c => c.id).sort();
+      assert.equal(new Set(ids).size, 108, "each Standard card occupies exactly one zone");
+      return ids;
+    };
+    const waitFor = async (predicate, label) => {
+      const until = Date.now() + 15_000;
+      let r;
+      do {
+        r = readRoom();
+        if (predicate(r)) return r;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      } while (Date.now() < until);
+      assert.fail(`${label}: phase=${r?.phase}, pending=${r?.pending?.kind ?? "none"}`);
+    };
+    const act = async (action, actor, values = {}) => {
+      const result = await protectedRoomActAs(action, room, actor.id, values);
+      assert.equal(result.status, 200, `protected ${action}`);
+    };
+    const card = (actor, kind) => {
+      const found = player(actor.id).hand.find(c => c.kind === kind);
+      assert.ok(found, `the real hand contains ${kind}`);
+      return found;
+    };
+    const dismantle = async (actor, target, zone, select) => {
+      await act("play_card", actor, { cardId: card(actor, "Dismantle").id, targetId: target.id });
+      await waitFor(r => r.pending?.kind === "negation_window", "real Dismantle Negation");
+      for (const voter of roster) await act("decline_response", voter);
+      await waitFor(r => r.pending?.kind === "target_card", "real Dismantle choice");
+      const selection = zone === "hand" ? { targetCardZone: "hand", targetCardIndex: select(player(target.id).hand) }
+        : { targetCardZone: "equipment", targetCardId: select };
+      await act("choose_target_card", actor, selection);
+      await waitFor(r => ["play", "play-struck"].includes(r.phase) && r.pending === null, "Dismantle resumes");
+    };
+    assert.equal(readRoom().seat, lord.seat);
+    await act("draw", lord);
+    await act("play_card", lord, { cardId: card(lord, "ZhugeCrossbow").id });
+    for (let i = 0; i < 2; i++) {
+      await act("play_card", lord, { cardId: card(lord, "Attack").id, targetId: ending.id });
+      await act("decline_response", ending);
+      await waitFor(r => ["play", "play-struck"].includes(r.phase) && r.pending === null, "Attack resumes");
+    }
+    assert.equal(player(ending.id).hp, 1);
+    await dismantle(lord, ending, "hand", hand => hand.findIndex(c => c.kind === "Dodge"));
+    await act("end_turn", lord);
+    await waitFor(r => r.phase === "response" && r.pending?.kind === "trigger"
+      && r.pending.event === "turn_end" && r.pending.actorId === yue.id, "Lord's Dauntless opportunity");
+    await act("decline_trigger", yue);
+    await waitFor(r => r.seat === ending.seat && r.phase === "draw" && r.pending === null, "ending player's turn");
+    await act("draw", ending);
+    // Spend real cards to make the ending hand legal without a Discard handoff.
+    for (let i = 0; i < 2; i++) await dismantle(ending, lord, "hand", () => 0);
+    const bow = Object.values(player(lord.id).equipment).find(c => c?.kind === "ZhugeCrossbow");
+    assert.ok(bow);
+    await dismantle(ending, lord, "equipment", bow.id);
+    await act("play_card", ending, { cardId: card(ending, "Attack").id, targetId: next.id });
+    await act("decline_response", next);
+    await waitFor(r => ["play", "play-struck"].includes(r.phase) && r.pending === null, "ending player's Attack resumes");
+    const turn = readRoom(), endingBefore = player(ending.id), identities = physical();
+    assert.equal(endingBefore.hp, 1);
+    assert.ok(endingBefore.hand.length <= endingBefore.hp);
+    assert.equal(Object.values(endingBefore.equipment).filter(Boolean).length, 0);
+    const cost = player(yue.id).hand.find(c => c.kind === "Dodge");
+    assert.ok(cost);
+    await act("end_turn", ending);
+    await waitFor(r => r.phase === "response" && r.pending?.kind === "trigger"
+      && r.pending.event === "turn_end" && r.pending.actorId === yue.id, "Dauntless turn-end choice");
+    const before = privateChoiceControl(room);
+    await act("trigger", yue, { providerId: "yue_jin_dauntless", cardId: cost.id });
+    const dying = await waitFor(r => r.phase === "dying" && r.pending?.kind === "shared_response_window", "real Dauntless dying window");
+    assert.equal(dying.pending.continuation.mode, "DYING_PEACH");
+    assert.equal(player(ending.id).hp, 0);
+    for (const voter of roster) {
+      if (rescue && voter.id === yue.id) await act("respond", voter, { providerId: "card", cardId: card(yue, "Peach").id });
+      else await act("skip_rescue", voter);
+    }
+    const done = await waitFor(r => r.status === "finished" || r.phase === "draw" && r.seat === next.seat && r.pending === null,
+      "original turn continues after rescue or defeat");
+    const result = player(ending.id);
+    assert.equal(result.hp, rescue ? 1 : 0);
+    assert.equal(result.alive, rescue ? 1 : 0);
+    assert.equal(done.epoch, turn.epoch + 1);
+    if (done.status !== "finished") assert.equal(done.seat, next.seat);
+    assert.equal(done.discard.filter(c => c.id === cost.id).length, 1);
+    assert.equal(physical().join("|") === identities.join("|"), true, "all physical cards remain in one zone");
+    const delta = 8 + (rescue ? 2 : 0);
+    const ackUntil = Date.now() + 15_000;
+    let after;
+    do {
+      after = privateChoiceControl(room);
+      if (Object.keys(before).every(key => after[key] === before[key] + delta)) break;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    } while (Date.now() < ackUntil);
+    assert.equal(after.s - before.s, delta, "each actual continuation commits once");
+    assert.equal(after.p - before.p, delta);
+    assert.equal(after.reserved - before.reserved, delta);
+    assert.equal(after.sealed - before.sealed, delta);
+    assert.equal(after.acked - before.acked, delta);
+    assert.equal((await protectedRoomActAs("trigger", room, yue.id, { providerId: "yue_jin_dauntless", cardId: cost.id })).status, 409);
+  }
+});

@@ -97,7 +97,7 @@ import { CanonicalPermitStore } from "./canonical/permit-store";
 import { executeRegisteredCanonicalOperation } from "./canonical/writer";
 import { createCanonicalPermitTransport, hasCanonicalDyingWindowOwner, hasCanonicalTriggerOriginOwner, hasCanonicalPanFengDefeatOwner } from "../../../worker/canonical-permits";
 import type { TriggerOrigin, TurnEndCostOrigin } from "../../../game/pending";
-import { readCanonicalDyingWindowEvidence, readCanonicalDyingWindow, isCanonicalGanglieDying } from "./canonical/operations/dying";
+import { readCanonicalDyingWindowEvidence, readCanonicalDyingWindow, isCanonicalGanglieDying, isCanonicalTurnEndDying } from "./canonical/operations/dying";
 import { isCanonicalSelfSacrificeDying, readCanonicalSelfSacrificeDraw } from "./canonical/operations/self-sacrifice";
 import { canonicalPanFengDefeat, readCanonicalPanFengDefeat } from "./canonical/operations/pan-feng-defeat";
 import type { PublicPanFengDefeat } from "../../../game/pan-feng-defeat";
@@ -6973,6 +6973,11 @@ export function buildCanonicalTurnReaction(snapshot: CanonicalSnapshot, command:
       const post = damageSufferedTriggerOptions(actor as PlayerRow, { ...ending, hp }, amount, undefined, [], [], [], "other", undefined, skills, false, []);
       if (!hasEquipment && (ending.hp === null || amount !== 1 || hp !== ending.hp - 1 || damageTriggerOptions(actor as PlayerRow, ending).length
         || post.some(o => !["sima_yi_fankui", "guo_jia_legacy"].includes(o.effectId)))) return null;
+      // The timed Discard handoff needs a separate durable death owner.
+      // Reject unsupported post-damage choices after a one-HP rescue too.
+      if (!hasEquipment && isDying(hp) && (continuation.discardHandoff
+        || damageSufferedTriggerOptions(actor as PlayerRow, { ...ending, hp: 1 }, amount, undefined,
+          [], [], [], "other", undefined, skills, false, []).length)) return null;
       const materials = publicCardMaterials([cost], [{ playerId: actor.id, hand, equipment: equipmentCards(actor as PlayerRow) }], "DISCARD");
       if (!materials) return null;
       log = addCardGroupEventWithPublicEffect(log, actor.name, [cost], "discard", actor.name, {
@@ -9321,6 +9326,8 @@ export function buildCanonicalDying(snapshot: CanonicalSnapshot, command: DyingC
   };
   let pendingJson: string | null = room.pending_json;
   const resumeOrDefeat = (dying: DyingPending, currentRows: PlayerRow[]) => {
+    if (dying.resumeTrigger?.resumeTurnEnd
+      && (dying.resumeTrigger.resumeTurnEnd.discardHandoff || !isCanonicalTurnEndDying(snapshot, dying))) return false;
     const target = currentRows.find(p => p.id === dying.targetId);
     if (!target) return false;
     const virtual: CanonicalSnapshot = { ...snapshot, players: currentRows,
@@ -9642,6 +9649,8 @@ export function buildCanonicalDying(snapshot: CanonicalSnapshot, command: DyingC
     } else return null;
   } else return null;
   function resumeDying(dying: DyingPending) {
+    if (dying.resumeTrigger?.resumeTurnEnd
+      && (dying.resumeTrigger.resumeTurnEnd.discardHandoff || !isCanonicalTurnEndDying(snapshot, dying))) return false;
     if (dying.resumeEffect && !isCanonicalSelfSacrificeDying(snapshot, dying)) return false;
     const target = rows.find(p => p.id === dying.targetId);
     if (!target || target.hp === null || !target.alive) return false;
