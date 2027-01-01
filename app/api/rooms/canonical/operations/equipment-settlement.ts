@@ -117,7 +117,8 @@ export function readRetirableCanonicalEquipment(snapshot: CanonicalSnapshot, act
   const c = protocol.control;
   if (c.sealed_through !== c.acked_through) return false;
   if (permit ? permit.roomUuid !== room.id || permit.operationKind !== "f1.w05.play"
-    || permit.sequence !== c.acked_through + 1 || c.reserved_high !== permit.sequence
+    || permit.sequence !== c.acked_through + 1
+    || (c.reserved_high !== permit.sequence - 1 && c.reserved_high !== permit.sequence)
     : c.reserved_high !== c.acked_through) return false;
   const actor = players.find(p => p.id === actorId && p.seat === room.turn_seat && p.alive === 1 && p.hero === "sun-quan");
   if (!actor || !room.log_json) return false;
