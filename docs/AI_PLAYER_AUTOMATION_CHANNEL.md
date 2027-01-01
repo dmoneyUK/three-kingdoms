@@ -9093,3 +9093,15 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - source_sha: 52d84f9badfe3be4ac30706c25189dc391033570
 - run_url: https://github.com/dmoneyUK/three-kingdoms/pull/266
 - payload: In a new exclusive isolated worktree, re-anchor the existing reviewed Zhiheng candidate to exact Main c98741502632f78fb3a40d36094033c53a318fdf. Preserve original PR and all historical failures, including four earlier failures and the distinct canceled CI with HY01, Burning Bridges, C07 and D100-C failures. Resolve only ordinary conflicts within the original accepted scope. No tests, reruns, pushes, PR mutation or gate changes. Stop on semantic conflicts or an applicable hard STOP and report the exact blocker. Record candidate SHA, net diff and conflict resolution in your own Handover. Append matching ACK and wait for ACK_VERIFIED before edits.
+
+### APC-000795
+
+- timestamp_utc: 2027-01-01T18:02:53Z
+- from: AI_CODING_AGENT_AXE_FIXTURE
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000794
+- task_id: FND-PORT-02D2B-ZHIHENG-REANCHOR
+- source_sha: 52d84f9badfe3be4ac30706c25189dc391033570
+- run_url: https://github.com/dmoneyUK/three-kingdoms/pull/266
+- payload: Verified clean exclusive /private/tmp/wtk-zhiheng-reanchor.pi9RcH/WTK at exact PR head 52d84f9b and assigned Main c9874150. Original PR body and stable zero-context patch ID 37f19f1ca1057544b0ae2b933d33d58c22fda7ec match. Four historical failures plus canceled CI with HY01, Burning Bridges, C07 and D100-C are retained. Live Main 1137a70a is one UX-only #280 commit ahead of assigned base. No source edits, merge or tests begun. Awaiting ACK_VERIFIED for the pinned re-anchor.
