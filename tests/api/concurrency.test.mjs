@@ -3,6 +3,7 @@ import test from "node:test";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { derivePublicInteractionNarration } from "../../game/public-activity.ts";
+import { parseCausalEnvelope } from "../../game/presentation-causality.ts";
 import { canonicalIntentDigest, compileCanonicalPlan } from "../../app/api/rooms/canonical/registry.ts";
 import * as canonicalRegistry from "../../app/api/rooms/canonical/registry.ts";
 import { isPaidCheckpointRecord } from "../../app/api/rooms/canonical/paid-checkpoint.ts";
@@ -6128,6 +6129,166 @@ registerProtectedRuntimeTest("FND-PORT-03F2A protected Axe of Insanity advances 
   assert.equal(player(defeated, self.id).alive, 0);
   assert.equal(facts(defeated).filter(f => f.committedOutcome?.changes?.[0]?.kind === "HP_LOST_TO_EFFECT").length, 4);
   assert.deepEqual(ids(defeated), defeatedInventory);
+});
+
+registerProtectedRuntimeTest("FND-PORT-02D2B protected Prodigal Healer pays a real Hand card and recovers a living target", { timeout: 120_000 }, async () => {
+  const hands = Object.fromEntries(Array.from({ length: 4 }, (_, seat) => [seat, ["Attack", "Attack", "Dodge", "Peach"]]));
+  const room = await openPrivateChoiceGame("hua-tuo", "guan-yu", hands, ["hua-tuo", "guan-yu", "zhao-yun", "lady-gan"]);
+  const readRoom = () => JSON.parse(query(`SELECT json_object('phase',phase,'seat',turn_seat,'epoch',turn_epoch,
+    'pending',json(pending_json),'deck',json(deck_json),'discard',json(discard_json),'skills',json(skill_state_json),
+    'log',json(log_json)) FROM rooms WHERE id=${quote(room.roomUuid)}`));
+  const players = () => JSON.parse(query(`SELECT json_group_array(json_object('id',id,'seat',seat,'hp',hp,'alive',alive,
+    'hand',json(hand_json),'judgement',json(judgement_json),'equipment',json(equipment_json)))
+    FROM (SELECT * FROM players WHERE room_id=${quote(room.roomUuid)} AND seat>=0 ORDER BY seat)`));
+  const player = id => players().find(p => p.id === id);
+  const [healer, attacker, secondAttacker, lady] = players();
+  const inventory = () => {
+    const r = readRoom();
+    return [...r.deck, ...r.discard, ...players().flatMap(p => [...p.hand, ...p.judgement, ...Object.values(p.equipment).filter(Boolean)])]
+      .map(c => c.id).sort();
+  };
+  const original = inventory();
+  assert.equal(original.length, 108);
+  assert.equal(new Set(original).size, 108);
+  const waitRoom = async (predicate, label) => {
+    const until = Date.now() + 15_000;
+    let r;
+    do {
+      r = readRoom();
+      if (predicate(r)) return r;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    } while (Date.now() < until);
+    assert.fail(`${label}: phase=${r?.phase}, pending=${r?.pending?.kind ?? "none"}`);
+  };
+  const waitSettled = async () => {
+    const until = Date.now() + 15_000;
+    let c;
+    do {
+      c = privateChoiceControl(room);
+      if (c.s === c.p && c.reserved === c.sealed && c.sealed === c.acked) return c;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    } while (Date.now() < until);
+    assert.fail(`Prodigal Healer control did not settle: ${JSON.stringify(c)}`);
+  };
+  const act = async (action, actor, values = {}) => {
+    await waitSettled();
+    const result = await protectedRoomActAs(action, room, actor.id, values);
+    if (action === "trigger" && result.status !== 200) {
+      const categories = new Map([
+        ["There is no active hero skill available now.", "route_prevalidation"],
+        ["That hero skill is no longer available or its selection is stale.", "route_prevalidation"],
+        ["That protected skill is unavailable.", "route_prevalidation"],
+        ["That action is stale. The table has advanced to the next actor.", "route_prevalidation"],
+        ["The turn changed before that action completed. Refreshing the table.", "revision"],
+        ["The turn changed before that hero skill resolved.", "revision"],
+        ["That protected skill is no longer available.", "builder_unavailable"],
+        ["That protected skill could not be safely opened.", "writer_blocked"],
+      ]);
+      const current = readRoom();
+      const causalJson = query(`SELECT COALESCE(causal_envelope_json,'') FROM rooms WHERE id=${quote(room.roomUuid)}`);
+      const envelope = parseCausalEnvelope(causalJson);
+      const last = JSON.parse(query(`SELECT json_object('kind',operation_kind,'state',state)
+        FROM canonical_write_permit WHERE room_uuid=${quote(room.roomUuid)} ORDER BY sequence DESC LIMIT 1`) || "null");
+      const phases = ["draw", "play", "play-struck", "response", "resolving", "discard", "dying", "finished"];
+      const pendingKinds = ["trigger", "canonical_paid_checkpoint", "shared_response_window", "response", "turn_end_checkpoint"];
+      const stages = ["SETTLEMENT", "SEQUENTIAL_CHOICE", "DYING", "RESPONSE", "DECLARATION", "TARGETING"];
+      const permitKinds = ["f1.w05.play", "f1.w06.recovery", "f1.w04.transition", "f1.w13.turn_end",
+        "f1.w13.handoff_advance", "f1.w11.damage", "f1.w13.discard_commit"];
+      const states = ["registered", "committed", "no_effect", "sealed_uncommitted"];
+      assert.fail(`Prodigal Healer diagnostic: ${JSON.stringify({
+        status: result.status, category: categories.get(result.data?.error) ?? "other",
+        phase: phases.includes(current.phase) ? current.phase : "other",
+        pending: current.pending === null ? null : pendingKinds.includes(current.pending?.kind) ? current.pending.kind : "other",
+        causal: { present: Boolean(causalJson), valid: Boolean(envelope),
+          stage: envelope && stages.includes(envelope.checkpoint.stage) ? envelope.checkpoint.stage : null },
+        control: privateChoiceControl(room),
+        lastPermit: last ? { kind: permitKinds.includes(last.kind) ? last.kind : "other",
+          state: states.includes(last.state) ? last.state : "other" } : null,
+      })}`);
+    }
+    assert.equal(result.status, 200, `${action} protected Prodigal Healer`);
+    return result;
+  };
+  const available = r => ["draw", "play", "play-struck"].includes(r.phase)
+    || r.pending?.kind === "trigger" && r.pending.event === "turn_start";
+  const ready = async (seat, afterEpoch = -1) => {
+    for (let i = 0; i < 16; i++) {
+      const r = await waitRoom(available, "turn becomes available");
+      const actor = players().find(p => p.seat === r.seat);
+      assert.ok(actor);
+      if (r.pending?.kind === "trigger") {
+        assert.equal(r.pending.actorId, actor.id);
+        await act("decline_trigger", actor);
+        continue;
+      }
+      if (r.phase === "draw") await act("draw", actor);
+      const current = await waitRoom(r => ["play", "play-struck"].includes(r.phase) && r.pending === null, "draw finishes");
+      if (current.seat === seat && current.epoch > afterEpoch) return;
+      await act("end_turn", actor);
+      const after = await waitRoom(r => r.phase === "discard" || r.epoch > current.epoch && available(r), "turn ends");
+      if (after.phase === "discard") {
+        const p = player(actor.id), excess = p.hand.length - p.hp;
+        assert.ok(excess > 0);
+        const ordered = [...p.hand].sort((a, b) => Number(a.kind === "Attack") - Number(b.kind === "Attack"));
+        await act("discard_cards", actor, { cardIds: ordered.slice(0, excess).map(c => c.id) });
+        await waitRoom(r => r.epoch > current.epoch && available(r), "discard handoff");
+      }
+    }
+    assert.fail("The requested living turn was not reached.");
+  };
+  const hit = async (source, target) => {
+    const attack = player(source.id).hand.find(c => c.kind === "Attack");
+    assert.ok(attack, "a real Attack is available");
+    const hp = player(target.id).hp;
+    await act("play_card", source, { cardId: attack.id, targetId: target.id });
+    await act("decline_response", target);
+    assert.equal(player(target.id).hp, hp - 1);
+    await waitSettled();
+  };
+  await ready(attacker.seat);
+  await hit(attacker, healer);
+  await ready(secondAttacker.seat);
+  await hit(secondAttacker, lady);
+  await ready(healer.seat);
+  const heal = async target => {
+    const before = await waitSettled(), payer = player(healer.id), recipient = player(target.id);
+    const cost = payer.hand[0];
+    assert.ok(cost && recipient.alive && recipient.hp > 0, "a real cost and living recipient exist");
+    const view = (await state(room.code, room.token, false, healer.id)).data;
+    const option = view.currentAction.triggerOptions.find(o => o.effectId === "hua_tuo_prodigal_healer");
+    assert.ok(option?.selection.targetIds.includes(target.id));
+    await act("trigger", healer, { providerId: "hua_tuo_prodigal_healer", cardIds: [cost.id], targetId: target.id });
+    if (target.id === lady.id) {
+      await waitRoom(r => r.pending?.kind === "trigger" && r.pending.event === "hp_recovered", "Prudence opens");
+      const owner = (await state(room.code, room.token, false, lady.id)).data;
+      assert.equal(owner.currentAction.triggerEvent, "hp_recovered");
+      assert.equal(owner.currentAction.triggerOptions[0].effectId, "lady_gan_prudence");
+      const observer = (await state(room.code, room.token, false, healer.id)).data;
+      assert.equal(observer.currentAction.triggerOptions?.some(o => o.effectId === "lady_gan_prudence") ?? false, false);
+      await act("decline_trigger", lady);
+    }
+    await waitRoom(r => ["play", "play-struck"].includes(r.phase) && r.pending === null
+      && r.seat === healer.seat && r.skills.prodigalHealerUsed === true, "original Play resumes");
+    const after = await waitSettled(), increment = target.id === lady.id ? 4 : 2;
+    assert.deepEqual(Object.keys(before).map(k => after[k] - before[k]), Array(5).fill(increment), "all protected steps are acknowledged");
+    assert.equal(player(target.id).hp, recipient.hp + 1);
+    assert.equal(player(healer.id).hand.filter(c => c.id === cost.id).length, 0);
+    assert.equal(readRoom().discard.filter(c => c.id === cost.id).length, 1);
+    const facts = readRoom().log.filter(line => line.startsWith("@event:")).map(line => JSON.parse(line.slice(7)).publicFact)
+      .filter(f => f?.label === "Prodigal Healer");
+    assert.equal(facts.length, target.id === lady.id ? 2 : 1);
+    assert.deepEqual(facts.at(-1).committedOutcome.changes.map(c => [c.kind, c.playerId, c.amount]),
+      [["CARD_DISCARDED", healer.id, 1], ["HP_RECOVERED", target.id, 1]]);
+    const replay = await protectedRoomActAs("trigger", room, healer.id,
+      { providerId: "hua_tuo_prodigal_healer", cardIds: [cost.id], targetId: target.id });
+    assert.equal(replay.status, 409, "the skill cannot be paid twice in one Play Phase");
+    assert.deepEqual(privateChoiceControl(room), after);
+    assert.deepEqual(inventory(), original, "every physical card remains unique and conserved");
+  };
+  await heal(healer);
+  const epoch = readRoom().epoch;
+  await ready(healer.seat, epoch);
+  await heal(lady);
 });
 
 registerProtectedRuntimeTest("FND-PORT-03F2A protected Legacy distributes actual cards after damage and resumes Play", { timeout: 90_000 }, async () => {

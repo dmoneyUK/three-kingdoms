@@ -5429,6 +5429,85 @@ function isCanonicalRetaliationHandLoss(log: string[], actorId: string, lostCard
   });
 }
 
+/** Pay the actual Hand card and heal once, then let the protected recovery
+ * checkpoint process the recipient's triggers before the payer's hand loss. */
+export function buildCanonicalProdigalHealer(snapshot: CanonicalSnapshot, actorId: string, tokenHash: string,
+  targetId: string, cardId: string, actionRevision: string, seed: string, now: number): import("./canonical/contracts").CanonicalProdigalHealerInput | null {
+  const { room, protocol } = snapshot;
+  const log = parse<string[]>(room.log_json, []);
+  if (protocol.kind !== "protected" || protocol.control.lifecycle !== "active" || protocol.control.scheduler_initialized !== 1
+    || room.status !== "playing" || room.write_protocol !== 1 || !["play", "play-struck"].includes(room.phase ?? "")
+    || room.pending_json !== null || room.causal_envelope_json !== null || room.turn_seat === null
+    || snapshot.work.length || snapshot.scheduler || snapshot.scratchCount || snapshot.submissions.length
+    || room.shared_response_commit_id || !judgementRosterIsHumanOrControlledTest(snapshot)
+    || !/^[0-9a-f]{64}$/.test(tokenHash) || !actionRevision || actionRevision.length > 512
+    || !Number.isSafeInteger(now) || now < 0 || !harvestStepIdsAvailable(log, seed, 5)
+    || !judgementCardLocations(snapshot)) return null;
+  const players = snapshot.players as PlayerRow[];
+  const actor = players.find(p => p.id === actorId && p.alive === 1 && p.token_hash === tokenHash && p.seat === room.turn_seat);
+  const target = players.find(p => p.id === targetId && p.alive === 1);
+  if (!actor || actor.hero !== "hua-tuo" || !target || !Number.isSafeInteger(target.hp)
+    || !Number.isSafeInteger(target.max_hp) || target.hp! <= 0 || target.hp! >= target.max_hp!) return null;
+  const hand = parse<Card[]>(actor.hand_json, []), card = hand.find(c => c.id === cardId);
+  if (!card || hand.filter(c => c.id === cardId).length !== 1) return null;
+  const state = parse<KingSkillState>(room.skill_state_json, {});
+  const execution = resolveActiveHeroSkill("hua_tuo_prodigal_healer", {
+    playerId: actor.id, hero: actor.hero, role: actor.role, hand, equipment: equipmentCards(actor),
+    livingTargetIds: players.filter(p => p.alive && p.id !== actor.id).map(p => p.id),
+    injuredLivingTargetIds: players.filter(p => p.alive && (p.hp ?? 0) < (p.max_hp ?? 0)).map(p => p.id), skillState: state,
+  }, { cardIds: [cardId], targetId });
+  if (execution?.outcome.kind !== "prodigal_healer" || execution.outcome.sourceId !== actor.id
+    || execution.outcome.targetId !== target.id || execution.outcome.cardIds[0] !== card.id) return null;
+  const materials = publicCardMaterials([card], [{ playerId: actor.id, hand, equipment: equipmentCards(actor) }], "DISCARD");
+  const discarded = committedDiscardChangesFromZones(actor.id, [card], hand, equipmentCards(actor));
+  if (!materials || !discarded) return null;
+  const nextHand = hand.filter(c => c.id !== card.id);
+  const discard = [...parse<Card[]>(room.discard_json, []), card];
+  const hp = applyRecovery(target.hp!, recoveredAmount(target.hp!, target.max_hp!, 1), target.max_hp!);
+  if (hp !== target.hp! + 1) return null;
+  const targetHand = target.id === actor.id ? nextHand : parse<Card[]>(target.hand_json, []);
+  const effects = getTriggeredEffects({ event: "hp_recovered", sourceId: actor.id,
+    sourceEquipment: equipmentCards(target), sourceHand: targetHand,
+    targetIds: players.filter(p => p.alive && p.id !== target.id).map(p => p.id),
+    playerId: target.id, hero: target.hero, amountRecovered: 1, recoveryReason: "prodigal_healer" });
+  if (effects.some(effect => effect.effectId !== "lady_gan_prudence")) return null;
+  const id = (n: number) => harvestStepId(seed, n);
+  const frame = createCausalFrame({ frameId: id(1), stage: "SETTLEMENT",
+    origin: { originSourceId: actor.id, originEffect: "Prodigal Healer", originalTargetIds: [target.id] },
+    current: { currentSourceId: actor.id, currentEffect: "Prodigal Healer", currentTargetIds: [target.id], resolvingPlayerId: actor.id } });
+  const envelope = createCausalEnvelope({ interactionId: id(2), frames: [frame], activeFrameId: id(1),
+    checkpoint: { checkpointId: id(3), frameId: id(1), stage: "SETTLEMENT" } });
+  const causal = contextFor(envelope);
+  let nextLog = addCardGroupEventWithPublicEffect(log, actor.name, [card], "discard", actor.name, {
+    effectId: "hua_tuo_prodigal_healer", effectClass: "COST", activationOwnerId: actor.id, materials,
+    source: { kind: "skill", label: "Prodigal Healer", providerId: "hua_tuo_prodigal_healer" },
+    targetId: target.id, outcome: "RECOVERY_APPLIED",
+  }, undefined, undefined, id(4)).log;
+  const fact = withCommittedPublicOutcome(publicFactFor(causal, "SKILL_USED", {
+    rootEventId: id(4), actorId: actor.id, affectedPlayerIds: [target.id], label: "Prodigal Healer", effect: { kind: "skill_use" },
+  }, envelope), { source: { kind: "skill", label: "Prodigal Healer" }, outcomeLabel: "recovered 1 HP",
+    changes: [...discarded, { kind: "HP_RECOVERED", playerId: target.id, amount: 1 }] });
+  if (!fact?.committedIdentity || !fact.committedOutcome) return null;
+  nextLog = addLogWithId(nextLog, `${actor.name} uses Prodigal Healer on ${target.name}; they recover 1 HP.`, undefined,
+    { actorId: actor.id, importance: "essential", publicFact: fact }, id(5)).log;
+  const checkpoint: PaidCheckpoint = { kind: "canonical_paid_checkpoint", version: 1, id: id(3), roomUuid: room.id,
+    turnEpoch: room.turn_epoch, turnSeat: room.turn_seat, rootEventId: id(4), paidEventId: id(4), stage: "recovery",
+    task: { records: [{ playerId: target.id, sourceId: actor.id, amountRecovered: 1, reason: "prodigal_healer",
+      publicOutcomeEventId: id(5), causal }], resolvedEffectIds: [],
+      resume: { kind: "phase", phase: room.phase!, playerId: actor.id, handLoss: { playerId: actor.id, beforeHand: hand } } } };
+  const pendingJson = JSON.stringify(checkpoint), logJson = JSON.stringify(nextLog), discardJson = JSON.stringify(discard);
+  const handJson = JSON.stringify(nextHand), causalEnvelopeJson = JSON.stringify(envelope);
+  const projected: CanonicalSnapshot = { ...snapshot, room: { ...room, phase: "resolving", pending_json: pendingJson,
+    log_json: logJson, discard_json: discardJson, causal_envelope_json: causalEnvelopeJson },
+    players: players.map(p => p.id === actor.id || p.id === target.id ? { ...p,
+      ...(p.id === actor.id ? { hand_json: handJson } : {}), ...(p.id === target.id ? { hp } : {}) } : p) };
+  if (!readCanonicalRecovery(projected)) return null;
+  return { kind: "w05_prodigal_healer", actorId: actor.id, targetId: target.id, cardId, tokenHash, actionRevision, seed,
+    expectedTurnSeat: actor.seat, expectedTurnEpoch: room.turn_epoch, expectedPhase: room.phase!, expectedPendingJson: null,
+    observedAtMs: now, phase: "resolving", pendingJson, logJson, handJson, discardJson, hp, causalEnvelopeJson,
+    skillStateJson: JSON.stringify({ ...state, turnPlayerId: actor.id, prodigalHealerUsed: true }) };
+}
+
 /** Open Fanjian only from the actor's actual legal Play action. */
 /** Self Sacrifice pays HP once in W05. The draw is a separate, proved continuation,
  * including when a real Peach first has to save the payer. */
@@ -8317,6 +8396,90 @@ function canonicalVictoryLog(log: string[], outcome: NonNullable<ReturnType<type
   return log.some(entry => entry.includes(line)) ? log : addLogWithId(log, line, undefined, undefined, eventId).log;
 }
 
+/** Retire only the completed Prodigal settlement owned by this recovery.
+ * The cost may have been reshuffled or drawn since payment, so the original
+ * Hand and committed public cost event establish its movement. */
+function isCompletedCanonicalProdigalRecovery(snapshot: CanonicalSnapshot,
+  checkpoint: NonNullable<ReturnType<typeof readCanonicalRecovery>>): boolean {
+  const { room, players } = snapshot;
+  const current = readCanonicalRecovery(snapshot);
+  const resume = checkpoint.task.resume;
+  if (!current || current.id !== checkpoint.id || !checkpoint.rootEventId
+    || checkpoint.rootEventId !== checkpoint.paidEventId || resume.kind !== "phase"
+    || !["play", "play-struck"].includes(resume.phase) || !resume.playerId || !resume.handLoss
+    || resume.handLoss.playerId !== resume.playerId || checkpoint.task.records.length > 1
+    || checkpoint.task.resolvedEffectIds.length > 1
+    || checkpoint.task.resolvedEffectIds.some(id => id !== "lady_gan_prudence")) return false;
+  const actor = players.find(p => p.id === resume.playerId && p.seat === room.turn_seat
+    && p.alive === 1 && p.hero === "hua-tuo");
+  const before = resume.handLoss.beforeHand;
+  const state = parse<KingSkillState>(room.skill_state_json, {});
+  const envelope = parseCausalEnvelope(room.causal_envelope_json);
+  if (!actor || state.turnPlayerId !== actor.id || state.prodigalHealerUsed !== true
+    || !before.length || new Set(before.map(card => card.id)).size !== before.length
+    || !envelope || envelope.frames.length !== 1 || envelope.activeFrameId !== envelope.checkpoint.frameId
+    || envelope.checkpoint.stage !== "SETTLEMENT") return false;
+  const frame = envelope.frames[0]!;
+  const targets = frame.origin.originalTargetIds;
+  if (frame.frameId !== envelope.activeFrameId || frame.parentFrameId || frame.origin.originRef
+    || frame.stage !== "SETTLEMENT" || frame.origin.originSourceId !== actor.id
+    || frame.origin.originEffect !== "Prodigal Healer" || targets.length !== 1
+    || frame.current.currentSourceId !== actor.id || frame.current.currentEffect !== "Prodigal Healer"
+    || frame.current.currentTargetIds.length !== 1 || frame.current.currentTargetIds[0] !== targets[0]
+    || frame.current.resolvingPlayerId !== actor.id) return false;
+  const target = players.find(p => p.id === targets[0] && p.alive === 1);
+  if (!target || checkpoint.task.resolvedEffectIds.length && target.hero !== "lady-gan") return false;
+  const events = gameTimeline(parse<string[]>(room.log_json, []));
+  const roots = events.filter(event => event.id === checkpoint.rootEventId);
+  const outcomes = events.filter(event => {
+    const fact = record(event.publicFact);
+    return fact?.rootEventId === checkpoint.rootEventId && fact.category === "SKILL_USED";
+  });
+  if (roots.length !== 1 || outcomes.length !== 1) return false;
+  const root = roots[0]!, outcome = outcomes[0]!;
+  const effects = root.publicCardEffects;
+  const cards = root.cards;
+  if (root.type !== "cards" || root.action !== "discard" || root.presentation === false
+    || typeof root.privateToPlayerId === "string" || root.player !== actor.name || root.target !== actor.name
+    || typeof root.resolutionId !== "string" || !root.resolutionId || !Array.isArray(cards) || cards.length !== 1
+    || !Array.isArray(effects) || effects.length !== 1 || outcome.type !== "message"
+    || outcome.presentation === false || typeof outcome.privateToPlayerId === "string"
+    || outcome.actorId !== actor.id || outcome.resolutionId !== root.resolutionId) return false;
+  const cost = record(cards[0]), proof = record(effects[0]), source = record(proof?.source);
+  const materials = proof?.materials;
+  const material = Array.isArray(materials) && materials.length === 1 ? record(materials[0]) : null;
+  const original = before.filter(card => card.id === cost?.id);
+  if (!cost || original.length !== 1 || JSON.stringify(original[0]) !== JSON.stringify(cost)
+    || proof?.semantics !== "PROVEN" || proof.eventId !== root.id
+    || proof.effectId !== "hua_tuo_prodigal_healer" || proof.effectClass !== "COST"
+    || proof.activationOwnerId !== actor.id || proof.targetId !== target.id || proof.outcome !== "RECOVERY_APPLIED"
+    || source?.kind !== "skill" || source.label !== "Prodigal Healer" || source.providerId !== "hua_tuo_prodigal_healer"
+    || material?.cardId !== cost.id || material.ownerId !== actor.id || material.fromZone !== "HAND"
+    || material.toZone !== "DISCARD") return false;
+  const fact = record(outcome.publicFact), identity = record(fact?.committedIdentity);
+  const effect = record(fact?.effect);
+  if (fact?.semantics !== "PROVEN" || fact.visibility !== "PUBLIC" || fact.category !== "SKILL_USED"
+    || fact.actorId !== actor.id || fact.label !== "Prodigal Healer" || effect?.kind !== "skill_use"
+    || !Array.isArray(fact.affectedPlayerIds) || fact.affectedPlayerIds.length !== 1 || fact.affectedPlayerIds[0] !== target.id
+    || fact.interactionId !== envelope.interactionId || fact.frameId !== frame.frameId || fact.parentFrameId != null
+    || identity?.interactionId !== envelope.interactionId || identity.rootFrameId !== frame.frameId
+    || identity.checkpointId !== envelope.checkpoint.checkpointId
+    || identity.presentationRevision !== envelope.presentationRevision) return false;
+  const committed = validateCommittedPublicOutcomeDraft(fact.committedOutcome, {
+    actorId: actor.id, affectedPlayerIds: [target.id], publicLabels: ["Prodigal Healer"],
+  });
+  if (!committed || committed.source.kind !== "skill" || committed.source.label !== "Prodigal Healer"
+    || committed.changes.length !== 2) return false;
+  const [discarded, recovered] = committed.changes;
+  if (discarded?.kind !== "CARD_DISCARDED" || discarded.playerId !== actor.id || discarded.amount !== 1
+    || discarded.fromZone !== "HAND" || discarded.toZone !== "DISCARD"
+    || recovered?.kind !== "HP_RECOVERED" || recovered.playerId !== target.id || recovered.amount !== 1) return false;
+  return checkpoint.task.records.every(item => item.reason === "prodigal_healer" && item.sourceId === actor.id
+    && item.playerId === target.id && item.amountRecovered === 1 && item.publicOutcomeEventId === outcome.id
+    && item.causal?.interactionId === envelope.interactionId && item.causal.frameId === frame.frameId
+    && !item.causal.parentFrameId);
+}
+
 type RecoveryCommand = Pick<CanonicalRecoveryInput, "kind" | "stage" | "actorId" | "tokenHash" | "actionRevision" | "seed" | "now" | "effectId" | "targetId">;
 
 /** Recompute a paid recovery from the actual checkpoint and physical zones.
@@ -8343,7 +8506,7 @@ export function buildCanonicalRecovery(snapshot: CanonicalSnapshot, command: Rec
   const id = (index: number) => deriveCanonicalDefeatId(command.seed, index)!;
   let log = [...originalLog], deck = parse<Card[]>(room.deck_json, []), discard = parse<Card[]>(room.discard_json, []);
   let phase = room.phase, pendingJson: string | null = room.pending_json;
-  const causalEnvelopeJson = room.causal_envelope_json;
+  let causalEnvelopeJson = room.causal_envelope_json;
   const changes: CanonicalRecoveryInput["playerChanges"][number][] = [];
   const note = (message: string, n: number) => { log = addLogWithId(log, message, undefined, undefined, id(n)).log; };
   const nextCheckpoint = (records: RecoveryRecord[], resolvedEffectIds: string[]): PaidCheckpoint => ({
@@ -8383,6 +8546,8 @@ export function buildCanonicalRecovery(snapshot: CanonicalSnapshot, command: Rec
             log = loss.log; phase = "response"; pendingJson = suspended;
           }
         }
+        if (pendingJson === null && (phase === "play" || phase === "play-struck")
+          && isCompletedCanonicalProdigalRecovery(snapshot, checkpoint)) causalEnvelopeJson = null;
       } else if (resume.kind === "dying") {
         const next: PaidCheckpoint = { ...checkpoint, id: id(12), stage: "dying_resume", task: { pending: resume.pending } };
         if (resume.handLoss) {
@@ -19251,6 +19416,20 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
           (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO, room.id, room.code, input);
         return result.kind === "committed" ? json({ room: await roomState(code, token) })
           : json({ error: "That protected skill could not be safely committed.", stale: result.status === 409 }, result.status);
+      }
+      if (liveRoom.write_protocol === 1 && execution.outcome.kind === "prodigal_healer") {
+        if (internalBot || botContext || !liveMe.token_hash || execution.outcome.cardIds.length !== 1)
+          return json({ error: "That protected skill is unavailable." }, 409);
+        const revision = await actionRevisionFor(liveRoom, livePlayers, liveMe.id);
+        if (revision !== expectedRevision) return json({ error: "The turn changed before that hero skill resolved.", stale: true }, 409);
+        const read = await readCanonicalSnapshot(env.DB, room.id, room.code);
+        const input = read.kind === "snapshot" ? buildCanonicalProdigalHealer(read.snapshot, liveMe.id, liveMe.token_hash,
+          execution.outcome.targetId, execution.outcome.cardIds[0]!, revision, crypto.randomUUID(), Date.now()) : null;
+        if (!input) return json({ error: "That protected skill is no longer available.", stale: true }, 409);
+        const result = await executeCanonicalPlayTransition(env.DB,
+          (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO, room.id, room.code, input);
+        return result.kind === "committed" ? json({ room: await roomState(code, token) })
+          : json({ error: "That protected skill could not be safely opened.", stale: result.status === 409 }, result.status);
       }
       if (liveRoom.write_protocol === 1 && execution.outcome.kind === "lose_draw") {
         if (internalBot || botContext || !liveMe.token_hash || execution.outcome.sourceId !== liveMe.id
