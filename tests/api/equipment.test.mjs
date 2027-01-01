@@ -1613,9 +1613,27 @@ function protectedCardCount(roomId, cardId, zone) {
   throw new Error("unsupported W05 physical zone");
 }
 
-async function enterProtectedPlayPhase(game, actorId) {
-  const draw = await requestOnce("draw", { code: game.code, token: game.tokensByPlayer.get(actorId) });
-  assert.equal(draw.status, 200, protectedDiagnostic("protected Draw Phase", draw));
+function protectedDrawFailureEvidence(draw) {
+  const raw = draw.data?.localDrawExceptionEvidence ?? draw.data?.localDrawEvidence;
+  const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
+  const fixed = (v, values) => v == null ? null : values.includes(v) ? v : "other";
+  return raw ? {
+    stage: fixed(raw.stage, ["entry", "session", "draw_prepare", "draw_commit", "post_commit", "projection"]),
+    reason: fixed(raw.reason, ["namespace", "initial_snapshot", "initialize", "allocate", "before_write",
+      "apply_stale", "apply_blocked", "apply_outcome", "permit_tuple", "receipt", "reconcile", "cover_ack", "final_read", "planner", "exception"]),
+    phase: fixed(raw.phase, ["heroes", "draw", "play", "play-struck", "discard", "response", "dying", "resolving"]),
+    pendingKind: fixed(raw.pendingKind, ["response", "trigger", "dying", "shared_response_window", "negation_window", "canonical_paid_checkpoint", "turn_end_checkpoint"]),
+    watermarks: raw.watermarks ? Object.fromEntries(["s", "p", "reserved", "sealed", "acked"].map(k => [k, count(raw.watermarks[k])])) : null,
+    lastPermit: raw.lastPermit ? { sequence: count(raw.lastPermit.sequence),
+      kind: fixed(raw.lastPermit.kind, ["f1.w04.transition", "f1.w05.play", "f1.w13.discard_commit", "f1.w13.handoff_wait", "f1.w13.handoff_due", "f1.w13.handoff_advance", "other"]),
+      state: fixed(raw.lastPermit.state, ["registered", "committed", "no_effect", "sealed_uncommitted", "other"]) } : null,
+  } : null;
+}
+
+async function enterProtectedPlayPhase(game, actorId, { drawEvidence = false } = {}) {
+  const draw = await requestOnce("draw", { code: game.code, token: game.tokensByPlayer.get(actorId) }, { drawEvidence });
+  const evidence = drawEvidence && draw.status !== 200 ? ` evidence=${JSON.stringify(protectedDrawFailureEvidence(draw))}` : "";
+  assert.equal(draw.status, 200, protectedDiagnostic("protected Draw Phase", draw) + evidence);
 }
 
 registerProtectedRuntimeTest("FND-PORT-02C PROTECTED: equipment replacement atomically moves the exact cards and preserves its public proof", async () => {
@@ -2281,7 +2299,7 @@ registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Frost Sword discards two 
     }
     assert.equal(query(`SELECT phase='draw' AND turn_seat=0 FROM rooms WHERE id=${quote(game.roomId)}`) === "1", true,
       "the attacker begins the next turn");
-    await enterProtectedPlayPhase(game, source.id);
+    await enterProtectedPlayPhase(game, source.id, { drawEvidence: true });
     const sword = cardOf(source.id, "FrostSword"), attack = cardOf(source.id, "Attack");
     assert.equal(Boolean(sword && attack), true, "the source owns the actual Frost Sword and Attack");
     requireOk(await send("play_card", source, { cardId: sword.id }), "equip the source Frost Sword");
@@ -3072,20 +3090,7 @@ registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Deflection pays real Equi
   assert.equal(discarded.every(c => protectedCardCount(game.roomId, c.id, "discard") === 1), true, "the exact excess is discarded");
   const draw = await requestOnce("draw", { code: game.code, token: game.tokensByPlayer.get(source.id) }, { drawEvidence: true });
   if (draw.status !== 200) {
-    const raw = draw.data?.localDrawExceptionEvidence ?? draw.data?.localDrawEvidence;
-    const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
-    const fixed = (v, values) => v == null ? null : values.includes(v) ? v : "other";
-    const evidence = raw ? {
-      stage: fixed(raw.stage, ["entry", "session", "draw_prepare", "draw_commit", "post_commit", "projection"]),
-      reason: fixed(raw.reason, ["namespace", "initial_snapshot", "initialize", "allocate", "before_write",
-        "apply_stale", "apply_blocked", "apply_outcome", "permit_tuple", "receipt", "reconcile", "cover_ack", "final_read", "planner", "exception"]),
-      phase: fixed(raw.phase, ["heroes", "draw", "play", "play-struck", "discard", "response", "dying", "resolving"]),
-      pendingKind: fixed(raw.pendingKind, ["response", "trigger", "dying", "shared_response_window", "negation_window", "canonical_paid_checkpoint", "turn_end_checkpoint"]),
-      watermarks: raw.watermarks ? Object.fromEntries(["s", "p", "reserved", "sealed", "acked"].map(k => [k, count(raw.watermarks[k])])) : null,
-      lastPermit: raw.lastPermit ? { sequence: count(raw.lastPermit.sequence),
-        kind: fixed(raw.lastPermit.kind, ["f1.w04.transition", "f1.w05.play", "f1.w13.discard_commit", "f1.w13.handoff_wait", "f1.w13.handoff_due", "f1.w13.handoff_advance", "other"]),
-        state: fixed(raw.lastPermit.state, ["registered", "committed", "no_effect", "sealed_uncommitted", "other"]) } : null,
-    } : null;
+    const evidence = protectedDrawFailureEvidence(draw);
     assert.fail(`protected Draw Phase: http=${draw.status} evidence=${JSON.stringify(evidence)}`);
   }
   const attack = hand(source.id).find(c => c.kind === "Attack");
