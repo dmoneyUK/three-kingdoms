@@ -23,6 +23,7 @@ import { isLocalCommittedLossWindow, isLocalCommittedLossSuccessor, localCommitt
 import { isLocalTriumphantRead, isLocalTriumphantPostHint, isLocalTriumphantSuccessor } from "./local-room-read-capability";
 import { isLocalSelfSacrificeRead, localSelfSacrificePostIntent, isLocalSelfSacrificePending, isLocalSelfSacrificeSuccessor } from "./local-room-read-capability";
 import { isLocalDauntlessRead, localDauntlessPostIntent, isLocalDauntlessPending, isLocalDauntlessSuccessor } from "./local-room-read-capability";
+import { isLocalZhihengRead, localZhihengPostIntent, isLocalZhihengSuccessor } from "./local-room-read-capability";
 import { isLocalBetrothmentRead, localBetrothmentPostIntent, isLocalBetrothmentPending, isLocalBetrothmentSuccessor } from "./local-room-read-capability";
 import { isLocalProdigalHealerRead, localProdigalHealerPostIntent, isLocalProdigalHealerPending, isLocalProdigalHealerSuccessor } from "./local-room-read-capability";
 import { isLocalRendeRead, isLocalRendeRecipientRead, localRendePostIntent, isLocalRendeSuccessor } from "./local-room-read-capability";
@@ -80,6 +81,7 @@ type CommittedLossRead = { roomCode: string; viewerId: string; epoch: number; in
 type TriumphantRead = Omit<CommittedLossRead, "intent">;
 type SelfSacrificeRead = TriumphantRead & { room: Room };
 type DauntlessRead = SelfSacrificeRead & { intent: NonNullable<ReturnType<typeof localDauntlessPostIntent>> };
+type ZhihengRead = SelfSacrificeRead & { intent: NonNullable<ReturnType<typeof localZhihengPostIntent>> };
 type BetrothmentRead = SelfSacrificeRead & { intent: NonNullable<ReturnType<typeof localBetrothmentPostIntent>> };
 type ProdigalHealerRead = SelfSacrificeRead & { intent: NonNullable<ReturnType<typeof localProdigalHealerPostIntent>> };
 type RendeRead = SelfSacrificeRead & { intent: NonNullable<ReturnType<typeof localRendePostIntent>> };
@@ -119,6 +121,20 @@ function createDauntlessReadScope() {
 }
 
 function dauntlessReadIntent(scope: DauntlessRead | null, pair: ReturnType<RoomSessionStore<Room>["getPairedSnapshot"]>, view: RoomSessionView) {
+  if (!scope || pair.room !== scope.room || !view.active || view.roomCode !== scope.roomCode
+    || view.viewerId !== scope.viewerId || view.epoch !== scope.epoch || view.instance !== scope.instance
+    || pair.sessionView.epoch !== view.epoch || pair.sessionView.instance !== view.instance
+    || pair.sessionView.viewerId !== view.viewerId || pair.room.actionRevision !== scope.revision
+    || pair.room.code !== scope.roomCode || pair.room.meId !== scope.viewerId) return null;
+  return scope.intent;
+}
+
+function createZhihengReadScope() {
+  let scope: ZhihengRead | null = null;
+  return { get: () => scope, set: (next: ZhihengRead | null) => { scope = next; } };
+}
+
+function zhihengReadIntent(scope: ZhihengRead | null, pair: ReturnType<RoomSessionStore<Room>["getPairedSnapshot"]>, view: RoomSessionView) {
   if (!scope || pair.room !== scope.room || !view.active || view.roomCode !== scope.roomCode
     || view.viewerId !== scope.viewerId || view.epoch !== scope.epoch || view.instance !== scope.instance
     || pair.sessionView.epoch !== view.epoch || pair.sessionView.instance !== view.instance
@@ -222,6 +238,7 @@ export function useRoomEntrySession(): RoomEntrySession {
   const [triumphantRead] = useState(createTriumphantReadScope);
   const [selfSacrificeRead] = useState(createSelfSacrificeReadScope);
   const [dauntlessRead] = useState(createDauntlessReadScope);
+  const [zhihengRead] = useState(createZhihengReadScope);
   const [betrothmentRead] = useState(createBetrothmentReadScope);
   const [prodigalHealerRead] = useState(createProdigalHealerReadScope);
   const [rendeRead] = useState(createRendeReadScope);
@@ -382,6 +399,23 @@ export function useRoomEntrySession(): RoomEntrySession {
         const intent = dauntlessReadIntent(scope, roomSessionStore.getPairedSnapshot(), view);
         return Boolean(intent && isLocalDauntlessSuccessor(scope.room, candidate, intent));
       },
+      isLocalZhihengPostIntent: (current, action, extra) => Boolean(localZhihengPostIntent(current, action, extra)),
+      canRefreshLocalZhihengFromPost: (current, view, action, extra) => {
+        const pair = roomSessionStore.getPairedSnapshot(), intent = localZhihengPostIntent(current, action, extra);
+        if (!intent || !current.actionRevision || !view.active || !view.instance || view.roomCode !== current.code
+          || view.viewerId !== current.meId || pair.room !== current || pair.sessionView.epoch !== view.epoch
+          || pair.sessionView.instance !== view.instance || pair.sessionView.viewerId !== view.viewerId) return false;
+        // A successful POST is a refresh hint, including when it contains a host fallback.
+        zhihengRead.set({ roomCode: current.code, viewerId: current.meId, epoch: view.epoch, instance: view.instance,
+          revision: current.actionRevision, room: current, intent });
+        return true;
+      },
+      validateLocalZhihengResult: (candidate, view) => {
+        const scope = zhihengRead.get();
+        if (!scope) return null;
+        const intent = zhihengReadIntent(scope, roomSessionStore.getPairedSnapshot(), view);
+        return Boolean(intent && isLocalZhihengSuccessor(scope.room, candidate, intent));
+      },
       isLocalBetrothmentPostIntent: (current, action, extra) => Boolean(localBetrothmentPostIntent(current, action, extra)),
       canRefreshLocalBetrothmentFromPost: (current, view, action, extra) => {
         const pair = roomSessionStore.getPairedSnapshot(), intent = localBetrothmentPostIntent(current, action, extra);
@@ -447,7 +481,7 @@ export function useRoomEntrySession(): RoomEntrySession {
           && isLocalRendeSuccessor(scope.room, candidate, scope.intent));
       },
       allowLegacyRetaliationRead: (candidate) => isLocalRetaliationRead(candidate ?? null) || isLocalCommittedLossWindow(candidate ?? null) || isLocalJianxiongRead(candidate ?? null)
-        || isLocalDauntlessRead(candidate ?? null) || isLocalTriumphantRead(candidate ?? null) || isLocalSelfSacrificeRead(candidate ?? null) || isLocalProdigalHealerRead(candidate ?? null) || isLocalBetrothmentRead(candidate ?? null)
+        || isLocalZhihengRead(candidate ?? null) || isLocalDauntlessRead(candidate ?? null) || isLocalTriumphantRead(candidate ?? null) || isLocalSelfSacrificeRead(candidate ?? null) || isLocalProdigalHealerRead(candidate ?? null) || isLocalBetrothmentRead(candidate ?? null)
         || isLocalRendeRead(candidate ?? null) || isLocalRendeRecipientRead(candidate ?? null),
       canRefreshLocalSelfSacrificeFromPost: (current, view, action, provider) => {
         const pair = roomSessionStore.getPairedSnapshot();
@@ -773,6 +807,7 @@ export function useRoomEntrySession(): RoomEntrySession {
         triumphantRead.set(null);
         selfSacrificeRead.set(null);
         dauntlessRead.set(null);
+        zhihengRead.set(null);
         betrothmentRead.set(null);
         prodigalHealerRead.set(null);
         rendeRead.set(null);
@@ -797,6 +832,7 @@ export function useRoomEntrySession(): RoomEntrySession {
         if (triumphantRead.get() && nextRoom.actionRevision !== triumphantRead.get()?.revision) triumphantRead.set(null);
         if (selfSacrificeRead.get() && nextRoom.actionRevision !== selfSacrificeRead.get()?.revision) selfSacrificeRead.set(null);
         if (dauntlessRead.get() && nextRoom.actionRevision !== dauntlessRead.get()?.revision) dauntlessRead.set(null);
+        if (zhihengRead.get() && nextRoom.actionRevision !== zhihengRead.get()?.revision) zhihengRead.set(null);
         if (betrothmentRead.get() && nextRoom.actionRevision !== betrothmentRead.get()?.revision) betrothmentRead.set(null);
         if (prodigalHealerRead.get() && nextRoom.actionRevision !== prodigalHealerRead.get()?.revision) prodigalHealerRead.set(null);
         if (rendeRead.get() && nextRoom.actionRevision !== rendeRead.get()?.revision) rendeRead.set(null);
@@ -840,7 +876,7 @@ export function useRoomEntrySession(): RoomEntrySession {
         ) as Record<string, unknown>);
       },
     });
-  }, [gateway, acceptPublicPresentationTurn, ordinaryDiscardRead, retaliationRead, committedLossRead, triumphantRead, selfSacrificeRead, dauntlessRead, betrothmentRead, prodigalHealerRead, roomSessionStore]);
+  }, [gateway, acceptPublicPresentationTurn, ordinaryDiscardRead, retaliationRead, committedLossRead, triumphantRead, selfSacrificeRead, dauntlessRead, zhihengRead, betrothmentRead, prodigalHealerRead, roomSessionStore]);
 
   const fetchRoom = useCallback((options: { viewerId?: string | null; forceFresh?: boolean; reason?: string } = {}) => gateway.refresh(options), [gateway]);
 

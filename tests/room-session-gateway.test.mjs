@@ -20,6 +20,7 @@ import { isLocalDyingPostHint, isLocalDyingWindowRead, ownsCanonicalDyingExpiry 
 import { isLocalCommittedLossWindow, isLocalCommittedLossSuccessor, localCommittedLossPostIntent } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalTriumphantRead, isLocalTriumphantPostHint, isLocalTriumphantSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalDauntlessRead, localDauntlessPostIntent, isLocalDauntlessPending, isLocalDauntlessSuccessor } from "../app/room-session/local-room-read-capability.ts";
+import { isLocalZhihengRead, localZhihengPostIntent, isLocalZhihengSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalBetrothmentRead, localBetrothmentPostIntent, isLocalBetrothmentPending, isLocalBetrothmentSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalSelfSacrificeRead, localSelfSacrificePostIntent, isLocalSelfSacrificePending, isLocalSelfSacrificeSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalRendeRead, localRendePostIntent, isLocalRendeRecipientRead, isLocalRendeSuccessor } from "../app/room-session/local-room-read-capability.ts";
@@ -1103,7 +1104,7 @@ function v1Response({ status = 200, value = room(), headers = {}, onJson } = {})
   return response;
 }
 
-function v1Harness({ isLocalDauntlessPostIntent, canRefreshLocalDauntlessFromPost, canWaitForLocalDauntlessRead, validateLocalDauntlessResult, isLocalBetrothmentPostIntent, canRefreshLocalBetrothmentFromPost, canWaitForLocalBetrothmentRead, validateLocalBetrothmentResult, isLocalRendePostIntent, isLocalRendeRecipientRead, canRefreshLocalRendeFromPost, validateLocalRendeResult, localJianxiongPostIntent, retainLocalJianxiongResult, isLocalProdigalHealerSelection, validateLocalProdigalHealerResult, canWaitForLocalProdigalHealerRead, canRefreshLocalProdigalHealerFromPost, localComposurePostIntent: composurePostIntent, isLocalComposureClockReady, retainLocalComposureResult, allowLegacyComposureRead, localGangliePostIntent: gangliePostIntent, isLocalGanglieClockReady, retainLocalGanglieResult, allowLegacyGanglieRead, localLuoshenPostIntent: luoshenPostIntent, isLocalLuoshenClockReady, retainLocalLuoshenResult, canWaitForLocalLuoshenRead, localFanjianPostIntent: fanjianPostIntent, isLocalFanjianClockReady, retainLocalFanjianResult, canWaitForLocalFanjianRead, validateLocalTriumphantResult, canRefreshLocalTriumphantFromPost, localDeflectionPostIntent: deflectionIntent, retainLocalDeflectionResult, validateLocalCommittedLossResult, canRefreshLocalCommittedLossFromPost, validateLocalSelfSacrificeResult, canWaitForLocalSelfSacrificeRead, canRefreshLocalSelfSacrificeFromPost, onSessionChange, readCapability = "v1", retainLocalCoherentResult, retainLocalAxeResult, retainLocalBorrowedSwordResult, canRefreshLocalAxeFromPost, canWaitForLocalAxeRead, allowLegacyDrawTwoRead, allowLegacyDyingRead, allowLegacyTargetPublicRead, allowLegacyBorrowedSwordRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalDyingFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalCavalryFromPost, canWaitForLocalCavalryRead, canRefreshLocalEquipmentFromPost, canRefreshLocalTargetHandFromPost, canRefreshLocalTargetPublicFromPost, canRefreshLocalBorrowedSwordFromPost, retainLocalTargetPublicResult, canRefreshLocalYinYangFromPost, canRefreshLocalGreenDragonFromPost, canRefreshLocalGuoJiaLegacyFromPost, canRefreshLocalRetaliationFromPost, canRefreshLocalStargazingFromPost, canWaitForLocalEquipmentRead } = {}) {
+function v1Harness({ isLocalZhihengPostIntent, canRefreshLocalZhihengFromPost, validateLocalZhihengResult, isLocalDauntlessPostIntent, canRefreshLocalDauntlessFromPost, canWaitForLocalDauntlessRead, validateLocalDauntlessResult, isLocalBetrothmentPostIntent, canRefreshLocalBetrothmentFromPost, canWaitForLocalBetrothmentRead, validateLocalBetrothmentResult, isLocalRendePostIntent, isLocalRendeRecipientRead, canRefreshLocalRendeFromPost, validateLocalRendeResult, localJianxiongPostIntent, retainLocalJianxiongResult, isLocalProdigalHealerSelection, validateLocalProdigalHealerResult, canWaitForLocalProdigalHealerRead, canRefreshLocalProdigalHealerFromPost, localComposurePostIntent: composurePostIntent, isLocalComposureClockReady, retainLocalComposureResult, allowLegacyComposureRead, localGangliePostIntent: gangliePostIntent, isLocalGanglieClockReady, retainLocalGanglieResult, allowLegacyGanglieRead, localLuoshenPostIntent: luoshenPostIntent, isLocalLuoshenClockReady, retainLocalLuoshenResult, canWaitForLocalLuoshenRead, localFanjianPostIntent: fanjianPostIntent, isLocalFanjianClockReady, retainLocalFanjianResult, canWaitForLocalFanjianRead, validateLocalTriumphantResult, canRefreshLocalTriumphantFromPost, localDeflectionPostIntent: deflectionIntent, retainLocalDeflectionResult, validateLocalCommittedLossResult, canRefreshLocalCommittedLossFromPost, validateLocalSelfSacrificeResult, canWaitForLocalSelfSacrificeRead, canRefreshLocalSelfSacrificeFromPost, onSessionChange, readCapability = "v1", retainLocalCoherentResult, retainLocalAxeResult, retainLocalBorrowedSwordResult, canRefreshLocalAxeFromPost, canWaitForLocalAxeRead, allowLegacyDrawTwoRead, allowLegacyDyingRead, allowLegacyTargetPublicRead, allowLegacyBorrowedSwordRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalDyingFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalCavalryFromPost, canWaitForLocalCavalryRead, canRefreshLocalEquipmentFromPost, canRefreshLocalTargetHandFromPost, canRefreshLocalTargetPublicFromPost, canRefreshLocalBorrowedSwordFromPost, retainLocalTargetPublicResult, canRefreshLocalYinYangFromPost, canRefreshLocalGreenDragonFromPost, canRefreshLocalGuoJiaLegacyFromPost, canRefreshLocalRetaliationFromPost, canRefreshLocalStargazingFromPost, canWaitForLocalEquipmentRead } = {}) {
   const steps = [];
   const requests = [];
   const roomCalls = [];
@@ -1122,6 +1123,9 @@ function v1Harness({ isLocalDauntlessPostIntent, canRefreshLocalDauntlessFromPos
   let traceId = null;
   const gateway = new RoomCommandGateway({
     readCapability,
+    isLocalZhihengPostIntent,
+    canRefreshLocalZhihengFromPost,
+    validateLocalZhihengResult,
     validateLocalTriumphantResult,
     canRefreshLocalTriumphantFromPost,
     validateLocalSelfSacrificeResult,
@@ -5113,6 +5117,98 @@ test("local Fanjian binds the public outcome and recipient-only physical arrival
     assert.equal(h.store.getSnapshot().actionRevision, "window");
     assert.equal(h.requests.find(request => request.method === "POST").body.targetId, "target");
     assert.equal(h.requests.find(request => request.method === "POST").body.targetIds, undefined);
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else delete globalThis.document;
+  }
+});
+
+test("local Equilibrium binds one Hand and one Equipment cost to two private draws", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { body: { dataset: { wtkLocalRoomRead: "v1" } } } });
+  try {
+    const card = (id, kind = "Dodge") => ({ id, kind, suit: "♠", rank: "7" });
+    const handCost = card("hand-cost"), equipmentCost = card("equipment-cost", "BlueSteelSword");
+    const draws = [card("draw-one"), card("draw-two", "Attack")];
+    const identity = { interactionId: "interaction", rootFrameId: "frame", checkpointId: "checkpoint", presentationRevision: 2 };
+    const extra = { providerId: "sun_quan_zhiheng", cardIds: [handCost.id, equipmentCost.id] };
+    const raw = room("ABCDE", "player-1", { phase: "play", turnSeat: 0, isMyTurn: true, isMyAction: true,
+      isTestController: true, isTestRoom: true, pending: null, publicPresentationTurn: { epoch: 3, startPublicSequence: null },
+      presentationSnapshot: { publicEventFacts: [] }, serverNow: wireNow,
+      players: [{ id: "player-1", name: "Sun", hero: "sun-quan", seat: 0, alive: true, isTestPlayer: true,
+        equipmentCards: [equipmentCost] }, { id: "player-2", name: "Host", seat: 1, alive: true, isHost: true }],
+      myHand: [handCost, card("kept")], timeline: [],
+      currentAction: { version: 3, kind: "turn", actorId: "player-1", legalActions: ["trigger", "end_turn"],
+        triggerOptions: [{ effectId: "sun_quan_zhiheng", label: "Equilibrium",
+          selection: { type: "cards", min: 1, max: 3, eligibleCardIds: [handCost.id, "kept", equipmentCost.id] } }] } });
+    const changes = [
+      { kind: "CARD_DISCARDED", playerId: "player-1", amount: 1, fromZone: "HAND", toZone: "DISCARD" },
+      { kind: "CARD_DISCARDED", playerId: "player-1", amount: 1, fromZone: "EQUIPMENT", toZone: "DISCARD" },
+      { kind: "CARD_DRAWN", playerId: "player-1", amount: 2, fromZone: "DECK", toZone: "HAND" },
+    ];
+    const fact = { semantics: "PROVEN", visibility: "PUBLIC", eventId: "outcome", rootEventId: "cost", frameId: "frame",
+      identity, category: "SKILL_USED", label: "Equilibrium", actorId: "player-1", affectedPlayerIds: ["player-1"],
+      effect: { kind: "skill_use" }, committedOutcome: { semantics: "PROVEN", visibility: "PUBLIC", eventId: "outcome",
+        rootEventId: "cost", frameId: "frame", identity, category: "SKILL_USED", actorId: "player-1",
+        affectedPlayerIds: ["player-1"], source: { kind: "skill", label: "Equilibrium" }, changes } };
+    const cost = { type: "cards", id: "cost", action: "discard", presentation: true, cards: [handCost, equipmentCost],
+      publicCardEffects: [{ semantics: "PROVEN", eventId: "cost", effectId: extra.providerId, effectClass: "COST",
+        activationOwnerId: "player-1", source: { kind: "skill", label: "Equilibrium", providerId: extra.providerId },
+        outcome: "DRAW_COUNT_MATCHES_DISCARDED", materials: [
+          { cardId: handCost.id, ownerId: "player-1", fromZone: "HAND", toZone: "DISCARD" },
+          { cardId: equipmentCost.id, ownerId: "player-1", fromZone: "EQUIPMENT", toZone: "DISCARD" },
+        ] }] };
+    const notice = { type: "message", id: "outcome", message: "Equilibrium", publicFact: {
+      semantics: "PROVEN", visibility: "PUBLIC", category: "SKILL_USED", label: "Equilibrium", rootEventId: "cost",
+      actorId: "player-1", interactionId: "interaction", frameId: "frame", committedIdentity: identity } };
+    const arrivals = draws.map((draw, index) => ({ type: "card", id: "arrival-" + index, action: "draw", card: draw,
+      presentation: false, privateToPlayerId: "player-1", drawPlayerId: "player-1", privateHandTransfer: {
+        semantics: "PRIVATE_PROVEN", transferId: "arrival-" + index, cardId: draw.id, recipientId: "player-1",
+        sourceZone: "deck", destinationZone: "hand", rootEventId: "cost", interactionId: "interaction", frameId: "frame",
+        committedAt: wireNow, revealUntil: wireNow + PRIVATE_HAND_REVEAL_DURATION_MS } }));
+    const done = { ...raw, actionRevision: "revision-2", players: [{ ...raw.players[0], equipmentCards: [] }, raw.players[1]],
+      myHand: [card("kept"), ...draws], timeline: [cost, notice, ...arrivals],
+      presentationSnapshot: { publicEventFacts: [fact] },
+      currentAction: { version: 3, kind: "turn", actorId: "player-1", legalActions: ["end_turn"] } };
+    const before = normalizeRoomData(raw), after = normalizeRoomData(done);
+    const intent = localZhihengPostIntent(before, "trigger", extra);
+    assert.equal(isLocalZhihengRead(before), true);
+    assert.ok(intent);
+    assert.equal(localZhihengPostIntent(before, "trigger", { ...extra, cardIds: [handCost.id, "kept"] }), null);
+    assert.equal(isLocalZhihengSuccessor(before, after, intent), true);
+    assert.equal(isLocalZhihengSuccessor(before, { ...after, meId: "player-2" }, intent), false);
+    assert.equal(isLocalZhihengSuccessor(before, { ...after, timelineHistory: [cost, notice, arrivals[0]] }, intent), false);
+    assert.equal(isLocalZhihengSuccessor(before, { ...after, timelineHistory: [cost, notice, arrivals[0],
+      { ...arrivals[1], privateHandTransfer: { ...arrivals[1].privateHandTransfer, frameId: "other" } }] }, intent), false);
+    let scope = null;
+    const h = v1Harness({ readCapability: candidate => candidate === undefined && !h.store.getSnapshot()
+      && h.gateway.view.viewerId === "player-1" ? "v1" : localRoomReadCapability(candidate ?? h.store.getSnapshot()),
+      isLocalComposureClockReady: view => Boolean(view.instance),
+      isLocalZhihengPostIntent: (current, action, payload) => Boolean(localZhihengPostIntent(current, action, payload)),
+      canRefreshLocalZhihengFromPost: (current, view, action, payload) => {
+        const selected = localZhihengPostIntent(current, action, payload);
+        if (!selected) return false;
+        scope = { room: current, view, intent: selected };
+        return true;
+      },
+      validateLocalZhihengResult: (candidate, view) => scope ? Boolean(view.epoch === scope.view.epoch
+        && view.instance === scope.view.instance && view.viewerId === scope.view.viewerId
+        && isLocalZhihengSuccessor(scope.room, candidate, scope.intent)) : null,
+    });
+    const host = { ...raw, meId: "player-2", myHand: [], isMyTurn: false, isMyAction: false,
+      currentAction: { version: 3, kind: "none", actorId: null, legalActions: [] } };
+    h.queue(json(raw), json(host));
+    assert.equal((await h.gateway.restoreSavedSession()).meId, "player-2");
+    h.queue(v1Response({ value: raw }));
+    const selected = await h.gateway.refresh({ viewerId: "player-1", forceFresh: true });
+    const original = h.store.getSnapshot(), instance = h.gateway.view.instance;
+    assert.ok(instance);
+    h.queue(json({ room: host }), v1Response({ value: done }));
+    assert.equal(await h.gateway.command({ action: "trigger", name: "Sun", code: "ABCDE", room: selected, extra }), true);
+    assert.equal(h.store.getSnapshot().actionRevision, "revision-2");
+    assert.notEqual(h.store.getSnapshot(), original, "only the authorized fresh GET publishes");
+    assert.equal(h.gateway.view.instance, instance);
+    assert.ok(h.store.getClockSnapshot());
   } finally {
     if (previous) Object.defineProperty(globalThis, "document", previous);
     else delete globalThis.document;

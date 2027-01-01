@@ -416,6 +416,138 @@ export function isLocalDauntlessSuccessor(current: Room, candidate: Room, intent
     && (intent.kind === "equipment" ? localDauntlessEquipmentPaid(current, candidate, intent) : localDauntlessPaid(current, candidate, intent));
 }
 
+// The local Equilibrium slice covers one real Hand cost and one Equipment
+// cost. CurrentAction owns selection; the committed fact and private receipts
+// independently prove the result of the atomic W05.
+type LocalZhihengIntent = {
+  sourceId: string; cards: readonly Room["myHand"][number][]; zones: readonly ("HAND" | "EQUIPMENT")[];
+  hand: Room["myHand"]; equipment: Room["myHand"]; turnSeat: number; turnEpoch: number; phase: string;
+};
+
+function sameZhihengCard(a: Room["myHand"][number], b: Room["myHand"][number]) {
+  return a.id === b.id && a.kind === b.kind && a.suit === b.suit && a.rank === b.rank;
+}
+
+export function isLocalZhihengRead(room: Room | null): boolean {
+  if (!localReadEnabled() || room?.status !== "playing" || !["play", "play-struck"].includes(room.phase ?? "")
+    || !room.isMyTurn || !room.isMyAction || room.pending !== null || room.turnSeat === null
+    || !room.actionRevision || !Number.isSafeInteger(room.publicPresentationTurn?.epoch)
+    || room.players.some(player => player.isBot || player.isTestPlayer && !room.isTestController)) return false;
+  const source = room.players.find(player => player.id === room.meId && player.alive
+    && player.hero === "sun-quan" && player.seat === room.turnSeat);
+  const action = room.currentAction;
+  const options = action?.triggerOptions?.filter(option => option.effectId === "sun_quan_zhiheng") ?? [];
+  const selection = options[0]?.selection;
+  return Boolean(source && Array.isArray(source.equipmentCards) && action?.version === 3
+    && action.kind === "turn" && action.actorId === source.id && action.legalActions.includes("trigger")
+    && options.length === 1 && selection?.type === "cards" && selection.min <= 2 && selection.max >= 2
+    && room.myHand.some(card => selection.eligibleCardIds.includes(card.id))
+    && source.equipmentCards.some(card => selection.eligibleCardIds.includes(card.id)));
+}
+
+export function localZhihengPostIntent(current: Room | null, action: string, extra: Record<string, unknown>): LocalZhihengIntent | null {
+  if (!current || !isLocalZhihengRead(current) || action !== "trigger" || extra.providerId !== "sun_quan_zhiheng"
+    || Object.keys(extra).some(key => !["providerId", "cardIds"].includes(key))
+    || !Array.isArray(extra.cardIds) || extra.cardIds.length !== 2 || new Set(extra.cardIds).size !== 2) return null;
+  const source = current.players.find(player => player.id === current.meId)!;
+  const selection = current.currentAction?.triggerOptions?.find(option => option.effectId === "sun_quan_zhiheng")?.selection;
+  if (selection?.type !== "cards" || !extra.cardIds.every((id): id is string => typeof id === "string"
+    && selection.eligibleCardIds.includes(id))) return null;
+  const hand = current.myHand, equipment = source.equipmentCards;
+  const all = [...hand, ...equipment];
+  if (new Set(all.map(card => card.id)).size !== all.length) return null;
+  const cards = extra.cardIds.map(id => all.find(card => card.id === id));
+  if (!cards.every((card): card is Room["myHand"][number] => Boolean(card))) return null;
+  const zones = cards.map(card => hand.some(held => held.id === card.id) ? "HAND" as const : "EQUIPMENT" as const);
+  if (new Set(zones).size !== 2) return null;
+  return { sourceId: source.id, cards, zones, hand: [...hand], equipment: [...equipment],
+    turnSeat: source.seat, turnEpoch: current.publicPresentationTurn!.epoch, phase: current.phase! };
+}
+
+export function isLocalZhihengSuccessor(current: Room, candidate: Room, intent: LocalZhihengIntent): boolean {
+  const source = candidate.players.find(player => player.id === intent.sourceId);
+  const action = candidate.currentAction;
+  if (candidate.code !== current.code || candidate.meId !== intent.sourceId || candidate.status !== "playing"
+    || candidate.phase !== intent.phase || candidate.turnSeat !== intent.turnSeat || !candidate.isMyTurn || !candidate.isMyAction
+    || candidate.pending !== null || candidate.publicPresentationTurn?.epoch !== intent.turnEpoch
+    || !candidate.actionRevision || candidate.actionRevision === current.actionRevision
+    || !Number.isSafeInteger(candidate.serverNow) || candidate.serverNow! < 0
+    || !source?.alive || source.hero !== "sun-quan" || source.seat !== intent.turnSeat
+    || action?.version !== 3 || action.kind !== "turn" || action.actorId !== intent.sourceId
+    || action.triggerOptions?.some(option => option.effectId === "sun_quan_zhiheng")) return false;
+
+  const facts = uniquePublicFacts(candidate), prior = uniquePublicFacts(current);
+  if (!facts || !prior) return false;
+  const matches = facts.filter(fact => {
+    const result = fact.committedOutcome, changes = result?.changes;
+    if (fact.semantics !== "PROVEN" || fact.visibility !== "PUBLIC" || fact.category !== "SKILL_USED"
+      || fact.label !== "Equilibrium" || fact.effect?.kind !== "skill_use" || !fact.rootEventId
+      || fact.rootEventId === fact.eventId || !fact.frameId || fact.parentFrameId || fact.actorId !== intent.sourceId
+      || fact.affectedPlayerIds.length !== 1 || fact.affectedPlayerIds[0] !== intent.sourceId
+      || !result || result.semantics !== "PROVEN" || result.visibility !== "PUBLIC" || result.eventId !== fact.eventId
+      || result.rootEventId !== fact.rootEventId || result.frameId !== fact.frameId || result.parentFrameId
+      || result.actorId !== intent.sourceId || result.category !== fact.category
+      || result.identity.interactionId !== fact.identity.interactionId || result.identity.rootFrameId !== fact.frameId
+      || result.affectedPlayerIds.length !== 1 || result.affectedPlayerIds[0] !== intent.sourceId
+      || result.source.kind !== "skill" || result.source.label !== "Equilibrium" || changes.length !== 3
+      || prior.some(old => old.eventId === fact.eventId || old.rootEventId === fact.rootEventId)) return false;
+    return intent.zones.every((zone, index) => {
+      const change = changes[index];
+      return change.kind === "CARD_DISCARDED" && change.playerId === intent.sourceId && change.amount === 1
+        && change.fromZone === zone && change.toZone === "DISCARD";
+    }) && changes[2].kind === "CARD_DRAWN" && changes[2].playerId === intent.sourceId
+      && changes[2].amount === 2 && changes[2].fromZone === "DECK" && changes[2].toZone === "HAND";
+  });
+  if (matches.length !== 1) return false;
+  const fact = matches[0], timeline = candidate.timelineHistory ?? candidate.timeline;
+  const costs = timeline.filter(event => event.id === fact.rootEventId);
+  const notices = timeline.filter(event => event.id === fact.eventId);
+  const cost = costs[0], notice = notices[0], publicFact = notice?.publicFact;
+  const identity = publicFact?.committedIdentity, resultIdentity = fact.committedOutcome?.identity;
+  if (costs.length !== 1 || cost.type !== "cards" || cost.action !== "discard" || cost.presentation === false
+    || cost.privateToPlayerId || cost.cards.length !== 2 || !cost.cards.every((card, index) => sameZhihengCard(card, intent.cards[index]))
+    || notices.length !== 1 || notice.type !== "message" || notice.presentation === false || notice.privateToPlayerId
+    || publicFact?.semantics !== "PROVEN" || publicFact.visibility !== "PUBLIC" || publicFact.category !== "SKILL_USED"
+    || publicFact.label !== "Equilibrium" || publicFact.rootEventId !== cost.id || publicFact.actorId !== intent.sourceId
+    || publicFact.frameId !== fact.frameId || publicFact.parentFrameId || publicFact.interactionId !== fact.identity.interactionId
+    || !identity || !resultIdentity || identity.interactionId !== resultIdentity.interactionId
+    || identity.rootFrameId !== resultIdentity.rootFrameId || identity.checkpointId !== resultIdentity.checkpointId
+    || identity.presentationRevision !== resultIdentity.presentationRevision) return false;
+  const proofs = cost.publicCardEffects?.filter(proof => proof.effectId === "sun_quan_zhiheng") ?? [];
+  const proof = proofs[0];
+  if (proofs.length !== 1 || proof.semantics !== "PROVEN" || proof.eventId !== cost.id || proof.effectClass !== "COST"
+    || proof.activationOwnerId !== intent.sourceId || proof.targetId !== undefined || proof.outcome !== "DRAW_COUNT_MATCHES_DISCARDED"
+    || proof.source?.kind !== "skill" || proof.source.label !== "Equilibrium" || proof.source.providerId !== "sun_quan_zhiheng"
+    || !Array.isArray(proof.materials) || proof.materials.length !== 2
+    || !proof.materials.every((material, index) => material.cardId === intent.cards[index].id
+      && material.ownerId === intent.sourceId && material.fromZone === intent.zones[index] && material.toZone === "DISCARD")) return false;
+
+  const arrivals = timeline.filter(event => event.type === "card" && event.privateHandTransfer?.rootEventId === cost.id);
+  if (arrivals.length !== 2 || new Set(arrivals.map(event => event.id)).size !== 2) return false;
+  const drawnIds = new Set<string>();
+  for (const event of arrivals) {
+    if (event.type !== "card" || event.action !== "draw" || event.presentation !== false
+      || event.privateToPlayerId !== intent.sourceId || event.drawPlayerId !== intent.sourceId) return false;
+    const receipt = event.privateHandTransfer;
+    if (!receipt || receipt.semantics !== "PRIVATE_PROVEN" || receipt.transferId !== event.id || receipt.cardId !== event.card.id
+      || receipt.recipientId !== intent.sourceId || receipt.sourceZone !== "deck" || receipt.sourcePlayerId !== undefined
+      || receipt.destinationZone !== "hand" || receipt.interactionId !== fact.identity.interactionId || receipt.frameId !== fact.frameId
+      || !Number.isSafeInteger(receipt.committedAt) || receipt.committedAt < 0 || receipt.committedAt > candidate.serverNow!
+      || !Number.isSafeInteger(receipt.revealUntil) || receipt.revealUntil - receipt.committedAt !== PRIVATE_HAND_REVEAL_DURATION_MS
+      || drawnIds.has(event.card.id) || [...intent.hand, ...intent.equipment].some(card => card.id === event.card.id)
+      || candidate.myHand.filter(card => sameZhihengCard(card, event.card)).length !== 1) return false;
+    drawnIds.add(event.card.id);
+  }
+  const removed = new Set(intent.cards.map(card => card.id));
+  const remainingHand = intent.hand.filter(card => !removed.has(card.id));
+  const remainingEquipment = intent.equipment.filter(card => !removed.has(card.id));
+  const sameSet = (actual: Room["myHand"], expected: Room["myHand"]) => actual.length === expected.length
+    && new Set(actual.map(card => card.id)).size === actual.length
+    && expected.every(card => actual.filter(other => sameZhihengCard(card, other)).length === 1);
+  return sameSet(candidate.myHand.filter(card => !drawnIds.has(card.id)), remainingHand)
+    && candidate.myHand.length === remainingHand.length + 2 && sameSet(source.equipmentCards, remainingEquipment);
+}
+
 type LocalBetrothmentIntent = {
   sourceId: string; targetId: string; cardIds: readonly string[]; handIds: readonly string[];
   sourceHp: number; sourceMaxHp: number; targetHp: number; targetMaxHp: number;
@@ -4085,7 +4217,7 @@ export function localRoomReadCapability(room: Room | null): "v1" | "local-cohere
   if (!localReadEnabled()) return undefined;
   if (room?.status === "lobby" && !room.isTestRoom && !room.isTestController) return "v1";
   if (room?.status !== "playing") return undefined;
-  if (isLocalDauntlessRead(room) || isLocalFanjianRead(room) || isLocalLuoshenRead(room) || isLocalBetrothmentRead(room) || isLocalRendeRead(room) || isLocalRendeRecipientRead(room) || isLocalCavalryRead(room) || isLocalComposureTurnRead(room) || isLocalComposureRead(room) || isLocalGanglieRead(room) || isLocalPanFengAxeRead(room) || isLocalOrdinaryDiscardRead(room) || isLocalRetaliationRead(room) || isLocalCommittedLossWindow(room) || isLocalTriumphantRead(room) || isLocalJianxiongRead(room) || isLocalSelfSacrificeRead(room) || isLocalProdigalHealerRead(room)
+  if (isLocalZhihengRead(room) || isLocalDauntlessRead(room) || isLocalFanjianRead(room) || isLocalLuoshenRead(room) || isLocalBetrothmentRead(room) || isLocalRendeRead(room) || isLocalRendeRecipientRead(room) || isLocalCavalryRead(room) || isLocalComposureTurnRead(room) || isLocalComposureRead(room) || isLocalGanglieRead(room) || isLocalPanFengAxeRead(room) || isLocalOrdinaryDiscardRead(room) || isLocalRetaliationRead(room) || isLocalCommittedLossWindow(room) || isLocalTriumphantRead(room) || isLocalJianxiongRead(room) || isLocalSelfSacrificeRead(room) || isLocalProdigalHealerRead(room)
     || isLocalOathNegation(room) || isLocalOathRecoveryRead(room) || isLocalBumperHarvestFinalHold(room) || isLocalDyingWindowRead(room)
     || isLocalBorrowedSwordRead(room)) return "local-coherent";
   if (localZhugeStargazing(room) || localGuoJiaJudgement(room) || localGuoJiaArrival(room) || localGuoJiaLegacyWindow(room) || localGuoJiaLegacyArrival(room) || localLightningJudgement(room) || isLocalEightTrigramsWindow(room)
