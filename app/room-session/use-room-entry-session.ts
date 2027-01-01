@@ -15,6 +15,7 @@ import { isLocalAxePending, isLocalAxePostHint, isLocalAxeSuccessor } from "./lo
 import { isLocalDyingPostHint, isLocalDyingWindowRead, ownsCanonicalDyingExpiry } from "./local-room-read-capability";
 import { isLocalComposureRead, isLocalComposureSuccessor, isLocalComposureTurnRead, isLocalOrdinaryDiscardRead, localComposurePostIntent } from "./local-room-read-capability";
 import { isLocalGanglieRead, isLocalGanglieSuccessor, localGangliePostIntent } from "./local-room-read-capability";
+import { isLocalJianxiongRead, isLocalJianxiongSuccessor, localJianxiongPostIntent } from "./local-room-read-capability";
 import { isLocalPanFengAxeDefeatPending, isLocalPanFengAxeDefeatSuccessor, isLocalPanFengAxeLethalSuccessor, isLocalPanFengAxeSuccessor } from "./local-room-read-capability";
 import { isLocalCommittedLossWindow, isLocalCommittedLossSuccessor, localCommittedLossPostIntent } from "./local-room-read-capability";
 import { isLocalTriumphantRead, isLocalTriumphantPostHint, isLocalTriumphantSuccessor } from "./local-room-read-capability";
@@ -251,7 +252,19 @@ export function useRoomEntrySession(): RoomEntrySession {
           && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
           && pair.sessionView.viewerId === view.viewerId && isLocalGanglieSuccessor(current, candidate, intent));
       },
-      allowLegacyRetaliationRead: (candidate) => isLocalRetaliationRead(candidate ?? null) || isLocalCommittedLossWindow(candidate ?? null)
+      localJianxiongPostIntent: (current, view, action, extra) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        return pair.room === current && view.active && view.roomCode === current.code && view.viewerId === current.meId
+          && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
+          && pair.sessionView.viewerId === view.viewerId ? localJianxiongPostIntent(current, action, extra) : null;
+      },
+      retainLocalJianxiongResult: (current, candidate, view, intent) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        return Boolean(view.active && view.instance && view.roomCode === current.code && view.viewerId === current.meId
+          && pair.room === current && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
+          && pair.sessionView.viewerId === view.viewerId && isLocalJianxiongSuccessor(current, candidate, intent));
+      },
+      allowLegacyRetaliationRead: (candidate) => isLocalRetaliationRead(candidate ?? null) || isLocalCommittedLossWindow(candidate ?? null) || isLocalJianxiongRead(candidate ?? null)
         || isLocalTriumphantRead(candidate ?? null) || isLocalSelfSacrificeRead(candidate ?? null) || isLocalProdigalHealerRead(candidate ?? null),
       isLocalProdigalHealerSelection: (current, action, extra) => Boolean(localProdigalHealerPostIntent(current, action, extra)),
       canRefreshLocalProdigalHealerFromPost: (current, view, action, extra) => {
