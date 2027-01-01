@@ -19,6 +19,7 @@ import { isLocalAxePending, isLocalAxePostHint, isLocalAxeSuccessor } from "../a
 import { isLocalDyingPostHint, isLocalDyingWindowRead, ownsCanonicalDyingExpiry } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalCommittedLossWindow, isLocalCommittedLossSuccessor, localCommittedLossPostIntent } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalTriumphantRead, isLocalTriumphantPostHint, isLocalTriumphantSuccessor } from "../app/room-session/local-room-read-capability.ts";
+import { isLocalDauntlessRead, localDauntlessPostIntent, isLocalDauntlessPending, isLocalDauntlessSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalBetrothmentRead, localBetrothmentPostIntent, isLocalBetrothmentPending, isLocalBetrothmentSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalSelfSacrificeRead, localSelfSacrificePostIntent, isLocalSelfSacrificePending, isLocalSelfSacrificeSuccessor } from "../app/room-session/local-room-read-capability.ts";
 import { isLocalRendeRead, localRendePostIntent, isLocalRendeRecipientRead, isLocalRendeSuccessor } from "../app/room-session/local-room-read-capability.ts";
@@ -1102,7 +1103,7 @@ function v1Response({ status = 200, value = room(), headers = {}, onJson } = {})
   return response;
 }
 
-function v1Harness({ isLocalBetrothmentPostIntent, canRefreshLocalBetrothmentFromPost, canWaitForLocalBetrothmentRead, validateLocalBetrothmentResult, isLocalRendePostIntent, isLocalRendeRecipientRead, canRefreshLocalRendeFromPost, validateLocalRendeResult, localJianxiongPostIntent, retainLocalJianxiongResult, isLocalProdigalHealerSelection, validateLocalProdigalHealerResult, canWaitForLocalProdigalHealerRead, canRefreshLocalProdigalHealerFromPost, localComposurePostIntent: composurePostIntent, isLocalComposureClockReady, retainLocalComposureResult, allowLegacyComposureRead, localGangliePostIntent: gangliePostIntent, isLocalGanglieClockReady, retainLocalGanglieResult, allowLegacyGanglieRead, localLuoshenPostIntent: luoshenPostIntent, isLocalLuoshenClockReady, retainLocalLuoshenResult, canWaitForLocalLuoshenRead, localFanjianPostIntent: fanjianPostIntent, isLocalFanjianClockReady, retainLocalFanjianResult, canWaitForLocalFanjianRead, validateLocalTriumphantResult, canRefreshLocalTriumphantFromPost, localDeflectionPostIntent: deflectionIntent, retainLocalDeflectionResult, validateLocalCommittedLossResult, canRefreshLocalCommittedLossFromPost, validateLocalSelfSacrificeResult, canWaitForLocalSelfSacrificeRead, canRefreshLocalSelfSacrificeFromPost, onSessionChange, readCapability = "v1", retainLocalCoherentResult, retainLocalAxeResult, retainLocalBorrowedSwordResult, canRefreshLocalAxeFromPost, canWaitForLocalAxeRead, allowLegacyDrawTwoRead, allowLegacyDyingRead, allowLegacyTargetPublicRead, allowLegacyBorrowedSwordRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalDyingFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalCavalryFromPost, canWaitForLocalCavalryRead, canRefreshLocalEquipmentFromPost, canRefreshLocalTargetHandFromPost, canRefreshLocalTargetPublicFromPost, canRefreshLocalBorrowedSwordFromPost, retainLocalTargetPublicResult, canRefreshLocalYinYangFromPost, canRefreshLocalGreenDragonFromPost, canRefreshLocalGuoJiaLegacyFromPost, canRefreshLocalRetaliationFromPost, canRefreshLocalStargazingFromPost, canWaitForLocalEquipmentRead } = {}) {
+function v1Harness({ isLocalDauntlessPostIntent, canRefreshLocalDauntlessFromPost, canWaitForLocalDauntlessRead, validateLocalDauntlessResult, isLocalBetrothmentPostIntent, canRefreshLocalBetrothmentFromPost, canWaitForLocalBetrothmentRead, validateLocalBetrothmentResult, isLocalRendePostIntent, isLocalRendeRecipientRead, canRefreshLocalRendeFromPost, validateLocalRendeResult, localJianxiongPostIntent, retainLocalJianxiongResult, isLocalProdigalHealerSelection, validateLocalProdigalHealerResult, canWaitForLocalProdigalHealerRead, canRefreshLocalProdigalHealerFromPost, localComposurePostIntent: composurePostIntent, isLocalComposureClockReady, retainLocalComposureResult, allowLegacyComposureRead, localGangliePostIntent: gangliePostIntent, isLocalGanglieClockReady, retainLocalGanglieResult, allowLegacyGanglieRead, localLuoshenPostIntent: luoshenPostIntent, isLocalLuoshenClockReady, retainLocalLuoshenResult, canWaitForLocalLuoshenRead, localFanjianPostIntent: fanjianPostIntent, isLocalFanjianClockReady, retainLocalFanjianResult, canWaitForLocalFanjianRead, validateLocalTriumphantResult, canRefreshLocalTriumphantFromPost, localDeflectionPostIntent: deflectionIntent, retainLocalDeflectionResult, validateLocalCommittedLossResult, canRefreshLocalCommittedLossFromPost, validateLocalSelfSacrificeResult, canWaitForLocalSelfSacrificeRead, canRefreshLocalSelfSacrificeFromPost, onSessionChange, readCapability = "v1", retainLocalCoherentResult, retainLocalAxeResult, retainLocalBorrowedSwordResult, canRefreshLocalAxeFromPost, canWaitForLocalAxeRead, allowLegacyDrawTwoRead, allowLegacyDyingRead, allowLegacyTargetPublicRead, allowLegacyBorrowedSwordRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalDyingFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalCavalryFromPost, canWaitForLocalCavalryRead, canRefreshLocalEquipmentFromPost, canRefreshLocalTargetHandFromPost, canRefreshLocalTargetPublicFromPost, canRefreshLocalBorrowedSwordFromPost, retainLocalTargetPublicResult, canRefreshLocalYinYangFromPost, canRefreshLocalGreenDragonFromPost, canRefreshLocalGuoJiaLegacyFromPost, canRefreshLocalRetaliationFromPost, canRefreshLocalStargazingFromPost, canWaitForLocalEquipmentRead } = {}) {
   const steps = [];
   const requests = [];
   const roomCalls = [];
@@ -1124,6 +1125,10 @@ function v1Harness({ isLocalBetrothmentPostIntent, canRefreshLocalBetrothmentFro
     validateLocalTriumphantResult,
     canRefreshLocalTriumphantFromPost,
     validateLocalSelfSacrificeResult,
+    isLocalDauntlessPostIntent,
+    canRefreshLocalDauntlessFromPost,
+    canWaitForLocalDauntlessRead,
+    validateLocalDauntlessResult,
     isLocalBetrothmentPostIntent,
     canRefreshLocalBetrothmentFromPost,
     canWaitForLocalBetrothmentRead,
@@ -4063,6 +4068,94 @@ test("local damage reactions publish only proven clocked outcomes", async () => 
     assert.equal(defeatGateway.store.getClockSnapshot()?.instance, defeatInstance);
     assert.equal(defeatGateway.store.getSnapshot().actionRevision, defeated.actionRevision);
     assert.deepEqual(defeatGateway.store.getSnapshot().publicPanFengDefeat, defeatProof);
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else delete globalThis.document;
+  }
+});
+
+test("local Dauntless binds the physical Basic cost and rooted damage to the next clocked turn", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { body: { dataset: { wtkLocalRoomRead: "v1" } } } });
+  try {
+    const card = { id: "cost", kind: "Dodge", suit: "♠", rank: "7" };
+    const kept = { id: "kept", kind: "Attack", suit: "♣", rank: "8" };
+    const identity = { interactionId: "interaction", rootFrameId: "frame", checkpointId: "checkpoint", presentationRevision: 2 };
+    const extra = { providerId: "yue_jin_dauntless", cardId: card.id };
+    const raw = room("ABCDE", "player-1", { phase: "response", turnSeat: 0, isMyTurn: false, isMyAction: true,
+      isTestController: true, isTestRoom: true, pending: { kind: "trigger" }, publicPresentationTurn: { epoch: 3, startPublicSequence: null },
+      presentationSnapshot: { publicEventFacts: [] }, timeline: [], myHand: [card, kept],
+      players: [{ id: "player-1", name: "Yue", hero: "yue-jin", seat: 1, alive: true, hp: 3, maxHp: 4, isTestPlayer: true, equipmentCards: [] },
+        { id: "player-2", name: "Ending", seat: 0, alive: true, hp: 3, maxHp: 4, isHost: true, equipmentCards: [] },
+        { id: "player-3", name: "Next", seat: 2, alive: true, hp: 4, maxHp: 4, equipmentCards: [] }],
+      currentAction: { version: 3, kind: "trigger", actorId: "player-1", triggerEvent: "turn_end", legalActions: ["trigger", "decline_trigger"],
+        triggerOptions: [{ effectId: extra.providerId, label: "Dauntless", selection: { type: "cards", min: 1, max: 1, eligibleCardIds: ["cost"] } }] } });
+    const cost = { type: "cards", id: "root", action: "discard", presentation: true, cards: [card],
+      publicCardEffects: [{ semantics: "PROVEN", eventId: "root", effectId: extra.providerId, effectClass: "COST",
+        activationOwnerId: "player-1", targetId: "player-2", source: { kind: "skill", label: "Dauntless", providerId: extra.providerId },
+        outcome: "ACTIVATION_COST", materials: [{ cardId: "cost", ownerId: "player-1", fromZone: "HAND", toZone: "DISCARD" }] }] };
+    const damage = { type: "message", id: "damage", message: "Damage", publicFact: { semantics: "PROVEN", visibility: "PUBLIC",
+      category: "DAMAGE_APPLIED", rootEventId: "root", actorId: "player-1", affectedPlayerIds: ["player-2"], label: "Dauntless", amount: 1,
+      effect: { kind: "damage_applied" }, interactionId: "interaction", frameId: "frame", committedIdentity: identity,
+      committedOutcome: { source: { kind: "skill", label: "Dauntless" }, changes: [{ kind: "DAMAGE_APPLIED", playerId: "player-2", amount: 1 }] } } };
+    const paid = { ...raw, phase: "resolving", turnSeat: 0, actionRevision: "revision-2", isMyAction: false, pending: null,
+      currentAction: { version: 3, kind: "none", actorId: null, legalActions: [] }, myHand: [kept],
+      players: raw.players.map(player => player.id === "player-2" ? { ...player, hp: 2 } : player), timeline: [cost, damage] };
+    const done = { ...paid, phase: "draw", turnSeat: 2, actionRevision: "revision-3",
+      publicPresentationTurn: { epoch: 4, startPublicSequence: null },
+      currentAction: { version: 3, kind: "turn", actorId: "player-3", legalActions: [] } };
+    const before = normalizeRoomData(raw), pending = normalizeRoomData(paid), successor = normalizeRoomData(done);
+    const intent = localDauntlessPostIntent(before, "trigger", extra);
+    assert.equal(isLocalDauntlessRead(before), true);
+    assert.equal(localRoomReadCapability(before), "local-coherent");
+    assert.equal(isLocalDauntlessRead({ ...before, isTestRoom: false }), true);
+    assert.ok(intent);
+    assert.equal(localDauntlessPostIntent(before, "trigger", { ...extra, cardIds: ["cost"] }), null);
+    assert.equal(isLocalDauntlessPending(before, pending, intent), true);
+    assert.equal(isLocalDauntlessSuccessor(before, successor, intent), true);
+    assert.equal(isLocalDauntlessSuccessor(before, { ...successor, meId: "player-2" }, intent), false);
+    assert.equal(isLocalDauntlessSuccessor(before, { ...successor, myHand: [card] }, intent), false);
+    assert.equal(isLocalDauntlessSuccessor(before, { ...successor, timelineHistory: [cost,
+      { ...damage, publicFact: { ...damage.publicFact, rootEventId: "other" } }] }, intent), false);
+    const equipped = { ...before, players: before.players.map(player =>
+      player.id === "player-2" ? { ...player, equipmentCards: [card] } : player) };
+    assert.equal(isLocalDauntlessRead(equipped), false);
+    assert.notEqual(localRoomReadCapability(equipped), "local-coherent");
+    let scope = null;
+    const h = v1Harness({ readCapability: candidate => candidate === undefined
+      && h.gateway.view.viewerId === "player-1" && h.store.getSnapshot()?.meId !== "player-1"
+      ? "local-coherent" : localRoomReadCapability(candidate ?? h.store.getSnapshot()),
+      isLocalComposureClockReady: view => Boolean(view.instance),
+      isLocalDauntlessPostIntent: (current, action, payload) => Boolean(current && localDauntlessPostIntent(current, action, payload)),
+      canRefreshLocalDauntlessFromPost: (current, view, action, payload) => {
+        const selected = localDauntlessPostIntent(current, action, payload);
+        if (!selected) return false;
+        scope = { room: current, view, intent: selected };
+        return true;
+      },
+      canWaitForLocalDauntlessRead: (candidate, view) => Boolean(scope && view.epoch === scope.view.epoch
+        && view.instance === scope.view.instance && view.viewerId === scope.view.viewerId
+        && isLocalDauntlessPending(scope.room, candidate, scope.intent)),
+      validateLocalDauntlessResult: (candidate, view) => scope ? Boolean(view.epoch === scope.view.epoch
+        && view.instance === scope.view.instance && view.viewerId === scope.view.viewerId
+        && isLocalDauntlessSuccessor(scope.room, candidate, scope.intent)) : null,
+    });
+    const host = { ...raw, meId: "player-2", myHand: [], isMyAction: false,
+      currentAction: { version: 3, kind: "none", actorId: null, legalActions: [] } };
+    h.queue(json(host));
+    assert.equal((await h.gateway.restoreSavedSession()).meId, "player-2");
+    h.queue(v1Response({ value: raw }));
+    const selected = await h.gateway.refresh({ viewerId: "player-1", forceFresh: true });
+    const original = h.store.getSnapshot(), instance = h.gateway.view.instance;
+    assert.ok(instance);
+    h.queue(json({ room: host }), v1Response({ value: paid }));
+    assert.equal(await h.gateway.command({ action: "trigger", name: "Yue", code: "ABCDE", room: selected, extra }), true);
+    assert.equal(h.store.getSnapshot(), original);
+    h.queue(v1Response({ value: done }));
+    assert.equal(Boolean(await h.gateway.refresh({ forceFresh: true })), true);
+    assert.equal(h.store.getSnapshot().actionRevision, "revision-3");
+    assert.equal(h.gateway.view.instance, instance);
+    assert.equal(h.store.getClockSnapshot()?.instance, instance);
   } finally {
     if (previous) Object.defineProperty(globalThis, "document", previous);
     else delete globalThis.document;
