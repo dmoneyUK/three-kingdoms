@@ -1,4 +1,5 @@
 import { matchesCanonicalPanFengDefeatOwner } from "./canonical-permits";
+import { readCanonicalDauntlessCostOrigin } from "../app/api/rooms/canonical/operations/dauntless";
 import { readCanonicalOathHandLoss, readCanonicalOathSecondWindResult } from "../app/api/rooms/canonical/operations/oath";
 import { classifyCanonicalRecovery, readCanonicalRecovery, readCanonicalRecoveryChoice, type RecoveryObligation } from "../app/api/rooms/canonical/operations/recovery";
 import { classifyCanonicalTurnHandoff, type TurnHandoffObligation } from "../app/api/rooms/canonical/operations/turn";
@@ -2377,6 +2378,28 @@ export class BotProgressAlarm {
       ? { payment: priorOathPayment, resultEventId: oathResult.resultEventId, windowId: oathResult.windowId,
         sequence: lastPermit.sequence, mutationId: lastPermit.mutationId, intentDigest: lastPermit.intentDigest }
       : undefined;
+    // Retain the actual W13 tuple before ACK reclaims its permit. Only the
+    // target-owned Dauntless equipment choice can carry this witness.
+    const dauntlessCost = coverageKind === "w13_turn_reaction" ? readCanonicalDauntlessCostOrigin(snapshot) : null;
+    const priorTurnEndCost = previous.kind === "w13_turn_reaction" && sameTurnRevision ? previous.turnEndCost : undefined;
+    const retainedTurnEndCost = dauntlessCost && priorTurnEndCost && priorTurnEndCost.sequence === coverThrough
+      && priorTurnEndCost.originEventId === dauntlessCost.originEventId
+      && priorTurnEndCost.rootResolutionId === dauntlessCost.rootResolutionId
+      && priorTurnEndCost.triggerNoticeEventId === dauntlessCost.triggerNoticeEventId
+      && priorTurnEndCost.sourceId === dauntlessCost.sourceId && priorTurnEndCost.targetId === dauntlessCost.targetId
+      && priorTurnEndCost.turnEpoch === snapshot.room.turn_epoch && priorTurnEndCost.turnSeat === snapshot.room.turn_seat
+      ? priorTurnEndCost : undefined;
+    const turnEndCostWitness = dauntlessCost && exactCommit && lastPermit?.operationKind === "f1.w13.turn_reaction"
+      && lastTerminalRow?.state === "committed" && lastPermit.roomUuid === identity.roomId
+      && lastTerminalRow.roomUuid === identity.roomId && lastTerminalRow.sequence === lastPermit.sequence
+      && lastTerminalRow.mutationId === lastPermit.mutationId && lastTerminalRow.intentDigest === lastPermit.intentDigest
+      && lastTerminalRow.operationKind === lastPermit.operationKind && lastTerminalRow.effectId === `f1:${lastPermit.mutationId}`
+      && lastPermit.sequence === coverThrough
+      ? { originEventId: dauntlessCost.originEventId, rootResolutionId: dauntlessCost.rootResolutionId,
+        triggerNoticeEventId: dauntlessCost.triggerNoticeEventId, sourceId: dauntlessCost.sourceId, targetId: dauntlessCost.targetId,
+        turnEpoch: snapshot.room.turn_epoch, turnSeat: snapshot.room.turn_seat!, sequence: lastPermit.sequence,
+        mutationId: lastPermit.mutationId, intentDigest: lastPermit.intentDigest } : retainedTurnEndCost;
+    if (dauntlessCost && !turnEndCostWitness) return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
     const provenCoverageKind = coverageKind;
     if (!provenCoverageKind) return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
     let coverageGeneration = captured.generation;
@@ -2393,7 +2416,8 @@ export class BotProgressAlarm {
           descriptor: { kind: provenCoverageKind, schedulingRevision: control.scheduling_revision,
             projectionRevision: control.projection_revision,
             ...(provenCoverageKind === "w05_paid_hand_loss" && oathPaymentWitness ? { oathPayment: oathPaymentWitness } : {}),
-            ...(provenCoverageKind === "w07_response_window" && oathResultWitness ? { oathResult: oathResultWitness } : {}) },
+            ...(provenCoverageKind === "w07_response_window" && oathResultWitness ? { oathResult: oathResultWitness } : {}),
+            ...(provenCoverageKind === "w13_turn_reaction" && turnEndCostWitness ? { turnEndCost: turnEndCostWitness } : {}) },
           ackPending, recoveryDue: ackPending ? this.now() + CANONICAL_PERMIT_RECOVERY_MS[0] : null };
         if (provenCoverageKind === "w13_turn_reaction" || turnContinue) {
           const t = current.serverTransport;

@@ -65,6 +65,8 @@ import { executeCanonicalHeroStart, executeCanonicalHeroChoice, executeCanonical
 import { executeCanonicalDrawTransition, type CanonicalDrawRejection } from "./canonical/draw";
 import { executeCanonicalPlayTransition } from "./canonical/play";
 import { readCanonicalRecovery, readCanonicalRecoveryChoice, planCanonicalRecoveryTraversal, canonicalRecoveryAuthority, suspendCanonicalRecovery } from "./canonical/operations/recovery";
+import { readCanonicalDauntlessCostOrigin, readCanonicalDauntlessEffectMarker,
+  type CanonicalDauntlessEffectMarker } from "./canonical/operations/dauntless";
 import { bindCanonicalOathSecondWindResult, readCanonicalOathWindow, readCanonicalOathHandLoss, readCanonicalOathPaymentOrigin, readCanonicalOathSecondWindEvidence } from "./canonical/operations/oath";
 import type { PrivateOathSecondWindResult } from "../../../game/oath-second-wind";
 import { readCanonicalKirin } from "./canonical/operations/attack-reactions";
@@ -93,7 +95,7 @@ import type { PublicBorrowedSwordFollowUp } from "../../../game/borrowed-sword-f
 import { CanonicalPermitStore } from "./canonical/permit-store";
 import { executeRegisteredCanonicalOperation } from "./canonical/writer";
 import { createCanonicalPermitTransport, hasCanonicalDyingWindowOwner, hasCanonicalTriggerOriginOwner, hasCanonicalPanFengDefeatOwner } from "../../../worker/canonical-permits";
-import type { TriggerOrigin } from "../../../game/pending";
+import type { TriggerOrigin, TurnEndCostOrigin } from "../../../game/pending";
 import { readCanonicalDyingWindowEvidence, readCanonicalDyingWindow, isCanonicalGanglieDying } from "./canonical/operations/dying";
 import { isCanonicalSelfSacrificeDying, readCanonicalSelfSacrificeDraw } from "./canonical/operations/self-sacrifice";
 import { canonicalPanFengDefeat, readCanonicalPanFengDefeat } from "./canonical/operations/pan-feng-defeat";
@@ -129,7 +131,7 @@ export const runtime = "edge";
 type TargetCardZone = "hand" | "equipment" | "judgement";
 const PRIVATE_STEAL_RESULT_WINDOW_MS = 12_000;
 type PresentationImportance = "essential" | "informational";
-type PresentationMeta = { canonicalPanFengDefeat?: PublicPanFengDefeat; canonicalBorrowedSwordFollowUp?: PublicBorrowedSwordFollowUp; botTargetPressure?: TargetPressureRecord; sharedResponseContribution?: SharedResponseContribution; entourageInvocation?: EntourageInvocation; resolutionId?: string; importance?: PresentationImportance; finalResult?: boolean; playedAs?: "attack" | "dodge" | "peach"; actorId?: string; effectNotice?: boolean; judgement?: boolean; initialDeal?: boolean; publicFact?: PublicPresentationEventFactDraft; publicJudgementPresentation?: PublicJudgementPresentationRecord; publicZoneTransition?: PublicPhysicalZoneTransition; publicZoneTransitions?: readonly PublicPhysicalZoneTransition[]; publicDiscardContext?: PresentationPublicDiscardContext; negationSettlement?: PresentationNegationSettlementProof; selfTargetAction?: PresentationSelfTargetActionProof; attackDodgeResponse?: PresentationAttackDodgeResponseProof; duelAttackResponse?: PresentationDuelAttackResponseProof; lustDuelAttackResponse?: PresentationLustDuelAttackResponseProof; publicSkillEffect?: PresentationSkillEffectActionEvent; publicDiaoChanNotice?: DiaoChanSkillNoticeProof; publicDeflectionAction?: PresentationDeflectionActionProof; publicCardEffects?: readonly PresentationPublicCardEffectProof[]; publicSkillEffectSettlement?: PresentationSkillEffectSettlementProof; publicDismantleSettlement?: PresentationDismantleSettlementProof; publicStealSettlement?: PresentationStealSettlementProof; publicCardAcquisitionSettlement?: PresentationCardAcquisitionSettlementProof; publicAttackHitSettlement?: PresentationAttackHitSettlementProof; publicGroupSettlement?: PresentationGroupSettlementProof; publicBumperHarvestSettlement?: PresentationBumperHarvestSettlementProof; bumperHarvestRoot?: { semantics: "PROVEN"; sourceId: string; cardId: string; interactionId?: string; rootFrameId?: string } };
+type PresentationMeta = { canonicalDauntlessEffect?: CanonicalDauntlessEffectMarker; canonicalPanFengDefeat?: PublicPanFengDefeat; canonicalBorrowedSwordFollowUp?: PublicBorrowedSwordFollowUp; botTargetPressure?: TargetPressureRecord; sharedResponseContribution?: SharedResponseContribution; entourageInvocation?: EntourageInvocation; resolutionId?: string; importance?: PresentationImportance; finalResult?: boolean; playedAs?: "attack" | "dodge" | "peach"; actorId?: string; effectNotice?: boolean; judgement?: boolean; initialDeal?: boolean; publicFact?: PublicPresentationEventFactDraft; publicJudgementPresentation?: PublicJudgementPresentationRecord; publicZoneTransition?: PublicPhysicalZoneTransition; publicZoneTransitions?: readonly PublicPhysicalZoneTransition[]; publicDiscardContext?: PresentationPublicDiscardContext; negationSettlement?: PresentationNegationSettlementProof; selfTargetAction?: PresentationSelfTargetActionProof; attackDodgeResponse?: PresentationAttackDodgeResponseProof; duelAttackResponse?: PresentationDuelAttackResponseProof; lustDuelAttackResponse?: PresentationLustDuelAttackResponseProof; publicSkillEffect?: PresentationSkillEffectActionEvent; publicDiaoChanNotice?: DiaoChanSkillNoticeProof; publicDeflectionAction?: PresentationDeflectionActionProof; publicCardEffects?: readonly PresentationPublicCardEffectProof[]; publicSkillEffectSettlement?: PresentationSkillEffectSettlementProof; publicDismantleSettlement?: PresentationDismantleSettlementProof; publicStealSettlement?: PresentationStealSettlementProof; publicCardAcquisitionSettlement?: PresentationCardAcquisitionSettlementProof; publicAttackHitSettlement?: PresentationAttackHitSettlementProof; publicGroupSettlement?: PresentationGroupSettlementProof; publicBumperHarvestSettlement?: PresentationBumperHarvestSettlementProof; bumperHarvestRoot?: { semantics: "PROVEN"; sourceId: string; cardId: string; interactionId?: string; rootFrameId?: string } };
 type AttackDodgeProofDiagnostic = {
   result: "PROVEN" | "REJECTED" | "NOT_ATTEMPTED";
   reason: string;
@@ -1602,7 +1604,7 @@ function freshDecision<T extends { readyAfterEventId?: string }>(pending: T, log
 }
 
 function presentationMeta(log: string[], meta: PresentationMeta | undefined, defaultImportance: PresentationImportance) {
-  return { ...(meta?.canonicalPanFengDefeat ? { canonicalPanFengDefeat: meta.canonicalPanFengDefeat } : {}), ...(meta?.canonicalBorrowedSwordFollowUp ? { canonicalBorrowedSwordFollowUp: meta.canonicalBorrowedSwordFollowUp } : {}), ...(meta?.botTargetPressure ? { botTargetPressure: meta.botTargetPressure } : {}), ...(meta?.sharedResponseContribution ? { sharedResponseContribution: meta.sharedResponseContribution } : {}), ...(meta?.entourageInvocation ? { entourageInvocation: meta.entourageInvocation } : {}), resolutionId: meta?.resolutionId ?? latestResolutionId(log), importance: meta?.importance ?? defaultImportance, ...(meta?.finalResult ? { finalResult: true } : {}), ...(meta?.playedAs ? { playedAs: meta.playedAs } : {}), ...(meta?.actorId ? { actorId: meta.actorId } : {}), ...(meta?.effectNotice ? { effectNotice: true } : {}), ...(meta?.judgement ? { judgement: true } : {}), ...(meta?.initialDeal ? { initialDeal: true } : {}), ...(meta?.publicFact ? { publicFact: meta.publicFact } : {}), ...(meta?.publicJudgementPresentation ? { publicJudgementPresentation: meta.publicJudgementPresentation } : {}), ...(meta?.publicZoneTransition ? { publicZoneTransition: meta.publicZoneTransition } : {}), ...(meta?.publicZoneTransitions?.length ? { publicZoneTransitions: meta.publicZoneTransitions } : {}), ...(meta?.publicDiscardContext ? { publicDiscardContext: meta.publicDiscardContext } : {}), ...(meta?.negationSettlement ? { negationSettlement: meta.negationSettlement } : {}), ...(meta?.selfTargetAction ? { selfTargetAction: meta.selfTargetAction } : {}), ...(meta?.attackDodgeResponse ? { attackDodgeResponse: meta.attackDodgeResponse } : {}), ...(meta?.duelAttackResponse ? { duelAttackResponse: meta.duelAttackResponse } : {}), ...(meta?.lustDuelAttackResponse ? { lustDuelAttackResponse: meta.lustDuelAttackResponse } : {}), ...(meta?.publicSkillEffect ? { publicSkillEffect: meta.publicSkillEffect } : {}), ...(meta?.publicDiaoChanNotice ? { publicDiaoChanNotice: meta.publicDiaoChanNotice } : {}), ...(meta?.publicDeflectionAction ? { publicDeflectionAction: meta.publicDeflectionAction } : {}), ...(meta?.publicCardEffects?.length ? { publicCardEffects: meta.publicCardEffects } : {}), ...(meta?.publicSkillEffectSettlement ? { publicSkillEffectSettlement: meta.publicSkillEffectSettlement } : {}), ...(meta?.publicDismantleSettlement ? { publicDismantleSettlement: meta.publicDismantleSettlement } : {}), ...(meta?.publicStealSettlement ? { publicStealSettlement: meta.publicStealSettlement } : {}), ...(meta?.publicCardAcquisitionSettlement ? { publicCardAcquisitionSettlement: meta.publicCardAcquisitionSettlement } : {}), ...(meta?.publicAttackHitSettlement ? { publicAttackHitSettlement: meta.publicAttackHitSettlement } : {}), ...(meta?.publicGroupSettlement ? { publicGroupSettlement: meta.publicGroupSettlement } : {}), ...(meta?.publicBumperHarvestSettlement ? { publicBumperHarvestSettlement: meta.publicBumperHarvestSettlement } : {}), ...(meta?.bumperHarvestRoot ? { bumperHarvestRoot: meta.bumperHarvestRoot } : {}) };
+  return { ...(meta?.canonicalDauntlessEffect ? { canonicalDauntlessEffect: meta.canonicalDauntlessEffect } : {}), ...(meta?.canonicalPanFengDefeat ? { canonicalPanFengDefeat: meta.canonicalPanFengDefeat } : {}), ...(meta?.canonicalBorrowedSwordFollowUp ? { canonicalBorrowedSwordFollowUp: meta.canonicalBorrowedSwordFollowUp } : {}), ...(meta?.botTargetPressure ? { botTargetPressure: meta.botTargetPressure } : {}), ...(meta?.sharedResponseContribution ? { sharedResponseContribution: meta.sharedResponseContribution } : {}), ...(meta?.entourageInvocation ? { entourageInvocation: meta.entourageInvocation } : {}), resolutionId: meta?.resolutionId ?? latestResolutionId(log), importance: meta?.importance ?? defaultImportance, ...(meta?.finalResult ? { finalResult: true } : {}), ...(meta?.playedAs ? { playedAs: meta.playedAs } : {}), ...(meta?.actorId ? { actorId: meta.actorId } : {}), ...(meta?.effectNotice ? { effectNotice: true } : {}), ...(meta?.judgement ? { judgement: true } : {}), ...(meta?.initialDeal ? { initialDeal: true } : {}), ...(meta?.publicFact ? { publicFact: meta.publicFact } : {}), ...(meta?.publicJudgementPresentation ? { publicJudgementPresentation: meta.publicJudgementPresentation } : {}), ...(meta?.publicZoneTransition ? { publicZoneTransition: meta.publicZoneTransition } : {}), ...(meta?.publicZoneTransitions?.length ? { publicZoneTransitions: meta.publicZoneTransitions } : {}), ...(meta?.publicDiscardContext ? { publicDiscardContext: meta.publicDiscardContext } : {}), ...(meta?.negationSettlement ? { negationSettlement: meta.negationSettlement } : {}), ...(meta?.selfTargetAction ? { selfTargetAction: meta.selfTargetAction } : {}), ...(meta?.attackDodgeResponse ? { attackDodgeResponse: meta.attackDodgeResponse } : {}), ...(meta?.duelAttackResponse ? { duelAttackResponse: meta.duelAttackResponse } : {}), ...(meta?.lustDuelAttackResponse ? { lustDuelAttackResponse: meta.lustDuelAttackResponse } : {}), ...(meta?.publicSkillEffect ? { publicSkillEffect: meta.publicSkillEffect } : {}), ...(meta?.publicDiaoChanNotice ? { publicDiaoChanNotice: meta.publicDiaoChanNotice } : {}), ...(meta?.publicDeflectionAction ? { publicDeflectionAction: meta.publicDeflectionAction } : {}), ...(meta?.publicCardEffects?.length ? { publicCardEffects: meta.publicCardEffects } : {}), ...(meta?.publicSkillEffectSettlement ? { publicSkillEffectSettlement: meta.publicSkillEffectSettlement } : {}), ...(meta?.publicDismantleSettlement ? { publicDismantleSettlement: meta.publicDismantleSettlement } : {}), ...(meta?.publicStealSettlement ? { publicStealSettlement: meta.publicStealSettlement } : {}), ...(meta?.publicCardAcquisitionSettlement ? { publicCardAcquisitionSettlement: meta.publicCardAcquisitionSettlement } : {}), ...(meta?.publicAttackHitSettlement ? { publicAttackHitSettlement: meta.publicAttackHitSettlement } : {}), ...(meta?.publicGroupSettlement ? { publicGroupSettlement: meta.publicGroupSettlement } : {}), ...(meta?.publicBumperHarvestSettlement ? { publicBumperHarvestSettlement: meta.publicBumperHarvestSettlement } : {}), ...(meta?.bumperHarvestRoot ? { bumperHarvestRoot: meta.bumperHarvestRoot } : {}) };
 }
 function publicFactFor(causal: CausalContext | undefined, category: PublicPresentationEventFactDraft["category"], fields: Partial<Pick<PublicPresentationEventFactDraft, "rootEventId" | "actorId" | "affectedPlayerIds" | "label" | "outcomeLabel" | "outcomeCopySegments" | "amount" | "effect" | "bumperHarvestPickProof" | "committedOutcome">> = {}, envelope?: CausalEnvelope | null, rootIdentity?: NonNullable<PublicPresentationEventFactDraft["committedIdentity"]>): PublicPresentationEventFactDraft | undefined {
   if (!causal?.interactionId || !causal.frameId) return undefined;
@@ -6886,7 +6888,8 @@ export function buildCanonicalTurnReaction(snapshot: CanonicalSnapshot, command:
       log = addCardGroupEventWithPublicEffect(log, actor.name, [cost], "discard", actor.name, {
         effectId: "yue_jin_dauntless", effectClass: "COST", activationOwnerId: actor.id, materials,
         source: { kind: "skill", label: "Dauntless", providerId: "yue_jin_dauntless" }, targetId: ending.id, outcome: "ACTIVATION_COST",
-      }, undefined, undefined, id(1)).log;
+        ...(hasEquipment ? { rootEventId: id(1), rootResolutionId: id(5) } : {}),
+      }, undefined, hasEquipment ? { resolutionId: id(5) } : undefined, id(1)).log;
       log = addTriggeredEffectNotice(log, actor.name, "Dauntless", undefined, id(2)).log;
       discard = [...discard, cost]; change(actor as PlayerRow, { handJson: JSON.stringify(hand.filter(c => c.id !== cost.id)) });
       if (!hasEquipment) {
@@ -6928,14 +6931,22 @@ export function buildCanonicalTurnReaction(snapshot: CanonicalSnapshot, command:
         }
         return finish();
       }
-      const notice = addLogWithId(log, `${ending.name} must choose 1 Equipment card to discard for Dauntless.`, undefined, undefined, id(3));
+      const notice = addLogWithId(log, `${ending.name} must choose 1 Equipment card to discard for Dauntless.`, undefined, { resolutionId: id(5) }, id(3));
       log = notice.log; phase = "response";
       pendingJson = serializePending(withPresentationBarrier<TriggerPending>({ kind: "trigger", event: "turn_end", actorId: ending.id,
         reason: `${ending.name} must discard 1 Equipment card for Dauntless`, deadline: nextResponseDeadline(ending),
         continuation: { ...continuation, stage: "equipment", sourceId: actor.id, targetId: ending.id,
-          resolvedEffectIds: continuation.resolvedEffectIds ?? [] } }, log, notice.eventId));
+          resolvedEffectIds: continuation.resolvedEffectIds ?? [], costEventId: id(1),
+          costBinding: { roomUuid: room.id, turnEpoch: room.turn_epoch, turnSeat: room.turn_seat!,
+            resolutionId: id(5), noticeEventId: id(3) } } }, log, notice.eventId));
       return finish();
     }
+    const costOrigin = readCanonicalDauntlessCostOrigin(snapshot);
+    if (!costOrigin || snapshot.protocol.kind !== "protected" || costOrigin.sourceId !== continuation.sourceId || costOrigin.targetId !== ending.id) return null;
+    const effectMarker: CanonicalDauntlessEffectMarker = { roomUuid: room.id, turnEpoch: room.turn_epoch, turnSeat: room.turn_seat!,
+      schedulingRevision: snapshot.protocol.control.scheduling_revision + 1, projectionRevision: snapshot.protocol.control.projection_revision + 1,
+      effectEventId: id(1), costEventId: costOrigin.originEventId, rootResolutionId: costOrigin.rootResolutionId,
+      triggerNoticeEventId: costOrigin.triggerNoticeEventId, sourceId: costOrigin.sourceId, targetId: costOrigin.targetId };
     const equipment = equipmentZone(ending);
     const slot = (Object.keys(equipment) as Array<keyof EquipmentZone>).find(k => equipment[k]?.id === command.cardId);
     const selected = slot ? equipment[slot] : undefined;
@@ -6948,10 +6959,13 @@ export function buildCanonicalTurnReaction(snapshot: CanonicalSnapshot, command:
     log = addCardGroupEventWithPublicEffect(log, ending.name, [selected], "discard", ending.name, {
       effectId: "yue_jin_dauntless", effectClass: "EFFECT", activationOwnerId: source.id, materials,
       source: { kind: "skill", label: "Dauntless", providerId: "yue_jin_dauntless" }, targetId: ending.id, outcome: "DAMAGE_PREVENTED",
-    }, undefined, undefined, id(1)).log;
+      activationEventId: costOrigin.originEventId, rootEventId: costOrigin.rootEventId,
+      rootResolutionId: costOrigin.rootResolutionId,
+    }, undefined, { resolutionId: costOrigin.rootResolutionId, canonicalDauntlessEffect: effectMarker }, id(1)).log;
     log = addLogWithId(log, `${ending.name} discards Equipment with Dauntless; no damage is dealt.`, undefined, undefined, id(2)).log;
     discard = [...discard, selected]; change(ending, { equipmentJson: JSON.stringify(equipment) });
-    const turn: TurnEndTriggerContinuation = { ...continuation, stage: "activation", sourceId: undefined, targetId: undefined, resolvedEffectIds: resolved };
+    const turn: TurnEndTriggerContinuation = { ...continuation, stage: "activation", sourceId: undefined, targetId: undefined,
+      costEventId: undefined, costBinding: undefined, resolvedEffectIds: resolved };
     const loss = equipmentLostRecords(ending.id, [selected], "dauntless")[0];
     if (!loss) return null;
     const successor = equipmentLossTriggerTransition(updated, loss, [], { kind: "turn_end", continuation: turn }, log, id(3));
@@ -15571,7 +15585,8 @@ async function roomState(
     && pendingForOrigin.event === "hand_lost" && lossForOrigin?.kind === "hand_loss_event"
     && suspendedForOrigin?.kind === "negation_window" && Boolean(credentialHash);
   if (snapshot.room.write_protocol === 1 && (snapshot.room.log_json?.includes("canonicalBorrowedSwordFollowUp")
-    || snapshot.room.log_json?.includes("canonicalPanFengDefeat") || readingHandLossOrigin
+    || snapshot.room.log_json?.includes("canonicalPanFengDefeat") || snapshot.room.log_json?.includes("canonicalDauntlessEffect") || readingHandLossOrigin
+    || pendingForOrigin?.kind === "trigger" && lossForOrigin?.kind === "turn_end_event" && typeof lossForOrigin.costEventId === "string"
     || pendingForOrigin?.kind === "negation_window" && snapshot.room.log_json?.includes("canonicalOathSecondWindResult"))) {
     snapshot = await loadRoomReadSnapshot<RoomRow, PlayerRow>(env.DB, {
       ...readInput, expectedRoomId: snapshot.room.id, canonicalEvidence: true,
@@ -15822,6 +15837,23 @@ async function buildRoomProjection(
     && legalActions.includes("play_card")
     ? playTargetEligibilityFor(me, players, playPhaseActions, canDeclareAttack)
     : undefined;
+  const evidence = snapshot.canonicalEvidence;
+  const costCandidate = evidence && me && !isTestControllerPlayer(me) && triggerPending?.event === "turn_end"
+    && triggerPending.actorId === me.id && actualActionPlayerId === me.id
+    && (!authority || authority.visibilityClass === "seated_private" && authority.controlledSeatIds.includes(me.id))
+    ? readCanonicalDauntlessCostOrigin({ room: room as RoomRow & { shared_response_commit_id: string | null }, players: allPlayers, protocol: { kind: "protected", control: evidence.control },
+      submissions: [], work: [], scheduler: null, scratchCount: 0 }) : null;
+  const costNamespace = (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
+  const turnEndCostOrigin: TurnEndCostOrigin | undefined = costCandidate && evidence && costNamespace && room.turn_seat !== null
+    && !evidence.hasWork && !evidence.hasScheduler && !evidence.hasScratch && !evidence.hasSubmissions
+    && evidence.control.room_uuid === room.id && evidence.control.reserved_high === evidence.control.sealed_through
+    && evidence.control.sealed_through === evidence.control.acked_through
+    && await hasCanonicalTriggerOriginOwner(costNamespace, { roomId: room.id, roomCode: room.code }, {
+      schedulingRevision: evidence.control.scheduling_revision, projectionRevision: evidence.control.projection_revision,
+      ackedThrough: evidence.control.acked_through, turnEndCost: { originEventId: costCandidate.originEventId,
+        rootResolutionId: costCandidate.rootResolutionId, triggerNoticeEventId: costCandidate.triggerNoticeEventId,
+        sourceId: costCandidate.sourceId, targetId: costCandidate.targetId, turnEpoch: room.turn_epoch, turnSeat: room.turn_seat },
+    }) ? costCandidate : undefined;
   const currentAction: CurrentAction = {
     version: 3,
     kind: sharedWindow ? sharedWindow.continuation.mode === "DYING_PEACH" ? "dying" : "response" : concealPrivateTriggerDecision || discardTurnHandoff || internalCheckpointInProgress ? "none" : responsePending || negationWindow ? "response" : triggerPending ? "trigger" : legacyResponsePending ? "none" : pending?.kind ?? (actualActionPlayerId ? "turn" : "none"),
@@ -15841,6 +15873,10 @@ async function buildRoomProjection(
     ...(canonicalTriggerOrigin && !concealPrivateTriggerDecision && triggerPending && me?.id === triggerPending.actorId
       && actualActionPlayerId === me.id && legalActions.includes("decline_trigger")
       && triggerPending.readyAfterEventId === canonicalTriggerOrigin.triggerNoticeEventId ? { triggerOrigin: canonicalTriggerOrigin } : {}),
+    ...(turnEndCostOrigin && !concealPrivateTriggerDecision && triggerPending?.event === "turn_end"
+      && me?.id === triggerPending.actorId && me.id === turnEndCostOrigin.targetId && actualActionPlayerId === me.id
+      && legalActions.includes("trigger") && triggerPending.readyAfterEventId === turnEndCostOrigin.triggerNoticeEventId
+      ? { turnEndCostOrigin } : {}),
     ...(responseDecision ? { requirement: responseDecision.requirement, options: responseDecision.options, declineAction: responseDecision.declineAction } : {}),
     ...(!concealPrivateTriggerDecision && triggerPending ? { triggerEvent: triggerPending.event, triggerOptions, ...(legalActions.includes("decline_trigger") ? { declineAction: "decline_trigger" as GameplayAction } : {}) }
       : concealPrivateTriggerDecision ? { triggerOptions: [] }
@@ -15849,7 +15885,6 @@ async function buildRoomProjection(
     ...(deckReorderPending && me?.id === deckReorderPending.actorId ? { deckReorder: { cards: deckReorderPending.cards, minTop: deckReorderPending.minTop, maxTop: deckReorderPending.maxTop } } : {}),
     ...(!concealPrivateTriggerDecision && presentation ? { presentation } : {}),
   };
-  const evidence = snapshot.canonicalEvidence;
   // The viewer may be different from the current Negation responder. Only a
   // seated, authenticated owner receives the separately ACK-fenced result.
   const oathResultCandidate = evidence && me && !isTestControllerPlayer(me)
@@ -15875,11 +15910,48 @@ async function buildRoomProjection(
       schedulingRevision: evidence.control.scheduling_revision, projectionRevision: evidence.control.projection_revision,
       ackedThrough: evidence.control.acked_through,
     }) ? panFengCandidate : null;
+  const rawViewerTimeline = roomLogTimeline(rawLog, me?.id, decodedLog);
+  const dauntlessMarkers = new Map<string, CanonicalDauntlessEffectMarker>();
+  if (evidence && evidence.control.room_uuid === room.id && !evidence.hasWork && !evidence.hasScheduler
+    && !evidence.hasScratch && !evidence.hasSubmissions && evidence.control.reserved_high === evidence.control.sealed_through
+    && evidence.control.sealed_through === evidence.control.acked_through && costNamespace) {
+    for (const event of rawViewerTimeline) {
+      if (!event.canonicalDauntlessEffect) continue;
+      const marker = readCanonicalDauntlessEffectMarker(event, rawViewerTimeline, {
+        room: room as RoomRow & { shared_response_commit_id: string | null }, players: allPlayers });
+      if (marker && marker.schedulingRevision <= evidence.control.scheduling_revision
+        && marker.projectionRevision <= evidence.control.projection_revision) dauntlessMarkers.set(marker.effectEventId, marker);
+    }
+    const latest = [...dauntlessMarkers.values()].sort((a, b) => b.schedulingRevision - a.schedulingRevision)[0];
+    if (latest && !await hasCanonicalTriggerOriginOwner(costNamespace, { roomId: room.id, roomCode: room.code }, {
+      schedulingRevision: evidence.control.scheduling_revision, projectionRevision: evidence.control.projection_revision,
+      ackedThrough: evidence.control.acked_through, dauntlessEffect: { schedulingRevision: latest.schedulingRevision,
+        projectionRevision: latest.projectionRevision },
+    })) dauntlessMarkers.clear();
+  }
   const viewerTimeline = projectCanonicalBorrowedSwordFollowUps(
-    roomLogTimeline(rawLog, me?.id, decodedLog).map(event => {
-      const { canonicalPanFengDefeat: _privateCandidate, ...safe } = event;
+    rawViewerTimeline.map(event => {
+      const { canonicalPanFengDefeat: _privateCandidate, canonicalDauntlessEffect, ...safe } = event;
       void _privateCandidate;
-      return safe;
+      if (!Array.isArray(safe.publicCardEffects)) return safe;
+      const acknowledged = typeof safe.id === "string" && dauntlessMarkers.has(safe.id);
+      const effects = safe.publicCardEffects.map(raw => {
+        const proof = record(raw);
+        if (!proof || proof.effectId !== "yue_jin_dauntless") return raw;
+        if (proof.effectClass === "COST" && proof.rootEventId === safe.id) {
+          const { rootEventId: _root, rootResolutionId: _resolution, ...cost } = proof;
+          void _root; void _resolution;
+          return cost;
+        }
+        if (proof.effectClass !== "EFFECT" || acknowledged || !canonicalDauntlessEffect && proof.activationEventId === undefined) return raw;
+        const { activationEventId: _activation, rootEventId: _root, rootResolutionId: _resolution, ...effect } = proof;
+        void _activation; void _root; void _resolution;
+        return effect;
+      });
+      // A not-yet-ACKed W13 effect remains a public discard fact, without
+      // the new causal link or its shared resolution.
+      if (canonicalDauntlessEffect && !acknowledged) delete safe.resolutionId;
+      return { ...safe, publicCardEffects: effects };
     }), players, acknowledgedBorrowedSword);
 
   const privateProofCandidatePresent = hasPrivateProofCandidate(rawLog);

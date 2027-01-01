@@ -74,6 +74,10 @@ export type CanonicalOathResultWitness = {
   resultEventId: string; windowId: string;
   sequence: number; mutationId: string; intentDigest: string;
 };
+export type CanonicalTurnEndCostWitness = {
+  originEventId: string; rootResolutionId: string; triggerNoticeEventId: string; sourceId: string; targetId: string;
+  turnEpoch: number; turnSeat: number; sequence: number; mutationId: string; intentDigest: string;
+};
 export type CanonicalPermitDescriptor = {
   kind: "w06_recovery" | "w06_recovery_choice" | "w14_finished" | "w13_turn_handoff" | "w13_turn_reaction" | "w12_checkpoint" | "w12_dying" | "w12_finished" | "w07_response_window" | "w08_window_claim" | "w09_window_settle" | "w09_harvest_step" | "w09_target_hand" | "w09_target_card" | "no_obligation_lobby" | "w03_hero_selection" | "w03_initial_deal" | "w04_turn_progress" | "w05_play" | "w11_damage" | "w05_paid_hand_loss" | "w06_phase_resume" | "phase_resume_play" | "w10_judgement_checkpoint" | "w11_kirin_checkpoint" | "w11_frost_checkpoint" | "w11_axe_checkpoint";
   schedulingRevision: number;
@@ -82,6 +86,8 @@ export type CanonicalPermitDescriptor = {
   oathPayment?: CanonicalOathPaymentWitness;
   /** Exact W09 successor of the acknowledged Oath payment. */
   oathResult?: CanonicalOathResultWitness;
+  /** Exact W13 commitment opening a target-owned Dauntless equipment choice. */
+  turnEndCost?: CanonicalTurnEndCostWitness;
 };
 
 export type CanonicalPermitGrant = {
@@ -333,6 +339,19 @@ function validOathResultWitness(value: unknown, coveredThrough: unknown): boolea
     && typeof w.intentDigest === "string" && /^[0-9a-f]{64}$/.test(w.intentDigest);
 }
 
+function validTurnEndCostWitness(value: unknown, coveredThrough: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value) || !safeCounter(coveredThrough) || coveredThrough < 1) return false;
+  const w = value as Record<string, unknown>;
+  const uuid = (v: unknown) => typeof v === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(v);
+  return exactKeys(w, ["originEventId", "rootResolutionId", "triggerNoticeEventId", "sourceId", "targetId",
+    "turnEpoch", "turnSeat", "sequence", "mutationId", "intentDigest"])
+    && [w.originEventId, w.rootResolutionId, w.triggerNoticeEventId, w.sourceId, w.targetId].every(uuid)
+    && w.sourceId !== w.targetId && safeCounter(w.turnEpoch) && w.turnEpoch > 0
+    && safeCounter(w.turnSeat) && w.turnSeat < 6 && w.sequence === coveredThrough
+    && typeof w.mutationId === "string" && new RegExp(`^${coveredThrough}:[0-9a-f]{32}$`).test(w.mutationId)
+    && typeof w.intentDigest === "string" && /^[0-9a-f]{64}$/.test(w.intentDigest);
+}
+
 export function canonicalPermitRecord(value: unknown, identity: BotRoomIdentity): StoredCanonicalPermitState | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
@@ -354,7 +373,10 @@ export function canonicalPermitRecord(value: unknown, identity: BotRoomIdentity)
         && validOathPaymentWitness((record.descriptor as Record<string, unknown>).oathPayment, record.coveredThrough)
       || exactKeys(record.descriptor as Record<string, unknown>, ["kind", "schedulingRevision", "projectionRevision", "oathResult"])
         && (record.descriptor as Record<string, unknown>).kind === "w07_response_window"
-        && validOathResultWitness((record.descriptor as Record<string, unknown>).oathResult, record.coveredThrough))
+        && validOathResultWitness((record.descriptor as Record<string, unknown>).oathResult, record.coveredThrough)
+      || exactKeys(record.descriptor as Record<string, unknown>, ["kind", "schedulingRevision", "projectionRevision", "turnEndCost"])
+        && (record.descriptor as Record<string, unknown>).kind === "w13_turn_reaction"
+        && validTurnEndCostWitness((record.descriptor as Record<string, unknown>).turnEndCost, record.coveredThrough))
     || !["w06_recovery", "w06_recovery_choice", "w14_finished", "w13_turn_handoff", "w13_turn_reaction", "w12_checkpoint", "w12_dying", "w12_finished", "w11_kirin_checkpoint", "w11_frost_checkpoint", "w11_axe_checkpoint", "w07_response_window", "w08_window_claim", "w09_window_settle", "w09_harvest_step", "w09_target_hand", "w09_target_card", "no_obligation_lobby", "w03_hero_selection", "w03_initial_deal", "w04_turn_progress", "w05_play", "w11_damage", "w05_paid_hand_loss", "w06_phase_resume", "phase_resume_play", "w10_judgement_checkpoint"]
       .includes(String((record.descriptor as Record<string, unknown>).kind))
     || !safeCounter((record.descriptor as Record<string, unknown>).schedulingRevision)
@@ -1896,6 +1918,9 @@ export type CanonicalTriggerOriginOwnerFence = {
   oathPayment?: { originEventId: string; operationKind: "f1.w05.play" | "f1.w09.window_settle" };
   oathResult?: { paymentEventId: string; resultEventId: string; windowId: string;
     turnEpoch: number; turnSeat: number; deadlineAt: number };
+  turnEndCost?: { originEventId: string; rootResolutionId: string; triggerNoticeEventId: string;
+    sourceId: string; targetId: string; turnEpoch: number; turnSeat: number };
+  dauntlessEffect?: { schedulingRevision: number; projectionRevision: number };
 };
 
 export async function hasCanonicalTriggerOriginOwner(namespace: BotProgressNamespace, identity: BotRoomIdentity,
@@ -1953,22 +1978,43 @@ export function matchesCanonicalTriggerOriginOwner(record: StoredCanonicalPermit
       && descriptor.turnSeat === resultFence.turnSeat && descriptor.windowId === resultFence.windowId
       && descriptor.deadlineAt === resultFence.deadlineAt && descriptor.observedS === f.schedulingRevision
       && descriptor.observedP === f.projectionRevision && descriptor.leaseUntil === null && descriptor.earlyCause === null);
+  const costFence = f.turnEndCost !== null && typeof f.turnEndCost === "object" && !Array.isArray(f.turnEndCost)
+    ? f.turnEndCost as Record<string, unknown> : null;
+  const costWitness = record.descriptor.turnEndCost;
+  const validCostFence = exactRecord(f, ["schedulingRevision", "projectionRevision", "ackedThrough", "turnEndCost"])
+    && Boolean(costFence && exactRecord(costFence, ["originEventId", "rootResolutionId", "triggerNoticeEventId",
+      "sourceId", "targetId", "turnEpoch", "turnSeat"]) && costWitness
+      && costWitness.originEventId === costFence.originEventId && costWitness.rootResolutionId === costFence.rootResolutionId
+      && costWitness.triggerNoticeEventId === costFence.triggerNoticeEventId && costWitness.sourceId === costFence.sourceId
+      && costWitness.targetId === costFence.targetId && costWitness.turnEpoch === costFence.turnEpoch
+      && costWitness.turnSeat === costFence.turnSeat && costWitness.sequence === f.ackedThrough
+      && record.descriptor.kind === "w13_turn_reaction");
+  const effect = f.dauntlessEffect !== null && typeof f.dauntlessEffect === "object" && !Array.isArray(f.dauntlessEffect)
+    ? f.dauntlessEffect as Record<string, unknown> : null;
+  // An immutable W13 effect marker is written in the same guarded transaction
+  // as its public event. The complete current ACK prefix covers that revision.
+  const validEffectFence = exactRecord(f, ["schedulingRevision", "projectionRevision", "ackedThrough", "dauntlessEffect"])
+    && Boolean(effect && exactRecord(effect, ["schedulingRevision", "projectionRevision"])
+      && safeCounter(effect.schedulingRevision) && effect.schedulingRevision > 0
+      && safeCounter(effect.projectionRevision) && effect.projectionRevision > 0
+      && safeCounter(f.schedulingRevision) && effect.schedulingRevision <= f.schedulingRevision
+      && safeCounter(f.projectionRevision) && effect.projectionRevision <= f.projectionRevision);
   const validFence = exactRecord(f, ["schedulingRevision", "projectionRevision", "ackedThrough"])
     || exactRecord(f, ["schedulingRevision", "projectionRevision", "ackedThrough", "oathPayment"])
       && Boolean(oathFence && exactRecord(oathFence, ["originEventId", "operationKind"]) && oathWitness
         && oathWitness.originEventId === oathFence.originEventId && oathWitness.operationKind === oathFence.operationKind
         && oathWitness.sequence === f.ackedThrough && record.descriptor.kind === "w05_paid_hand_loss")
-    || validResultFence;
+    || validResultFence || validCostFence || validEffectFence;
   return validFence
     && safeCounter(f.schedulingRevision) && safeCounter(f.projectionRevision) && safeCounter(f.ackedThrough)
     && f.ackedThrough > 0 && record.initState === "ready" && !record.blocked && record.ackPending === null
     && record.allocatedHigh === record.coveredThrough && record.coveredThrough === record.confirmedAckThrough
     && record.confirmedAckThrough === f.ackedThrough && record.coveredS === f.schedulingRevision
-    && (validResultFence ? record.descriptor.kind === "w07_response_window" : oathFence ? record.descriptor.kind === "w05_paid_hand_loss"
-      : ["w09_target_card", "w11_damage", "w04_turn_progress"].includes(record.descriptor.kind))
+    && (validEffectFence || (validCostFence ? record.descriptor.kind === "w13_turn_reaction" : validResultFence ? record.descriptor.kind === "w07_response_window" : oathFence ? record.descriptor.kind === "w05_paid_hand_loss"
+      : ["w09_target_card", "w11_damage", "w04_turn_progress"].includes(record.descriptor.kind)))
     && record.descriptor.schedulingRevision === f.schedulingRevision
     && record.descriptor.projectionRevision === f.projectionRevision
-    && (validResultFence || record.serverTransport.state === "idle");
+    && (validResultFence || validEffectFence || record.serverTransport.state === "idle");
 }
 
 /** Calls only the per-room DO binding's private protocol; no Worker HTTP route is added. */
