@@ -582,6 +582,14 @@ export type CanonicalBetrothmentInput = Omit<CanonicalRendeInput,
   targetHp: number;
 };
 
+export type CanonicalZhihengInput = Omit<CanonicalRendeInput, "kind" | "sourceHandJson" | "sourceHp" | "targetHandJson"> & {
+  kind: "w05_zhiheng";
+  handJson: string;
+  equipmentJson: string;
+  deckJson: string;
+  discardJson: string;
+};
+
 export type CanonicalSelfSacrificeInput = Omit<CanonicalFanjianOpenInput, "kind" | "phase"> & {
   kind: "w05_self_sacrifice";
   phase: "resolving" | "dying";
@@ -820,6 +828,7 @@ export type CanonicalOperationInput =
   | CanonicalLustInput
   | CanonicalRendeInput
   | CanonicalBetrothmentInput
+  | CanonicalZhihengInput
   | CanonicalSelfSacrificeInput
   | CanonicalProdigalHealerInput
   | CanonicalW08WindowClaimInput

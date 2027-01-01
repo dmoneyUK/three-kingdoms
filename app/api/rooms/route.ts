@@ -68,6 +68,7 @@ import { readCanonicalRecovery, readCanonicalRecoveryChoice, planCanonicalRecove
 import { readCanonicalDauntlessCostOrigin, readCanonicalDauntlessEffectMarker,
   type CanonicalDauntlessEffectMarker } from "./canonical/operations/dauntless";
 import { bindCanonicalOathSecondWindResult, readCanonicalOathWindow, readCanonicalOathHandLoss, readCanonicalOathPaymentOrigin, readCanonicalOathSecondWindEvidence } from "./canonical/operations/oath";
+import { readRetirableCanonicalEquipment } from "./canonical/operations/equipment-settlement";
 import type { PrivateOathSecondWindResult } from "../../../game/oath-second-wind";
 import { readCanonicalKirin } from "./canonical/operations/attack-reactions";
 import { isCanonicalPaidReactionWait, selectCanonicalRetaliationCard } from "./canonical/operations/paid-reactions";
@@ -5509,6 +5510,95 @@ export function buildCanonicalProdigalHealer(snapshot: CanonicalSnapshot, actorI
     expectedTurnSeat: actor.seat, expectedTurnEpoch: room.turn_epoch, expectedPhase: room.phase!, expectedPendingJson: null,
     observedAtMs: now, phase: "resolving", pendingJson, logJson, handJson, discardJson, hp, causalEnvelopeJson,
     skillStateJson: JSON.stringify({ ...state, turnPlayerId: actor.id, prodigalHealerUsed: true }) };
+}
+
+/** Pay Equilibrium and draw from the real supply in one replayable W05 plan. */
+export function buildCanonicalZhiheng(snapshot: CanonicalSnapshot, actorId: string, tokenHash: string,
+  cardIds: readonly string[], actionRevision: string, seed: string, now: number,
+  currentPermit?: import("./canonical/contracts").CanonicalPermit
+): import("./canonical/contracts").CanonicalZhihengInput | null {
+  const { room, protocol } = snapshot;
+  if (protocol.kind !== "protected" || protocol.control.lifecycle !== "active" || protocol.control.scheduler_initialized !== 1
+    || room.status !== "playing" || room.write_protocol !== 1 || !["play", "play-struck"].includes(room.phase ?? "")
+    || room.pending_json !== null || (room.causal_envelope_json !== null
+      && !readRetirableCanonicalEquipment(snapshot, actorId, currentPermit)) || room.turn_seat === null || room.shared_response_commit_id
+    || snapshot.work.length || snapshot.scheduler || snapshot.scratchCount || snapshot.submissions.length
+    || !judgementRosterIsHumanOrControlledTest(snapshot) || !judgementCardLocations(snapshot)
+    || !/^[0-9a-f]{64}$/.test(tokenHash) || !actionRevision || actionRevision.length > 512
+    || !Number.isSafeInteger(now) || now < 0 || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(seed)
+    || !Array.isArray(cardIds) || !cardIds.length || cardIds.length > 108 || new Set(cardIds).size !== cardIds.length) return null;
+  const players = snapshot.players as PlayerRow[];
+  const actor = players.find(p => p.id === actorId && p.alive === 1 && p.seat === room.turn_seat && p.token_hash === tokenHash);
+  const state = parse<KingSkillState>(room.skill_state_json, {});
+  if (!actor || actor.hero !== "sun-quan" || state.turnPlayerId !== actor.id) return null;
+  const hand = parse<Card[]>(actor.hand_json, []), equipment = equipmentCards(actor);
+  const execution = resolveActiveHeroSkill("sun_quan_zhiheng", { playerId: actor.id, hero: actor.hero, role: actor.role,
+    hand, equipment, livingTargetIds: [], skillState: state }, { cardIds });
+  if (execution?.outcome.kind !== "discard_draw" || execution.outcome.sourceId !== actor.id) return null;
+  const offered = [...hand, ...equipment];
+  const selected = cardIds.map(id => offered.find(card => card.id === id));
+  if (selected.some(card => !card)) return null;
+  const cards = selected as Card[], selectedIds = new Set(cardIds);
+  const materials = publicCardMaterials(cards, [{ playerId: actor.id, hand, equipment }], "DISCARD");
+  const changes = committedDiscardChangesFromZones(actor.id, cards, hand, equipment);
+  if (!materials || !changes) return null;
+  const id = (index: number) => seed.slice(0, -8) + (((Number.parseInt(seed.slice(-8), 16) ^ index) >>> 0).toString(16).padStart(8, "0"));
+  let log = parse<string[]>(room.log_json, []);
+  const ids = new Set(Array.from({ length: cards.length + 6 }, (_, i) => id(i + 1)));
+  if (ids.size !== cards.length + 6 || log.some(line => [...ids].some(eventId => line.includes(eventId)))) return null;
+  const frame = createCausalFrame({ frameId: id(1), stage: "SETTLEMENT",
+    origin: { originSourceId: actor.id, originEffect: "public_skill_outcome", originalTargetIds: [] },
+    current: { currentSourceId: actor.id, currentEffect: "public_skill_outcome", currentTargetIds: [], resolvingPlayerId: actor.id } });
+  const envelope = createCausalEnvelope({ interactionId: id(2), frames: [frame], activeFrameId: id(1),
+    checkpoint: { checkpointId: id(3), frameId: id(1), stage: "SETTLEMENT" } });
+  const causal = contextFor(envelope, id(1));
+  log = addCardGroupEventWithPublicEffect(log, actor.name, cards, "discard", actor.name, {
+    effectId: "sun_quan_zhiheng", effectClass: "COST", activationOwnerId: actor.id, materials,
+    source: { kind: "skill", label: "Equilibrium", providerId: "sun_quan_zhiheng" }, outcome: "DRAW_COUNT_MATCHES_DISCARDED",
+  }, undefined, undefined, id(4)).log;
+  let deck = parse<Card[]>(room.deck_json, []), discard = [...parse<Card[]>(room.discard_json, []), ...cards];
+  let randomState = Number.parseInt(seed.slice(0, 8), 16) >>> 0;
+  const random = () => { randomState = (Math.imul(randomState, 1664525) + 1013904223) >>> 0; return randomState / 4294967296; };
+  const drawn: Card[] = [];
+  while (drawn.length < cards.length) {
+    if (!deck.length) {
+      if (!discard.length) return null;
+      deck = shuffle(discard, random); discard = [];
+      log = addLogWithId(log, "The discard pile is shuffled into a new draw deck.", undefined, undefined, id(6)).log;
+    }
+    drawn.push(deck.shift()!);
+  }
+  const fact = withCommittedPublicOutcome(publicFactFor(causal, "SKILL_USED", { rootEventId: id(4), actorId: actor.id,
+    affectedPlayerIds: [actor.id], label: "Equilibrium", effect: { kind: "skill_use" } }, envelope), {
+    outcomeLabel: `drew ${drawn.length} cards`, source: { kind: "skill", label: "Equilibrium" },
+    changes: [...changes, { kind: "CARD_DRAWN", playerId: actor.id, amount: drawn.length, fromZone: "DECK", toZone: "HAND" }],
+  });
+  if (!fact?.committedIdentity || !fact.committedOutcome) return null;
+  log = addLogWithId(log, `${actor.name} uses Equilibrium and draws ${drawn.length} cards.`, undefined,
+    { actorId: actor.id, importance: "essential", publicFact: fact }, id(5)).log;
+  drawn.forEach((card, index) => { log = addPrivateHandArrivalEvent(log, actor, card, { sourceZone: "deck",
+    rootEventId: id(4), interactionId: causal.interactionId, frameId: causal.frameId },
+  { action: "draw", eventId: id(index + 7), committedAt: now }); });
+  const nextHand = [...hand.filter(card => !selectedIds.has(card.id)), ...drawn];
+  const nextEquipment = Object.fromEntries(Object.entries(equipmentZone(actor)).filter(([, card]) => !card || !selectedIds.has(card.id))) as EquipmentZone;
+  const updated = { ...actor, hand_json: JSON.stringify(nextHand), equipment_json: JSON.stringify(nextEquipment) };
+  const updatedPlayers = players.map(p => p.id === actor.id ? updated : p);
+  const losses = equipment.filter(card => selectedIds.has(card.id));
+  const resume: EquipmentLostResume = { kind: "phase", phase: room.phase!, playerId: actor.id,
+    handLoss: { playerId: actor.id, beforeHand: hand } };
+  let eventIndex = cards.length + 7;
+  const eventId = () => id(eventIndex++);
+  const next = losses.length ? afterCanonicalPaidEquipment({ ...room, last_activity_at: null },
+    equipmentLostRecords(actor.id, losses, "active_skill_cost"), resume, updatedPlayers, deck, discard, log, eventId)
+    : afterCanonicalPaidHandLoss({ phase: room.phase!, pending: null, log, keepCausal: false }, updatedPlayers,
+      room.turn_seat, resume.handLoss, eventId);
+  if (!next || next.phase !== room.phase || next.pending || next.keepCausal || next.log !== log) return null;
+  return { kind: "w05_zhiheng", actorId, targetId: actorId, tokenHash, actionRevision, seed,
+    expectedTurnSeat: actor.seat, expectedTurnEpoch: room.turn_epoch, expectedPhase: room.phase!, expectedPendingJson: null,
+    observedAtMs: now, phase: room.phase as "play" | "play-struck", pendingJson: null, causalEnvelopeJson: null,
+    logJson: JSON.stringify(log), skillStateJson: JSON.stringify({ ...state, turnPlayerId: actor.id, zhihengUsed: true }),
+    cardIds: [...cardIds], handJson: updated.hand_json, equipmentJson: updated.equipment_json,
+    deckJson: JSON.stringify(deck), discardJson: JSON.stringify(discard) };
 }
 
 /** Open Fanjian only from the actor's actual legal Play action. */
@@ -19879,6 +19969,20 @@ async function postRoomCore(request: Request, routeContext?: unknown, drawTrace?
         const read = await readCanonicalSnapshot(env.DB, room.id, room.code);
         const input = read.kind === "snapshot" ? buildCanonicalRende(read.snapshot, liveMe.id, liveMe.token_hash,
           execution.outcome.targetId, execution.outcome.cardIds, revision, crypto.randomUUID(), Date.now()) : null;
+        if (!input) return json({ error: "That protected skill is no longer available.", stale: true }, 409);
+        const result = await executeCanonicalPlayTransition(env.DB,
+          (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO, room.id, room.code, input);
+        return result.kind === "committed" ? json({ room: await roomState(code, token) })
+          : json({ error: "That protected skill could not be safely committed.", stale: result.status === 409 }, result.status);
+      }
+      if (liveRoom.write_protocol === 1 && execution.outcome.kind === "discard_draw") {
+        if (internalBot || botContext || !liveMe.token_hash || execution.outcome.sourceId !== liveMe.id)
+          return json({ error: "That protected skill is unavailable." }, 409);
+        const revision = await actionRevisionFor(liveRoom, livePlayers, liveMe.id);
+        if (revision !== expectedRevision) return json({ error: "The turn changed before that hero skill resolved.", stale: true }, 409);
+        const read = await readCanonicalSnapshot(env.DB, room.id, room.code);
+        const input = read.kind === "snapshot" ? buildCanonicalZhiheng(read.snapshot, liveMe.id, liveMe.token_hash,
+          execution.outcome.cardIds, revision, crypto.randomUUID(), Date.now()) : null;
         if (!input) return json({ error: "That protected skill is no longer available.", stale: true }, 409);
         const result = await executeCanonicalPlayTransition(env.DB,
           (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO, room.id, room.code, input);

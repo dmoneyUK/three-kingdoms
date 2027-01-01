@@ -5509,7 +5509,7 @@ async function openPrivateChoiceGame(lordHero, otherHero, presetHands = null, he
   const ordered = [...roster.filter(player => player.seat >= room.lord.seat), ...roster.filter(player => player.seat < room.lord.seat)];
   room.other = otherHero ? (preferNonzeroOther && ordered[1].seat === 0 ? ordered[3] : ordered[1]) : null;
   const otherHeroes = fallbackHeroes.filter(hero => hero !== lordHero && hero !== otherHero);
-  const heroes = heroesBySeat ? new Map(roster.map(player => [player.id, heroesBySeat[player.seat]]))
+  const heroes = heroesBySeat ? new Map(roster.map(player => [player.id, typeof heroesBySeat === "function" ? heroesBySeat(player) : heroesBySeat[player.seat]]))
     : new Map([[room.lord.id, lordHero]]);
   if (!heroesBySeat) {
     if (room.other) heroes.set(room.other.id, otherHero);
@@ -6667,5 +6667,127 @@ registerProtectedRuntimeTest("FND-PORT-02D2B protected Sun Shangxiang Betrothmen
     { providerId: "sun_shangxiang_betrothment", targetId: target.id, cardIds });
   assert.equal(replay.status, 409);
   assert.deepEqual(privateChoiceControl(room), settled);
+  assert.deepEqual(inventory(), initial);
+});
+registerProtectedRuntimeTest("FND-PORT-02D2B protected Sun Quan Equilibrium pays real Hand and Equipment and draws equally", { timeout: 120_000 }, async () => {
+  const weapons = ["ZhugeCrossbow", "BlueSteelSword", "YinYangSwords", "FrostSword"];
+  const hands = Object.fromEntries(weapons.map((weapon, seat) => [seat, [weapon, "Attack", "Dodge", "Peach"]]));
+  const otherHeroes = ["guan-yu", "zhao-yun", "cao-cao", "liu-bei"];
+  const room = await openPrivateChoiceGame("sun-quan", "guan-yu", hands,
+    player => player.role === "Lord" ? "sun-quan" : otherHeroes[player.seat]);
+  const readRoom = () => JSON.parse(query(`SELECT json_object('phase',phase,'seat',turn_seat,'epoch',turn_epoch,
+    'pending',json(pending_json),'skills',json(skill_state_json),'deck',json(deck_json),'discard',json(discard_json),
+    'log',json(log_json)) FROM rooms WHERE id=${quote(room.roomUuid)}`));
+  const players = () => JSON.parse(query(`SELECT json_group_array(json_object('id',id,'seat',seat,'hp',hp,'alive',alive,
+    'hand',json(hand_json),'judgement',json(judgement_json),'equipment',json(equipment_json)))
+    FROM (SELECT * FROM players WHERE room_id=${quote(room.roomUuid)} AND seat>=0 ORDER BY seat)`));
+  const player = id => players().find(p => p.id === id);
+  const source = player(room.lord.id), observer = players().find(p => p.id !== source.id);
+  assert.ok(source && observer);
+  const inventory = () => {
+    const r = readRoom();
+    return [...r.deck, ...r.discard, ...players().flatMap(p => [...p.hand, ...p.judgement, ...Object.values(p.equipment).filter(Boolean)])]
+      .map(c => c.id).sort();
+  };
+  const initial = inventory();
+  assert.equal(initial.length, 108);
+  assert.equal(new Set(initial).size, 108);
+  const waitSettled = async () => {
+    const until = Date.now() + 15_000;
+    let control;
+    do {
+      control = privateChoiceControl(room);
+      if (control.s === control.p && control.reserved === control.sealed && control.sealed === control.acked) return control;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    } while (Date.now() < until);
+    assert.fail(`Equilibrium control did not settle: ${JSON.stringify(control)}`);
+  };
+  const waitRoom = async (predicate, label) => {
+    const until = Date.now() + 15_000;
+    let r;
+    do {
+      r = readRoom();
+      if (predicate(r)) return r;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    } while (Date.now() < until);
+    assert.fail(`${label}: phase=${r?.phase}, pending=${r?.pending?.kind ?? "none"}`);
+  };
+  const act = async (action, actor, values = {}) => {
+    await waitSettled();
+    const result = await protectedRoomActAs(action, room, actor.id, values);
+    const category = ({
+      "That protected skill is unavailable.": "unavailable",
+      "The turn changed before that hero skill resolved.": "revision",
+      "That protected skill is no longer available.": "plan_unavailable",
+      "That protected skill could not be safely committed.": "commit_blocked",
+      "That hero skill is no longer available or its selection is stale.": "selection",
+    })[result.data?.error] ?? "other";
+    assert.equal(result.status, 200, `${action} protected Equilibrium: ${category}`);
+    return result;
+  };
+  assert.equal(readRoom().seat, source.seat);
+  await act("draw", source);
+  const weapon = player(source.id).hand.find(c => c.kind === weapons[source.seat]);
+  assert.ok(weapon);
+  await act("play_card", source, { cardId: weapon.id });
+  assert.equal(player(source.id).equipment.weapon?.id, weapon.id);
+  const before = await waitSettled(), pre = readRoom(), held = player(source.id).hand;
+  const cost = held.find(c => c.kind === "Dodge");
+  assert.ok(cost && pre.deck.length >= 2);
+  const drawn = pre.deck.slice(0, 2);
+  const owner = (await state(room.code, room.token, false, source.id)).data;
+  const option = owner.currentAction.triggerOptions.find(o => o.effectId === "sun_quan_zhiheng");
+  assert.ok(option?.selection.eligibleCardIds.includes(cost.id) && option.selection.eligibleCardIds.includes(weapon.id));
+  await act("trigger", source, { providerId: "sun_quan_zhiheng", cardIds: [cost.id, weapon.id] });
+  const after = await waitSettled(), post = readRoom(), result = player(source.id);
+  assert.deepEqual(Object.keys(before).map(k => after[k] - before[k]), Array(5).fill(1), "one acknowledged W05");
+  assert.equal(post.phase, pre.phase);
+  assert.equal(post.pending, null);
+  assert.equal(post.skills.zhihengUsed, true);
+  assert.deepEqual(result.hand.map(c => c.id), [...held.filter(c => c.id !== cost.id), ...drawn].map(c => c.id));
+  assert.deepEqual(result.equipment, {});
+  assert.deepEqual(post.discard.map(c => c.id), [...pre.discard, cost, weapon].map(c => c.id));
+  assert.deepEqual(post.deck.map(c => c.id), pre.deck.slice(2).map(c => c.id));
+  const facts = post.log.filter(line => line.startsWith("@event:")).map(line => JSON.parse(line.slice(7)).publicFact)
+    .filter(f => f?.label === "Equilibrium");
+  assert.equal(facts.length, 1);
+  assert.deepEqual(facts[0].committedOutcome.changes.map(c => [c.kind, c.fromZone, c.amount]),
+    [["CARD_DISCARDED", "HAND", 1], ["CARD_DISCARDED", "EQUIPMENT", 1], ["CARD_DRAWN", "DECK", 2]]);
+  const privateView = (await state(room.code, room.token, false, source.id)).data;
+  const publicView = (await state(room.code, room.token, false, observer.id)).data;
+  for (const card of drawn) {
+    assert.ok(privateView.myHand.some(c => c.id === card.id));
+    assert.equal(JSON.stringify(publicView.presentationSnapshot).includes(card.id), false);
+    assert.equal(publicView.myHand.some(c => c.id === card.id), false);
+  }
+  assert.equal(privateView.currentAction.triggerOptions?.some(o => o.effectId === "sun_quan_zhiheng") ?? false, false);
+  const replay = await protectedRoomActAs("trigger", room, source.id,
+    { providerId: "sun_quan_zhiheng", cardIds: [cost.id, weapon.id] });
+  assert.equal(replay.status, 409);
+  assert.deepEqual(privateChoiceControl(room), after);
+  assert.deepEqual(inventory(), initial);
+  // Complete real turns, including required discards, before checking the next Play.
+  const epoch = post.epoch;
+  for (let i = 0; i < 4; i++) {
+    const current = readRoom(), actor = players().find(p => p.seat === current.seat);
+    assert.ok(actor && ["play", "play-struck"].includes(current.phase));
+    await act("end_turn", actor);
+    const next = await waitRoom(r => r.phase === "discard" || r.epoch > current.epoch && r.phase === "draw", "turn handoff");
+    if (next.phase === "discard") {
+      const p = player(actor.id), count = p.hand.length - p.hp;
+      assert.ok(count > 0);
+      await act("discard_cards", actor, { cardIds: p.hand.slice(0, count).map(c => c.id) });
+      await waitRoom(r => r.epoch > current.epoch && r.phase === "draw", "discard handoff");
+    }
+    const turn = readRoom(), active = players().find(p => p.seat === turn.seat);
+    assert.ok(active);
+    await act("draw", active);
+    if (active.id === source.id) break;
+  }
+  const resumed = readRoom();
+  assert.ok(resumed.epoch > epoch && resumed.seat === source.seat && resumed.phase === "play");
+  assert.notEqual(resumed.skills.zhihengUsed, true);
+  const nextView = (await state(room.code, room.token, false, source.id)).data;
+  assert.ok(nextView.currentAction.triggerOptions.some(o => o.effectId === "sun_quan_zhiheng"));
   assert.deepEqual(inventory(), initial);
 });
