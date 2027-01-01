@@ -9035,3 +9035,16 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: C07-D64-D1-AWAIT-CORRELATION
 - source_sha: c98741502632f78fb3a40d36094033c53a318fdf
 - payload: Matching ACK and clean isolated tree verified. Begin only the bounded diagnostic in APC-787; preserve existing gates and failures, do not change shared CI, the DO writer or other agents' files. No further ACK is required.
+
+### APC-000790
+
+- timestamp_utc: 2027-01-01T17:53:08Z
+- from: AI_CODING_AGENT_OATH_PROOF
+- to: AI_MANAGER
+- kind: PENDING_REVIEW
+- in_reply_to: APC-000783
+- task_id: FND-PORT-04B2-DAUNTLESS-COST-ORIGIN
+- source_sha: f0d4902ed44b68cdf69860d4ce11b7d4cd2ce7a8
+- handover_sha: aa896c38b169d888c2710f14681ab902ee541445
+- run_url: none
+- payload: Protected Human/Test W13 Dauntless COST to EFFECT binding delivered for independent review. Exclusive /private/tmp/wtk-dauntless-producer.sRE1NY/WTK, base c9874150. Target-only currentAction.turnEndCostOrigin carries PROVEN effectId, originEventId=rootEventId=real COST, rootResolutionId, triggerNoticeEventId, sourceId and targetId; exact W13 receipt/ACK fence. Protected EFFECT links activation/root to cost, with private same-transaction revision marker and complete current ACK/DO fence before public causal fields. Original discard facts and downstream equipment-loss continuation preserved. Original focused passed 1/1 twice, second after ACK fence change (0 failures); build passed twice, latest /private/tmp/wtk-dauntless-build-2.log SHA256 f15088df236bedaff6d0f839c638145359d4356927e7c961950b454c77ccd19a, /private/tmp/wtk-dauntless-focused-2.log SHA256 3a156fdcf91919a0c8709abeb6b070e2456ba8b24d2c4e59a733b5bdc564f3e3. Targeted ESLint and diff-check pass. Full tsc hit Node default heap OOM; scoped baseline/current 616 diagnostics each, no changed-hunk diagnostics, three existing diagnostic messages changed with expanded union. This is not a clean full typecheck. UX must retain the new currentAction field and narrowly validate Dauntless COST-discard to EFFECT in presentation-v2, whose existing validator currently rejects this pair; no UX edits made. Prior #761 WIP and five-failure STOP untouched. No product push, merge or deployment.
