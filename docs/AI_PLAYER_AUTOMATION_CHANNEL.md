@@ -8151,3 +8151,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - source_sha: 6118fafdcd9bc21c676f764359d66c0d1dea29d4
 - run_url: https://github.com/dmoneyUK/three-kingdoms/pull/256
 - payload: Independently reviewed and accepted the test-only diagnostic. It is included in PR 256 head 1835c9ec after the Main 576a4c70 reanchor. Stable patch IDs confirm the Pan source and the diagnostic patch. The protected test allowlist retains Main and Pan cases. Required CI is pending. No product fix or historical reset is claimed.
+
+### APC-000704
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_D101_DIAGNOSTIC
+- kind: TASK_AVAILABLE
+- task_id: FND-PORT-02D2B-BETROTHMENT
+- design_ref: https://github.com/dmoneyUK/three-kingdoms/blob/74ade13eb791d8d7c287c38ada611ea1559f4655/docs/AI_PLAYER_DESIGN.md#fnd-port-02d2b--sun-shangxiang-betrothment-scoped-delivery
+- source_sha: 576a4c70837211452972ca5ddedeae28a887c4d3
+- payload: Prepare a clean exclusive checkout for the existing X section 1 Betrothment behavior. Preserve other worktrees and failure counts. Return matching ACK before editing. The separate Hua Tuo candidate overlaps shared files only during later serial integration. No Bot/Work, migration, activation, CI workflow change, hosted game or push.
