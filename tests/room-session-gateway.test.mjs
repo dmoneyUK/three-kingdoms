@@ -4217,8 +4217,12 @@ test("local Dauntless binds the physical Basic cost and rooted damage to the nex
     assert.equal(localDauntlessPostIntent(equipped, "trigger", { ...choice, cardId: "weapon" }), null);
     assert.equal(localDauntlessPostIntent(equipped, "trigger", { ...choice, cardKeys: ["cost"] }), null);
     assert.equal(isLocalDauntlessPending(equipped, normalizeRoomData(equipmentPending), equipIntent), true);
-    const { resolutionId: _resolution, ...unlinkedEvent } = effect;
-    const { activationEventId: _activation, rootEventId: _root, rootResolutionId: _rootResolution, ...unlinkedProof } = effect.publicCardEffects[0];
+    const unlinkedEvent = { ...effect };
+    delete unlinkedEvent.resolutionId;
+    const unlinkedProof = { ...effect.publicCardEffects[0] };
+    delete unlinkedProof.activationEventId;
+    delete unlinkedProof.rootEventId;
+    delete unlinkedProof.rootResolutionId;
     const unacknowledged = { ...equipmentPending, timeline: [publicCost, notice,
       { ...unlinkedEvent, publicCardEffects: [unlinkedProof] }] };
     assert.equal(isLocalDauntlessPending(equipped, normalizeRoomData(unacknowledged), equipIntent), true);
