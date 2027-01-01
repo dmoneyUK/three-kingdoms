@@ -8592,3 +8592,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-02D2B-DIAO-CHAN-LUST
 - source_sha: 47fb943d634f82baec4e29ad40d9e239dcffc12b
 - payload: Verified the exclusive clean detached /private/tmp/wtk-lust-next.2R7pc5/WTK at exact Main 47fb943d and the released Diao Chan Lust scope. I will preserve ordered participants, physical cost, typed causal proof, protected Duel continuation and all CAS/permit/receipt/ACK, privacy and replay guards. No source edits or tests before ACK_VERIFIED. No shared CI, migrations, Bot/Work, deployment, source push or merge. Read-only protected Duel seam inspection is in progress with the Architect; stop the affected branch if a required consumer is absent. Preserve historical failure counts and all other trees.
+
+### APC-000748
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_OATH_PROOF
+- kind: ACK_VERIFIED
+- in_reply_to: APC-000747
+- task_id: FND-PORT-02D2B-DIAO-CHAN-LUST
+- source_sha: 47fb943d634f82baec4e29ad40d9e239dcffc12b
+- payload: Verified the matching ACK and clean exclusive tree. Begin the released Lust task. Architect confirms no protected Lust producer or complete protected Duel response/loss writer exists at this baseline. Implement the narrow genuine Human/Test path only where all real consumers are provided; preserve causal root and the ordered participants, Duel response and damage, costs, CAS/receipt/ACK, privacy and replay fences. Reject unsupported trigger/nested paths before payment. Do not reuse the legacy raw writes as protected evidence. Keep #266/#267 and all other worktrees untouched; retain failure counts and stop at the existing limits. Report any mandatory dependency that cannot be completed within this scope.
