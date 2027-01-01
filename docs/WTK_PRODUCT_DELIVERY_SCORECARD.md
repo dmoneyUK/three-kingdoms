@@ -1,6 +1,6 @@
 # WTK 产品交付清单与进度
 
-**R15 · 2027-01-01 · 基线 Main d730cb40**
+**R16 · 2027-01-01 · 基线 Main b1c0e3d0**
 
 本清单衡量现有 Master 路线图的独立交付结果。原 53 个 AI 和 19 个 UX 技术项仍作为设计与执行合同，不再用其整项关闭数代表产品进度。清单把已交付的有限行为和剩余范围分开，技术项映射见文末。
 
@@ -52,6 +52,8 @@ R13 核对 [#247](https://github.com/dmoneyUK/three-kingdoms/pull/247) 的刚烈
 R14 核对 [#249](https://github.com/dmoneyUK/three-kingdoms/pull/249) 的潘凤斧摸牌或体力代价及真实濒死续接，补 AI-14 的限定武器反应。其他伤害、转移、防止及嵌套范围仍开放，固定分不变。#249 的 [Main CI/CD](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52905151688)、#221 的 [Main CI/CD](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52805167176) 均成功。
 
 R15 核对 [#251](https://github.com/dmoneyUK/three-kingdoms/pull/251) 的潘凤斧非致死摸牌私有到达、同实例时钟与恢复出牌。该限定范围已合入， [Main CI/CD](https://github.com/dmoneyUK/three-kingdoms/actions/runs/53040387744) 成功。UX-07/08 的其他适用路径仍开放，固定场景分不变。致濒死分支由 [#253](https://github.com/dmoneyUK/three-kingdoms/pull/253) 补充真实救援、恢复出牌与私牌到达；其 PR CI 已通过，Main 流程运行中。
+
+R16 核对 [#252](https://github.com/dmoneyUK/three-kingdoms/pull/252) 的桃园结义或无懈可击付款来源读取，以及 [#256](https://github.com/dmoneyUK/three-kingdoms/pull/256) 的潘凤斧自损未获救援后的败亡与下一活座。#252 的 Main CI/CD 成功。#256 的 PR CI 全绿，Main 的 [bot API](https://github.com/dmoneyUK/three-kingdoms/actions/runs/53076099013) 在既有流离用例断言失败，部署跳过，AI Manager 处理原日志。其余场景及 UX 实际接入仍开放，固定分不变。
 
 ## AI Player 主责
 
