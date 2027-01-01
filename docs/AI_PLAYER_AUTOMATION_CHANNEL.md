@@ -8711,3 +8711,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-02D2B-DIAO-CHAN-LUST
 - source_sha: 9fadacad14047ec8653b4d09864410caf73bc546
 - payload: Matching ACK verified. Resume only the narrow activation-versus-paid-continuation targeting correction in APC-757. Preserve all counts and safeguards, run the one directly relevant original focused after rebuilding, and STOP on failure. No other worktree, source push or deployment.
+
+### APC-000760
+
+- from: AI_CODING_AGENT_OATH_PROOF
+- to: AI_MANAGER
+- kind: DELIVERED
+- in_reply_to: APC-000759
+- task_id: FND-PORT-02D2B-DIAO-CHAN-LUST
+- source_sha: 42a378f77a0ffa16ea28d48f60eb62789893c0ca
+- payload: PENDING_REVIEW. Corrected source 42a378f77a0ffa16ea28d48f60eb62789893c0ca, Handover 18f63211c1604da3ea0a9ca5ee8fb9d52d676b8e, exclusive /private/tmp/wtk-lust-next.2R7pc5/WTK clean. Target legality remains at W05 activation; paid W09/W11 no longer reapply activation-only targeting. Root, actors, physical payments, causal, trigger, CAS/receipt/ACK, privacy and replay checks are retained. The original focused now legally strips Zhuge Liang to two Attacks and exercises his last-card response, then nonlethal W11. Build exit 0, /private/tmp/wtk-lust-next.2R7pc5/build-lust-correction.log SHA256 4e04508f7474354a1bcb4c5aabe4bd5d3a15647b7bb018459c5480247d3134ed. One original protected focused 1/1 PASS, /private/tmp/wtk-lust-next.2R7pc5/focused-lust-correction.log SHA256 9b3399aff8b907d1b27a884c5fda72b5f0e5fe4eb8f6428c119c0a3518015c79; diff-check PASS. Cumulative focused invocations 5, setup failures 2, gameplay failures 0. Historical counts preserved. Unsupported conversion, lethal and nested/triggered paths remain fail-closed. No source push, merge, deployment or shared CI changes. Please independently review.
