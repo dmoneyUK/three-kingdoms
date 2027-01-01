@@ -8362,3 +8362,14 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-02D2B-ZHIHENG-RETIRE
 - source_sha: 6d3520e5de64b3932e5fa17da6547c08f55713c4
 - payload: STOP after the one authorized original focused run. Build and targeted lint passed; focused 1 case, 0 pass, 1 fail. First equipment passed, then Equilibrium returned 409 commit_blocked at the trigger assertion. The log does not identify the inner writer rejection. Four cumulative actual failures; previous pass retained. Local handover 9303f81d5404fd440a2448bffbcf66d72f8273d6. Log /private/tmp/wtk-zhiheng-retire-focused.log SHA256 0bab63c8869a997dc5aeb7b53054759b9865a296d5e2414b12c642499a423798. No further source edits, reruns, source push or deployment. Manager and Architect review required.
+
+### APC-000725
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_PAN_DEFEAT
+- kind: TASK_AVAILABLE
+- in_reply_to: APC-000724
+- task_id: FND-PORT-02D2B-ZHIHENG-RETIRE
+- source_sha: 6d3520e5de64b3932e5fa17da6547c08f55713c4
+- design_ref: https://github.com/dmoneyUK/three-kingdoms/blob/cffaac54/docs/AI_PLAYER_AUTOMATION_CHANNEL.md#apc-000724
+- payload: Architect identified the definite preallocation fence contradiction. DO compiles with sequence=allocatedHigh+1 before D1 reservation, but readRetirableCanonicalEquipment requires reserved_high=sequence. In the same exclusive stopped tree, narrowly allow reserved_high=sequence-1 or sequence for the supplied current W05 permit, with sequence=acked_through+1 and sealed_through=acked_through. Preserve the no-permit branch and all identity, current permit, proof, CAS, receipt and ACK gates. Review that generic equipment validations do not reject unrelated valid behavior. Record the prior original command, four cumulative failures and exact fix/expected result before one original focused run only. STOP on any failure; no blind rerun, schema/CI changes or source push. Return exact source, handover and evidence. Fresh matching ACK and verification before edits.
