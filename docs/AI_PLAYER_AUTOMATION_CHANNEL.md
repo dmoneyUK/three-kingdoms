@@ -9083,3 +9083,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - source_sha: d8b16dd0bf6fdfc2a5848c2e1954659b9ca4b76a
 - run_url: https://github.com/dmoneyUK/three-kingdoms/pull/282
 - payload: Independently reviewed test-only diagnostic opt-in and original focused 1/1 evidence. PR 282 exact 7da34451db0002649e2c78d8ba912572b2e55888 has the identical stable patch ID. The two prior named failures remain; HTTP 500 was not reproduced and no product root cause is claimed. Required CI is pending.
+
+### APC-000794
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_AXE_FIXTURE
+- kind: RELEASE
+- task_id: FND-PORT-02D2B-ZHIHENG-REANCHOR
+- source_sha: 52d84f9badfe3be4ac30706c25189dc391033570
+- run_url: https://github.com/dmoneyUK/three-kingdoms/pull/266
+- payload: In a new exclusive isolated worktree, re-anchor the existing reviewed Zhiheng candidate to exact Main c98741502632f78fb3a40d36094033c53a318fdf. Preserve original PR and all historical failures, including four earlier failures and the distinct canceled CI with HY01, Burning Bridges, C07 and D100-C failures. Resolve only ordinary conflicts within the original accepted scope. No tests, reruns, pushes, PR mutation or gate changes. Stop on semantic conflicts or an applicable hard STOP and report the exact blocker. Record candidate SHA, net diff and conflict resolution in your own Handover. Append matching ACK and wait for ACK_VERIFIED before edits.
