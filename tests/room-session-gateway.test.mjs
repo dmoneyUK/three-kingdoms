@@ -3990,19 +3990,24 @@ test("local damage reactions publish only proven clocked outcomes", async () => 
       assert.equal(lethalGateway.store.getClockSnapshot()?.instance, lethalInstance);
       assert.equal(lethalGateway.store.getSnapshot().actionRevision, next.actionRevision);
     }
+    let pendingClockCleared = false, successorClockCleared = false;
     const defeatGateway = v1Harness({
       readCapability: candidate => localRoomReadCapability(candidate ?? defeatGateway.store.getSnapshot()),
       canWaitForLocalAxeRead: (candidate, view) => {
         const pair = defeatGateway.store.getPairedSnapshot();
-        return Boolean(view.active && view.instance && pair.sessionView.epoch === view.epoch
+        const accepted = Boolean(view.active && view.instance && pair.sessionView.epoch === view.epoch
           && pair.sessionView.instance === view.instance && pair.sessionView.viewerId === view.viewerId
           && isLocalPanFengAxeDefeatPending(pair.room, candidate));
+        if (accepted) pendingClockCleared = defeatGateway.store.getClockSnapshot() === null;
+        return accepted;
       },
       retainLocalCoherentResult: (candidate, view) => {
         const pair = defeatGateway.store.getPairedSnapshot();
-        return Boolean(view.active && view.instance && view.viewerId === source && view.roomCode === "ABCDE"
+        const accepted = Boolean(view.active && view.instance && view.viewerId === source && view.roomCode === "ABCDE"
           && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
           && pair.sessionView.viewerId === view.viewerId && isLocalPanFengAxeDefeatSuccessor(pair.room, candidate));
+        if (accepted) successorClockCleared = defeatGateway.store.getClockSnapshot() === null;
+        return accepted;
       },
     });
     defeatGateway.queue(json({ ...dying, timeline: dying.timelineHistory }));
@@ -4011,13 +4016,16 @@ test("local damage reactions publish only proven clocked outcomes", async () => 
     await defeatGateway.gateway.refresh();
     const defeatInstance = defeatGateway.gateway.view.instance;
     const defeatBefore = defeatGateway.store.getSnapshot();
+    assert.ok(defeatGateway.store.getClockSnapshot());
     defeatGateway.queue(v1Response({ value: { ...defeatPending, timeline: defeatPending.timelineHistory } }));
     assert.equal(await defeatGateway.gateway.refresh({ forceFresh: true }), false);
+    assert.equal(pendingClockCleared, true);
     assert.equal(defeatGateway.store.getSnapshot(), defeatBefore);
     assert.equal(defeatGateway.gateway.view.instance, defeatInstance);
     defeatGateway.queue(v1Response({ value: { ...defeated, timeline: defeated.timelineHistory,
       publicPanFengDefeat: { ...defeatProof, privateNoise: "discarded" } } }));
     await defeatGateway.gateway.refresh({ forceFresh: true });
+    assert.equal(successorClockCleared, true);
     assert.ok(defeatInstance);
     assert.equal(defeatGateway.gateway.view.instance, defeatInstance);
     assert.equal(defeatGateway.requests.at(-1).mode, "v1");

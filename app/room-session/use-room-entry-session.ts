@@ -491,14 +491,10 @@ export function useRoomEntrySession(): RoomEntrySession {
       canWaitForLocalAxeRead: (candidate, view) => {
         const pair = roomSessionStore.getPairedSnapshot();
         const current = pair.room;
-        const clock = roomSessionStore.getClockSnapshot();
         return Boolean(current && view.active && view.instance && view.roomCode === current.code
           && view.viewerId === current.meId && pair.sessionView.epoch === view.epoch
           && pair.sessionView.instance === view.instance && pair.sessionView.viewerId === view.viewerId
-          && (isLocalAxePending(current, candidate) || (clock?.epoch === view.epoch
-            && clock.instance === view.instance && clock.viewerId === view.viewerId
-            && estimateRoomClock(clock, performance.now(), typeof document === "undefined" || document.visibilityState !== "hidden")
-            && isLocalPanFengAxeDefeatPending(current, candidate))));
+          && (isLocalAxePending(current, candidate) || isLocalPanFengAxeDefeatPending(current, candidate)));
       },
       retainLocalAxeResult: (candidate, view, intent, revision) => {
         const pair = roomSessionStore.getPairedSnapshot();
@@ -544,12 +540,9 @@ export function useRoomEntrySession(): RoomEntrySession {
         }
         const current = pair.room;
         if (isLocalPanFengAxeDefeatSuccessor(current, candidate)) {
-          const clock = roomSessionStore.getClockSnapshot();
           return Boolean(view.active && view.instance && view.roomCode === current?.code && view.viewerId === current?.meId
             && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
-            && pair.sessionView.viewerId === view.viewerId && clock?.epoch === view.epoch
-            && clock.instance === view.instance && clock.viewerId === view.viewerId
-            && estimateRoomClock(clock, performance.now(), typeof document === "undefined" || document.visibilityState !== "hidden"));
+            && pair.sessionView.viewerId === view.viewerId);
         }
         return Boolean(view.instance && view.active && view.viewerId === current?.meId && view.roomCode === current?.code
           && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
