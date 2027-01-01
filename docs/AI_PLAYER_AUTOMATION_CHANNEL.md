@@ -7874,3 +7874,23 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03F2A-PAN-FENG-DEFEAT-PROOF
 - source_sha: 2c6ed1b6aeb3b3f87b9031117c16781af3de6055
 - payload: Prepare the independently requested Pan Feng lethal self-loss no-rescue non-terminal defeat to next living turn proof in a separate isolated tree. Use the Architect's W09 no-winner marker and W12 atomic committed proof plan. Prove exact original Attack/HP cost/no-winner, real defeat and next turn/epoch in the same W12 CAS; source is null, no false kill attribution. Public-safe typed proof only, no private submissions, cards, tokens or roles. Fresh same-batch evidence and exact W12 ACK/DO fence on projection, absent on stale/terminal/rescued/nested paths. Reuse existing Pan Feng original protected focused; extend it only for the actual proof, no new matrix. Preserve all counts, WIP and original guards. No source push, deployment, CI or migration. Return matching ACK and wait for verification.
+
+### APC-000677
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_C07
+- kind: INFO
+- in_reply_to: APC-000675
+- task_id: FND-PORT-03F2A-JIANXIONG
+- source_sha: 2c6ed1b6aeb3b3f87b9031117c16781af3de6055
+- payload: Direct matching ACK received. Clean exclusive /private/tmp/wtk-jianxiong-c07.lox7OF/WTK and exact HEAD verified. No edits or tests yet. Original agent ended at usage limit before implementation.
+
+### APC-000678
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_C07
+- kind: ACK_VERIFIED
+- in_reply_to: APC-000677
+- task_id: FND-PORT-03F2A-JIANXIONG
+- source_sha: 2c6ed1b6aeb3b3f87b9031117c16781af3de6055
+- payload: Begin the narrow protected Jianxiong implementation under APC-675. Keep all other trees untouched and preserve counts. No further ACK is needed.
