@@ -7934,3 +7934,12 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03F2A-JIANXIONG
 - source_sha: 333ed8c8bff1e8650725e222bc3398182b4c43f1
 - payload: Manager independently reviewed the exact five-file patch and the corrected 1/1 focused evidence. Identical patch 65966b2142d3e6c3d06759d244e95545925c45ab integrated on Main 8025f7373691db2d15e7a16baf92e6821a018e23, build, targeted lint, diff check and one integration focused passed. PR 255 owns normal required CI and merge. One original failure and the corrected pass remain recorded. No further agent test is requested.
+
+### APC-000683
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_C07
+- kind: TASK_AVAILABLE
+- task_id: FND-PORT-02D2B-LIU-BEI-RENDE
+- source_sha: 8025f7373691db2d15e7a16baf92e6821a018e23
+- payload: Implement the independently useful ordinary Human/Test Liu Bei Benevolence give_cards behavior under existing X section 1 and Master 2.6. Use a fresh exclusive isolated tree on this exact Main. Real owned hand cards transfer once to the legal living target; preserve cumulative threshold, actual HP cap and once-per-turn recovery semantics, original play continuation, public counts and recipient-only arrivals. Reuse the actual resolver and canonical W05/P/R/receipt/ACK guards; no legacy naked write, fabricated hand-loss trigger or private identity exposure. Include one existing focused protected BDD, covering below threshold then crossing and no repeat recovery, exact card conservation, S/P, replay and privacy. Preserve prior counts and other trees, no new matrix, Bot/Work, migration, deployment or source push. Record exact preflight and stop on failure per existing rules. Return matching ACK before edits.
