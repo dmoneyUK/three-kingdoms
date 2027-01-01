@@ -11,6 +11,8 @@ function messageEvent(entry: string, index: number, decoded?: DecodedLogEntry) {
 
 function timelineRecordFields(value: Record<string, unknown>, publicSequences: ReadonlyMap<string, number> | null) {
   const fields = { ...value };
+  // Server-only receipt; the authorized viewer receives a separately validated projection.
+  delete fields.canonicalOathSecondWindResult;
   delete fields.botTargetPressure;
   delete fields.publicSequenceWatermark;
   delete fields.publicSequence;
