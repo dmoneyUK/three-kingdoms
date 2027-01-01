@@ -2,6 +2,17 @@
 
 Current assignments and recovery ownership are in the [Manager Handover](AI_PLAYER_MANAGER_HANDOVER.md). This roadmap retains durable delivery history.
 
+## R85 · 2027-01-01 · Dauntless delivery and remaining proof
+
+- **Main.** [#288](https://github.com/dmoneyUK/three-kingdoms/pull/288) merged ordinary no-Discard lethal Dauntless as `16fe9999126b739b9e81e54963dcd781ea1b15fe8` after required PR checks passed. [Main run 53214213487](https://github.com/dmoneyUK/three-kingdoms/actions/runs/53214213487) reports pending with no jobs at this checkpoint. Deployment is unverified. The no-Discard history retains 1 setup and 2 actual failures.
+- **Scoped PR.** [#291](https://github.com/dmoneyUK/three-kingdoms/pull/291) head `4daecef97324206cb5a00b2fbd6cc5f46e6ca3f1` contains the reviewed paid-Discard material from `627e1b04`. Original local focused 1/1 included same-store restart. [Required CI](https://github.com/dmoneyUK/three-kingdoms/actions/runs/53214730848) failed because the test required the local-only restart control in CI. No merge or deployment. Preserve the local restart proof and required CI checks.
+- **Unfinished.** Fankui source `65c7afff98e66e6d9f91bc8114ce3211117c2029` reached the real choice but returned 503. Its focused failed once after the retained 1 setup + 8 actual failures. No product acceptance. [The no-rescue public proof review](https://github.com/dmoneyUK/three-kingdoms/issues/9#issuecomment-8293650519) identified a separate missing typed link. The gameplay continuation does not supply that proof. #291's timed handoff does not establish that the next turn has begun.
+- **Other limits.** C07 specialist work remains paused until a natural CI failure supplies evidence. No threshold or CI changes. Current ownership, WIP and next steps are in the [Manager Handover](AI_PLAYER_MANAGER_HANDOVER.md) and role-owned handovers.
+
+This record creates no new implementation or release authority.
+
+---
+
 ## R84 · 2026-12-28 · Ordinary discard handoff and release boundary
 
 - **FND-PORT-04B1 / AI-18:** Master §2.5 released ordinary Human/Test over-limit discard and the next living turn. Manager accepted the scoped candidate in [#172](https://github.com/dmoneyUK/three-kingdoms/pull/172) at PR head `6ce9b11853389a1ac7e51d73ad77977ca6e24706`. The original Worker/D1/DO/Queue case passed 1/1 for exact physical discard, same-store restart, next living seat, receipt/ACK and card conservation. The required PR Lint, API and Browser checks passed in [run 52336581269](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52336581269). This is scoped acceptance for Main, with no Main merge or deployment claimed.
