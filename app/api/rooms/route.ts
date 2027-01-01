@@ -5728,6 +5728,13 @@ export function buildCanonicalBetrothment(snapshot: CanonicalSnapshot, actorId: 
     causalEnvelopeJson, sourceHandJson, sourceHp, targetHp, discardJson };
 }
 
+/** Target restrictions apply when Lust opens the Duel, not after an Attack is paid. */
+function lustPairCanStartDuel(first: PlayerRow, second: PlayerRow) {
+  return ([[first, second], [second, first]] as const).every(([source, target]) =>
+    canTargetCharacter({ sourceId: source.id, targetId: target.id, targetHero: target.hero,
+      targetHandCount: parse<Card[]>(target.hand_json, []).length, cardKind: "Duel" }));
+}
+
 /** This subset excludes every nested damage, hand-loss, delegation and multi-Attack
  * window before the cost is paid. Both possible losers must be safe. */
 function lustPairHasOrdinaryContinuation(first: PlayerRow, second: PlayerRow, players: PlayerRow[],
@@ -5736,8 +5743,6 @@ function lustPairHasOrdinaryContinuation(first: PlayerRow, second: PlayerRow, pl
   const skill = parse<KingSkillState>(room.skill_state_json, {});
   for (const [source, target, hand] of [[first, second, firstHand], [second, first, secondHand]] as const) {
     if (!source.alive || !target.alive || target.hp === null || target.hp <= 1
-      || !canTargetCharacter({ sourceId: source.id, targetId: target.id, targetHero: target.hero,
-        targetHandCount: parse<Card[]>(target.hand_json, []).length, cardKind: "Duel" })
       || damageTriggerOptions(source, target).length) return false;
     const amount = resolveDamageModifiers({ sourceId: source.id, sourceHero: source.hero, cause: "duel", baseAmount: 1, turnState: skill });
     if (amount !== 1 || damageSufferedTriggerOptions(source, { ...target, hp: target.hp - 1 }, 1,
@@ -5771,7 +5776,8 @@ export function buildCanonicalLust(snapshot: CanonicalSnapshot, actorId: string,
   const actor = players.find(p => p.id === actorId && p.alive === 1 && p.seat === room.turn_seat && p.token_hash === tokenHash);
   const first = players.find(p => p.id === firstId && p.alive === 1 && heroGender(p.hero) === "male");
   const second = players.find(p => p.id === secondId && p.alive === 1 && heroGender(p.hero) === "male");
-  if (!actor || actor.hero !== "diao-chan" || !first || !second || !lustPairHasOrdinaryContinuation(first, second, players, room)) return null;
+  if (!actor || actor.hero !== "diao-chan" || !first || !second || !lustPairCanStartDuel(first, second)
+    || !lustPairHasOrdinaryContinuation(first, second, players, room)) return null;
   const hand = parse<Card[]>(actor.hand_json, []), equipment = equipmentZone(actor), equipped = equipmentCards(actor);
   const discard = parse<Card[]>(room.discard_json, []);
   const all = [...parse<Card[]>(room.deck_json, []), ...discard, ...players.flatMap(p =>

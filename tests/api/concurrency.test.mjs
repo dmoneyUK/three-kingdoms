@@ -6359,7 +6359,7 @@ registerProtectedRuntimeTest("FND-PORT-03F2B protected Stargazing orders the act
 });
 
 registerProtectedRuntimeTest("FND-PORT-02D2B protected Lust settles real ordered Duel responses", { timeout: 90_000 }, async () => {
-  const hands = Object.fromEntries(Array.from({ length: 4 }, (_, seat) => [seat, ["Attack", "Attack", "Dodge", "Peach"]]));
+  const hands = Object.fromEntries(Array.from({ length: 4 }, (_, seat) => [seat, ["Dismantle", "Steal", "Attack", "Attack"]]));
   const room = await openPrivateChoiceGame(lustFixtureHeroes.owner, lustFixtureHeroes.first, hands, null, false,
     [lustFixtureHeroes.second, lustFixtureHeroes.fourth]);
   const readRoom = () => JSON.parse(query(`SELECT json_object('phase',phase,'seat',turn_seat,'epoch',turn_epoch,
@@ -6370,15 +6370,15 @@ registerProtectedRuntimeTest("FND-PORT-02D2B protected Lust settles real ordered
     FROM (SELECT * FROM players WHERE room_id=${quote(room.roomUuid)} AND seat>=0 ORDER BY seat)`));
   const player = id => players().find(p => p.id === id);
   const other = players().filter(p => p.id !== room.lord.id);
-  const [first, second, fourth] = other;
+  const first = other.find(p => p.id === room.other.id);
+  const [second, fourth] = other.filter(p => p.id !== room.other.id);
+  assert.ok(first && second && fourth);
   const act = async (action, id, values = {}) => {
     const result = await protectedRoomActAs(action, room, id, values);
     assert.equal(result.status, 200, `${action} protected Lust: ${result.data?.error ?? "ok"}`);
     return result;
   };
   await act("draw", room.lord.id);
-  const cost = player(room.lord.id).hand.find(c => c.kind === "Peach");
-  assert.ok(cost);
   const selectedHeroes = JSON.parse(query(`SELECT json_group_array(hero) FROM players WHERE room_id=${quote(room.roomUuid)} AND seat>=0`));
   assert.deepEqual([...selectedHeroes].sort(), Object.values(lustFixtureHeroes).sort(), "the real hero choices match the Lust fixture");
   const inventory = () => {
@@ -6389,6 +6389,29 @@ registerProtectedRuntimeTest("FND-PORT-02D2B protected Lust settles real ordered
   const original = inventory();
   assert.equal(original.length, 108);
   assert.equal(new Set(original).size, 108);
+  // Legally remove Zhuge Liang's two non-Attack cards before Lust. His second
+  // response then spends the last Hand card without retargeting the open Duel.
+  for (const kind of ["Dismantle", "Steal"]) {
+    const root = player(room.lord.id).hand.find(c => c.kind === kind);
+    assert.ok(root);
+    await act("play_card", room.lord.id, { cardId: root.id, targetId: first.id });
+    const window = readRoom().pending;
+    assert.equal(window?.kind, "negation_window");
+    for (const id of window.seatOrderPlayerIds) await act("decline_response", id, { windowId: window.windowId });
+    const until = Date.now() + 15_000;
+    while (readRoom().pending?.kind === "negation_window" && Date.now() < until)
+      await new Promise(resolve => setTimeout(resolve, 75));
+    assert.equal(readRoom().pending?.kind, "target_card");
+    const index = player(first.id).hand.findIndex(c => c.kind === kind);
+    assert.ok(index >= 0);
+    await act("choose_target_card", room.lord.id, { targetCardZone: "hand", targetCardIndex: index });
+  }
+  const attacks = player(first.id).hand;
+  assert.equal(attacks.length, 2);
+  assert.ok(attacks.every(c => c.kind === "Attack"));
+  const cost = player(room.lord.id).hand.find(c => c.kind === "Attack");
+  const reply = player(second.id).hand.find(c => c.kind === "Attack");
+  assert.ok(cost && reply);
   const settled = async () => {
     const until = Date.now() + 15_000;
     let c;
@@ -6402,12 +6425,15 @@ registerProtectedRuntimeTest("FND-PORT-02D2B protected Lust settles real ordered
   const before = await settled();
   const start = await act("trigger", room.lord.id, { providerId: "diao_chan_lust", cardIds: [cost.id], targetIds: [first.id, second.id] });
   assert.equal(readRoom().pending.actorId, first.id);
-  const attack = player(first.id).hand.find(c => c.kind === "Attack");
-  assert.ok(attack);
   const firstHp = player(first.id).hp, secondHp = player(second.id).hp;
-  await act("respond", first.id, { providerId: "card", cardId: attack.id });
+  await act("respond", first.id, { providerId: "card", cardId: attacks[0].id });
   assert.equal(readRoom().pending.actorId, second.id);
   assert.equal(readRoom().pending.continuation.attackResponseCount, 1);
+  await act("respond", second.id, { providerId: "card", cardId: reply.id });
+  assert.equal(readRoom().pending.actorId, first.id);
+  await act("respond", first.id, { providerId: "card", cardId: attacks[1].id });
+  assert.equal(player(first.id).hand.length, 0, "Zhuge Liang has activated Empty Fortress after paying his last Attack");
+  assert.equal(readRoom().pending.actorId, second.id);
   const done = await act("decline_response", second.id);
   const after = await settled(), current = readRoom();
   assert.equal(current.phase, "play");
@@ -6416,15 +6442,15 @@ registerProtectedRuntimeTest("FND-PORT-02D2B protected Lust settles real ordered
   assert.equal(player(first.id).hp, firstHp);
   assert.equal(player(second.id).hp, secondHp - 1);
   assert.equal(current.discard.filter(c => c.id === cost.id).length, 1);
-  assert.equal(current.discard.filter(c => c.id === attack.id).length, 1);
-  for (const key of ["s", "p", "reserved", "sealed", "acked"]) assert.equal(after[key], before[key] + 3, `exact Lust ${key}`);
+  for (const attack of [...attacks, reply]) assert.equal(current.discard.filter(c => c.id === attack.id).length, 1);
+  for (const key of ["s", "p", "reserved", "sealed", "acked"]) assert.equal(after[key], before[key] + 5, `exact Lust ${key}`);
   const activation = start.data.room.presentationSnapshot.diaoChanSkillNotices.find(n => n.notice === "ACTIVATION");
   const result = done.data.room.presentationSnapshot.diaoChanSkillNotices.find(n => n.notice === "DUEL_RESULT");
   assert.ok(activation && result);
   assert.equal(result.rootEventId, activation.eventId);
   assert.equal(result.failedPlayerId, second.id);
   assert.equal(result.damageSourceId, first.id);
-  assert.equal(result.responseCount, 1);
+  assert.equal(result.responseCount, 3);
   assert.deepEqual(inventory(), original);
   const replay = await protectedRoomActAs("decline_response", room, second.id);
   assert.ok(replay.status >= 400);

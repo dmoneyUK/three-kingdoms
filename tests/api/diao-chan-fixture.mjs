@@ -1,6 +1,6 @@
 import { card, quote, setEquipment, setHand, setTurn, sql } from "./test-support.mjs";
 
-export const lustFixtureHeroes = { owner: "diao-chan", first: "ma-chao", second: "zhang-fei", fourth: "sun-shangxiang" };
+export const lustFixtureHeroes = { owner: "diao-chan", first: "zhuge-liang", second: "zhang-fei", fourth: "sun-shangxiang" };
 
 export function configureLust(game, { firstHero = "guan-yu", secondHero = "cao-cao", firstHand = [], secondHand = [], cost = card("Peach", "lust-cost") } = {}) {
   const [diao, first, second, fourth] = game.room.players;
