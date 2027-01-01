@@ -223,6 +223,7 @@ function applyProfileVars(config, profile, sourceEnv) {
     vars.BOT_DEMO_ENABLED = demoOverride;
   }
   if (sourceEnv.GAME_TEST_BOT_FAST_PACING === "true") vars.BOT_TEST_FAST_PACING = "true";
+  if (profile === "bot-runtime") vars.BOT_TEST_D1_AWAIT_EVIDENCE = "true";
   if (sourceEnv.GAME_TEST_BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT === "true") vars.BOT_DEMO_DISABLE_HOURLY_ADD_LIMIT = "true";
   if (profile === "legacy-api" && sourceEnv.GAME_TEST_BOT_SCHEDULER_AUTOMATIC === "true") {
     vars.BOT_POSTWRITE_SCHEDULER_ENABLED = "true";

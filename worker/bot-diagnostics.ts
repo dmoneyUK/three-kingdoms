@@ -1,5 +1,6 @@
 import type { BotProgressErrorCode, BotProgressStage, BotSuccessorCompletionReason, BotSuccessorExpectedNextKind } from "./bot-progress";
 import type { BotCanonicalActionName } from "./bot-outcome";
+import type { BotD1AccessStats } from "./bot-mutation-guard";
 
 export type BotWakeSource = "postwrite" | "cron" | "queue";
 export type BotWorkStatus = "pending" | "claimed" | "waiting_for_human" | "consumed" | "unsupported" | "stale" | "failed";
@@ -31,10 +32,8 @@ export type BotSchedulerDiagnosticContext = {
   roomCode?: string;
   persistIssueDiagnostic?: (record: Record<string, unknown>) => Promise<void>;
   /** Bounded D1 access counters for the current Queue ticket. */
-  d1Access?: {
-    roundTrips: number; readRoundTrips: number; writeRoundTrips: number; batchRoundTrips: number;
-    statements: number; readStatements: number; writeStatements: number; unknownStatements: number;
-  };
+  d1Access?: BotD1AccessStats;
+  localD1AwaitEvidenceEnabled?: boolean;
   heroSelection?: boolean;
   ticketId?: string;
   generation?: number;
@@ -963,6 +962,8 @@ export function emitBotDiagnostic(context: BotSchedulerDiagnosticContext | undef
       if (context.runtimeTimingKeys.has(deduplicationKey)) return;
       context.runtimeTimingKeys.add(deduplicationKey);
       context.runtimeTimingEventsLogged = logged + 1;
+      const awaitEvidence = context.localD1AwaitEvidenceEnabled && event.stage === "dispatch_end"
+        ? context.d1Access?.awaitEvidence : undefined;
       const record = {
         ...common,
         level: "info",
@@ -986,6 +987,17 @@ export function emitBotDiagnostic(context: BotSchedulerDiagnosticContext | undef
           ? {} : { readCount: event.readCount }),
         ...(typeof event.cacheHit === "boolean" ? { cacheHit: event.cacheHit } : {}),
         ...(typeof event.heroSelection === "boolean" ? { heroSelection: event.heroSelection } : {}),
+        ...(awaitEvidence && !awaitEvidence.active ? { localD1Await: {
+          startWallMs: boundedTimestamp(awaitEvidence.startWallMs),
+          elapsedMs: boundedCount(awaitEvidence.elapsedMs, 180_000),
+          clockStable: awaitEvidence.clockStable,
+          uncovered: boundedCount(awaitEvidence.uncovered, 4096),
+          inFlight: boundedCount(awaitEvidence.inFlight, 4096),
+          omitted: boundedCount(awaitEvidence.omitted, 4096),
+          spans: awaitEvidence.spans.slice(0, 96).map(({ kind, startMs, endMs }) => ({
+            kind, startMs: boundedCount(startMs, 180_000), endMs: boundedCount(endMs, 180_000),
+          })),
+        } } : {}),
         ...(context.roomId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(context.roomId)
           ? { roomId: context.roomId.toLowerCase() } : {}),
         ...(context.d1Access ? {

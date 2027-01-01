@@ -815,6 +815,7 @@ test("C07/D64 local headless smoke reaches four epochs and fifteen revisions on 
     result = await runFourBotHeadless({
       profile: "local-sustained",
       deadlineMs: 10_000,
+      localC07D1AwaitEvidence: true,
       onLocalDeadline: ({ roomId, deadlineAt }) => {
         // Read only the local turn snapshot before lifecycle cleanup, never cards or audit details.
         try {
