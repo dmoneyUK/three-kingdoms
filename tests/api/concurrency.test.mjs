@@ -5386,19 +5386,22 @@ registerProtectedRuntimeTest("FND-PORT-03D4B protected Lightning hit damages and
 registerProtectedRuntimeTest("FND-PORT-03D4B protected Eight Trigrams resolves red and black Dodge", {
   timeout: 180_000,
 }, async () => {
+  assert.equal(process.env.GAME_TEST_BOT_DECK_SEED, "aip-d76-c07-v1", "the protected fixture uses the existing seeded deck");
   const seen = new Set();
-  for (let fixture = 0; fixture < 8 && seen.size < 2; fixture++) {
+  for (const expectedColor of ["red", "black"]) {
     const created = await protectedRoomPost("create-protected-lobby", { hostName: "FND-PORT-03D4B-armor" }, { localCanonical: true });
     assert.equal(created.status, 201);
     const room = { code: created.data.room.code, token: created.data.token,
       roomUuid: query(`SELECT id FROM rooms WHERE code=${quote(created.data.room.code)}`) };
     assert.equal((await protectedRoomPost("add_test_players", { code: room.code, token: room.token, count: 3, name: "Armor" })).status, 200);
     assert.equal((await protectedRoomPost("enable_test_room", { code: room.code, token: room.token })).status, 200);
-    // Each seat can equip two real cards before ending its first turn.
+    // Both legal setups retain the equipment, a physical Dodge per target,
+    // and an Attack per source. The remaining cards select the seeded top suit
+    // for either possible starting Lord seat.
     const handsBySeat = {
-      0: ["EightTrigrams", "YinYangSwords", "Dodge", "Dodge"],
-      1: ["ZhugeCrossbow", "Shadowrunner", "Attack", "Attack"],
-      2: ["EightTrigrams", "FrostSword", "Dodge", "Dodge"],
+      0: ["EightTrigrams", "YinYangSwords", "Attack", "Dodge"],
+      1: ["ZhugeCrossbow", "Shadowrunner", expectedColor === "black" ? "Steal" : "Attack", "Attack"],
+      2: ["EightTrigrams", "FrostSword", expectedColor === "red" ? "Attack" : "Dodge", "Dodge"],
       3: ["ZhugeCrossbow", "HexMark", "Attack", "Attack"],
     };
     assert.equal((await protectedRoomPost("configure_test_hands", { code: room.code, token: room.token,
@@ -5442,41 +5445,40 @@ registerProtectedRuntimeTest("FND-PORT-03D4B protected Eight Trigrams resolves r
         assert.equal((await protectedRoomActAs("play_card", room, actor.id, { cardId: card.id })).status, 200);
       }
       if (actor.id === source.id) {
-        for (let attempt = 0; attempt < 2 && seen.size < 2; attempt++) {
-          const nextCard = readRoom().deck[0];
-          assert.ok(nextCard);
-          const color = nextCard.suit === "♥" || nextCard.suit === "♦" ? "red" : "black";
-          const attack = playerState(source.id).hand.find(card => card.kind === "Attack");
-          assert.ok(attack);
-          const before = control();
-          const hp = playerState(target.id).hp;
-          const dodgeCount = playerState(target.id).hand.filter(card => card.kind === "Dodge").length;
-          assert.equal((await protectedRoomActAs("play_card", room, source.id, { cardId: attack.id, targetId: target.id })).status, 200);
-          const view = await state(room.code, room.token, false, target.id);
-          assert.ok(view.data.currentAction?.options?.some(option => option.providerId === "eight_trigrams_dodge"));
-          const response = await protectedRoomActAs("respond", room, target.id, { providerId: "eight_trigrams_dodge" });
-          assert.equal(response.status, 200, "the protected judgement commits");
-          const after = control();
-          assert.ok(after.s > before.s && after.p > before.p && after.acked === after.reserved && after.sealed === after.reserved);
-          assert.equal(playerState(target.id).hp, hp);
-          assert.equal(playerState(target.id).hand.filter(card => card.kind === "Dodge").length, dodgeCount);
-          assert.equal(roomCardCount(room.code, nextCard.id), 1);
-          const resolved = readRoom();
-          if (color === "black") {
-            const pending = JSON.parse(resolved.pending ?? "null");
-            assert.equal(resolved.phase, "response");
-            assert.ok(pending?.disabledProviderIds?.includes("eight_trigrams_dodge"));
-            const dodge = playerState(target.id).hand.find(card => card.kind === "Dodge");
-            assert.ok(dodge);
-            assert.equal((await protectedRoomActAs("respond", room, target.id, { providerId: "card", cardId: dodge.id })).status, 200);
-            assert.equal(roomCardCount(room.code, dodge.id), 1);
-          } else {
-            assert.ok(resolved.phase.startsWith("play") && resolved.pending === null);
-          }
-          assert.ok(readRoom().phase.startsWith("play"));
-          assert.equal(roomCardCount(room.code, attack.id), 1);
-          seen.add(color);
+        const nextCard = readRoom().deck[0];
+        assert.ok(nextCard);
+        const color = nextCard.suit === "♥" || nextCard.suit === "♦" ? "red" : "black";
+        assert.equal(color, expectedColor, "the actual seeded top card has the requested Judgement color");
+        const attack = playerState(source.id).hand.find(card => card.kind === "Attack");
+        assert.ok(attack);
+        const before = control();
+        const hp = playerState(target.id).hp;
+        const dodgeCount = playerState(target.id).hand.filter(card => card.kind === "Dodge").length;
+        assert.equal((await protectedRoomActAs("play_card", room, source.id, { cardId: attack.id, targetId: target.id })).status, 200);
+        const view = await state(room.code, room.token, false, target.id);
+        assert.ok(view.data.currentAction?.options?.some(option => option.providerId === "eight_trigrams_dodge"));
+        const response = await protectedRoomActAs("respond", room, target.id, { providerId: "eight_trigrams_dodge" });
+        assert.equal(response.status, 200, "the protected judgement commits");
+        const after = control();
+        assert.ok(after.s > before.s && after.p > before.p && after.acked === after.reserved && after.sealed === after.reserved);
+        assert.equal(playerState(target.id).hp, hp);
+        assert.equal(playerState(target.id).hand.filter(card => card.kind === "Dodge").length, dodgeCount);
+        assert.equal(roomCardCount(room.code, nextCard.id), 1);
+        const resolved = readRoom();
+        if (color === "black") {
+          const pending = JSON.parse(resolved.pending ?? "null");
+          assert.equal(resolved.phase, "response");
+          assert.ok(pending?.disabledProviderIds?.includes("eight_trigrams_dodge"));
+          const dodge = playerState(target.id).hand.find(card => card.kind === "Dodge");
+          assert.ok(dodge);
+          assert.equal((await protectedRoomActAs("respond", room, target.id, { providerId: "card", cardId: dodge.id })).status, 200);
+          assert.equal(roomCardCount(room.code, dodge.id), 1);
+        } else {
+          assert.ok(resolved.phase.startsWith("play") && resolved.pending === null);
         }
+        assert.ok(readRoom().phase.startsWith("play"));
+        assert.equal(roomCardCount(room.code, attack.id), 1);
+        seen.add(color);
         break;
       }
       assert.equal((await protectedRoomActAs("end_turn", room, actor.id)).status, 200);
