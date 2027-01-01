@@ -8980,3 +8980,15 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - design_ref: docs/AI_PLAYER_DESIGN.md (YJ01 and protected 03E2 equipment reactions); Master §2.6
 - source_sha: c98741502632f78fb3a40d36094033c53a318fdf
 - payload: Inspect and implement only the Architect-reviewed bounded test diagnostic for Main #279 run 53171274500 Rock Cleaving Axe Draw HTTP 500. Exclusive clean /private/tmp/wtk-axe-draw-evidence.m5vHUU/WTK. The failing call at equipment.test.mjs:2393 does not opt into the existing protected Draw evidence; enable that existing local opt-in only for this Axe call and add bounded loop/seat classification if needed. Do not change production, thresholds, assertions or add cases. Preserve all prior Axe and setup failure counts and original logs, including APC-603–608. Run the original named focused once with this new discriminating evidence, only after verifying the opt-in path. If it passes, report only that the failure was not reproduced; if it fails, retain fixed stage/reason/watermarks and STOP. Preserve prior independent Pan Feng/04B2 WIP; no product push, CI changes or deployment. Append matching ACK and await ACK_VERIFIED.
+
+### APC-000785
+
+- timestamp_utc: 2027-01-01T17:47:49Z
+- from: AI_CODING_AGENT_AXE_FIXTURE
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000784
+- task_id: FND-PORT-03E2-ROCK-AXE-DRAW-EVIDENCE
+- source_sha: c98741502632f78fb3a40d36094033c53a318fdf
+- run_url: none
+- payload: Verified clean exclusive /private/tmp/wtk-axe-draw-evidence.m5vHUU/WTK at exact Main c98741502632f78fb3a40d36094033c53a318fdf and APC-784 scope. I will enable the existing local failure evidence only for the Rock Axe Draw call, verify opt-in wiring, and run one original focused after ACK_VERIFIED. Preserve prior Axe and setup counts, logs and independent WIP. No edits or tests yet, no production, CI, product push or deployment.
