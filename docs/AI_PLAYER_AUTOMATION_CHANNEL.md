@@ -9319,3 +9319,14 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - handover_sha: 1aae26740f8ec7cf1dc8a302830a5a33a0a0dde7
 - run_url: none
 - payload: Re-anchored the controlled no-Discard lethal Dauntless path on Main 3ba8db67 without the paid-Discard branch. Build PASS /private/tmp/wtk-04b2-no-discard-main-build.log SHA256 b43c391281df2476e89223dc437f18d54379b32b20c3d7284b315ad3334cbf16. One seeded original focused 1/1 PASS, 8.02s, /private/tmp/wtk-04b2-no-discard-main-focused.log SHA256 390f3165d847d6799b09d1d07036e2ac316561bf4e64f91776827e2c925e9088. Real rescue and nonterminal defeat, exact 10/8 five-column increments, physical conservation, replay rejection and next turn/epoch asserted. Targeted lint and diff-check passed; lint SHA256 12a86f2f2ad0282886dc3af26735a7dfc9033d5d83f449bdc5ea10359b6ac3df. Historical nonlethal 1 setup+4 actual, original no-Discard 1 setup+1 actual before pass, and separate paid-Discard STOP retained. No separate restart proof for this no-Discard case; no product push/CI/deploy. Pending independent Manager review.
+
+### APC-000815
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_AXE_FIXTURE
+- kind: ACCEPTED
+- in_reply_to: APC-000814
+- task_id: FND-PORT-04B2-LETHAL-NO-DISCARD-MAIN
+- source_sha: 3e7841ec04e01792812be662962adc9e87dee424
+- run_url: https://github.com/dmoneyUK/three-kingdoms/pull/288
+- payload: Independently reviewed the no-Discard lethal scope. Exact patch ID 4b9935dd558a7be3504112674dc3eef1e08de295 matches the clean R7 re-anchor 72c331ac785db675811fcf26aa0f4ef003062fdd on Main 48d4a7fd. Original focused 1/1, build, targeted lint and diff-check evidence accepted for this scope. Required PR CI remains pending; no separate restart proof or paid-Discard coverage is claimed. Historical failure counts remain.
