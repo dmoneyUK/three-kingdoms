@@ -335,7 +335,8 @@ export function isLocalSelfSacrificeSuccessor(current: Room, candidate: Room, in
 
 function uniquePublicFacts(room: Room) {
   const snapshot = room.presentationSnapshot;
-  if (!snapshot) return null;
+  if (!snapshot || !Array.isArray(snapshot.publicEventFacts)
+    || (snapshot.retainedPublicEventFacts !== undefined && !Array.isArray(snapshot.retainedPublicEventFacts))) return null;
   const facts = [...snapshot.publicEventFacts, ...(snapshot.retainedPublicEventFacts ?? [])];
   const unique = new Map<string, typeof facts[number]>();
   for (const fact of facts) {
