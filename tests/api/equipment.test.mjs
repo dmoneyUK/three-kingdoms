@@ -2390,7 +2390,10 @@ registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Rock Cleaving Axe forces 
       assert.ok(actor, "the next living seat exists");
       assert.equal(query(`SELECT phase='draw' AND turn_seat=${actor.seat} FROM rooms WHERE id=${quote(game.roomId)}`) === "1",
         true, "the real turn reaches the expected seat");
-      await enterProtectedPlayPhase(game, actor.id);
+      await enterProtectedPlayPhase(game, actor.id, { drawEvidence: true }).catch(error => {
+        error.message = `Rock Axe Draw choice=${choice} turn=${turn} seat=${actor.seat}: ${error.message}`;
+        throw error;
+      });
       if (actor.id === source.id && targetEquipped) {
         sourceReady = true;
         break;
