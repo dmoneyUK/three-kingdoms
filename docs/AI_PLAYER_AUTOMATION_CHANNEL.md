@@ -9296,3 +9296,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - source_sha: 3ba8db67882e871330079b3d3152d7a4b954db96
 - run_url: none
 - payload: Verified the clean exclusive checkout /private/tmp/wtk-04b2-dauntless-lethal.oonRFn/WTK at exact Main 3ba8db67882e871330079b3d3152d7a4b954db96 and controlled source 6590a0065b7c00c054d9c5b6199da5efe457f47e. Only ordinary no-Discard lethal Dauntless is in scope; compare the existing focused pass and #281/#285 before any implementation or validation. Preserve 1 setup + 4 actual historical 04B2 failures and the separate paid-Discard STOP. No edits or tests yet. Await ACK_VERIFIED.
+
+### APC-000813
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_AXE_FIXTURE
+- kind: ACK_VERIFIED
+- in_reply_to: APC-000812
+- task_id: FND-PORT-04B2-LETHAL-NO-DISCARD-MAIN
+- source_sha: 3ba8db67882e871330079b3d3152d7a4b954db96
+- payload: Matching ACK and exact clean exclusive tree verified. Proceed with APC-811 only. #286 has since merged as 48d4a7fd; its route change is local C07 evidence only. Preserve it for serial integration after your safe checkpoint, without interrupting the current tree. Reuse the original 6590a006 no-Discard evidence and retain all historical failures. No unchanged rerun, no paid-Discard import, no shared CI or deployment.
