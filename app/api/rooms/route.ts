@@ -65,7 +65,8 @@ import { executeCanonicalHeroStart, executeCanonicalHeroChoice, executeCanonical
 import { executeCanonicalDrawTransition, type CanonicalDrawRejection } from "./canonical/draw";
 import { executeCanonicalPlayTransition } from "./canonical/play";
 import { readCanonicalRecovery, readCanonicalRecoveryChoice, planCanonicalRecoveryTraversal, canonicalRecoveryAuthority, suspendCanonicalRecovery } from "./canonical/operations/recovery";
-import { readCanonicalOathWindow, readCanonicalOathHandLoss, readCanonicalOathPaymentOrigin } from "./canonical/operations/oath";
+import { bindCanonicalOathSecondWindResult, readCanonicalOathWindow, readCanonicalOathHandLoss, readCanonicalOathPaymentOrigin, readCanonicalOathSecondWindEvidence } from "./canonical/operations/oath";
+import type { PrivateOathSecondWindResult } from "../../../game/oath-second-wind";
 import { readCanonicalKirin } from "./canonical/operations/attack-reactions";
 import { isCanonicalPaidReactionWait, selectCanonicalRetaliationCard } from "./canonical/operations/paid-reactions";
 import { readCanonicalFrostSword, selectCanonicalFrostSwordCards, FROST_SWORD_PROVIDER } from "./canonical/operations/frost-sword";
@@ -6043,24 +6044,45 @@ export function buildCanonicalPrivateChoice(snapshot: CanonicalSnapshot, step: C
     phase = resumed.phase; nextPending = resumed.pending; log = resumed.log; envelope = resumed.keepCausal ? room.causal_envelope_json : null;
   } else if (step === "oath_hand_loss_apply" || step === "oath_hand_loss_decline") {
     const proof = readCanonicalOathHandLoss(snapshot);
-    if (!proof || proof.actor.id !== actor.id) return null;
+    if (!proof || proof.actor.id !== actor.id || !proof.trigger.readyAfterEventId
+      || !proof.window.continuation.causal || now > Number.MAX_SAFE_INTEGER - NEGATION_WINDOW_MS) return null;
     const context = triggerContextFor(proof.trigger, players, { ...room, last_activity_at: null });
     const options = triggerOptionsFor(proof.trigger, players, { ...room, last_activity_at: null });
     if (!context || options.length !== 1 || options[0]?.effectId !== "lu_xun_second_wind") return null;
+    const restored = { ...proof.window, openedAt: now, deadline: now + NEGATION_WINDOW_MS };
+    const causal = proof.window.continuation.causal;
+    const rootEventId = proof.window.continuation.rootEventId;
+    const rootResolutionId = proof.window.continuation.rootResolutionId;
+    if (!rootEventId || !rootResolutionId || !causal.interactionId || !causal.frameId) return null;
+    // Reshuffling can move the paid root. It remains playable, but cannot
+    // establish this narrow receipt-to-window proof.
+    const canProve = nextDeck.length > 0 || nextDiscard.length === 0;
+    const drawn = step === "oath_hand_loss_apply" ? take(1) : [];
+    const resultEventId = eventId();
+    const transferEventId = drawn.length ? eventId() : undefined;
     if (step === "oath_hand_loss_apply") {
-      const drawn = take(1);
       const fact = withCommittedPublicTriggerOutcome(publicTriggerFactFor(proof.trigger, players, "lu_xun_second_wind",
         { kind: "draw_cards" }, parseCausalEnvelope(room.causal_envelope_json), { ...room, last_activity_at: null }), {
         outcomeLabel: drawn.length ? "drew 1 card" : "used a draw effect; no cards were drawn",
         changes: drawn.length ? [{ kind: "CARD_DRAWN", playerId: actor.id, amount: drawn.length, fromZone: "DECK", toZone: "HAND" }] : [],
       });
-      log = addTriggeredEffectNotice(log, actor.name, "Second Wind", fact, eventId()).log;
-      for (const card of drawn) log = addPrivateHandArrivalEvent(log, actor, card, { sourceZone: "deck" },
-        { action: "draw", eventId: eventId(), committedAt: now });
+      log = addTriggeredEffectNotice(log, actor.name, "Second Wind", fact, resultEventId).log;
+      for (const card of drawn) log = addPrivateHandArrivalEvent(log, actor, card, {
+        sourceZone: "deck", ...(canProve ? { rootEventId, rootResolutionId, interactionId: causal.interactionId, frameId: causal.frameId } : {}),
+      }, { action: "draw", eventId: transferEventId, committedAt: now });
       if (drawn.length) changes.push({ playerId: actor.id, handJson: JSON.stringify(drawn), hp: actor.hp });
-    } else note(`${actor.name} declines Second Wind.`);
-    if (now > Number.MAX_SAFE_INTEGER - NEGATION_WINDOW_MS) return null;
-    const restored = { ...proof.window, openedAt: now, deadline: now + NEGATION_WINDOW_MS };
+    } else log = addLogWithId(log, `${actor.name} declines Second Wind.`, undefined, undefined, resultEventId).log;
+    if (step === "oath_hand_loss_decline" || canProve) {
+      const base = { semantics: "PROVEN" as const, viewerId: actor.id, paymentEventId: proof.paidEventId,
+        rootEventId, rootResolutionId, interactionId: causal.interactionId, frameId: causal.frameId,
+        triggerNoticeEventId: proof.trigger.readyAfterEventId, resultEventId, windowId: restored.windowId,
+        openedAt: restored.openedAt, deadline: restored.deadline, turnEpoch: room.turn_epoch, turnSeat: room.turn_seat };
+      const result: PrivateOathSecondWindResult = transferEventId ? { ...base, outcome: "draw", transferEventId }
+        : { ...base, outcome: step === "oath_hand_loss_decline" ? "decline" : "empty" };
+      const bound = bindCanonicalOathSecondWindResult(log, result, restored);
+      if (!bound) return null;
+      log = bound;
+    }
     phase = "response"; nextPending = restored; envelope = room.causal_envelope_json;
   } else if (step === "retaliation_hand_loss_apply" || step === "retaliation_hand_loss_decline") {
     const trigger = asTriggerPending(pending);
@@ -15327,7 +15349,8 @@ async function roomState(
     && pendingForOrigin.event === "hand_lost" && lossForOrigin?.kind === "hand_loss_event"
     && suspendedForOrigin?.kind === "negation_window" && Boolean(credentialHash);
   if (snapshot.room.write_protocol === 1 && (snapshot.room.log_json?.includes("canonicalBorrowedSwordFollowUp")
-    || snapshot.room.log_json?.includes("canonicalPanFengDefeat") || readingHandLossOrigin)) {
+    || snapshot.room.log_json?.includes("canonicalPanFengDefeat") || readingHandLossOrigin
+    || pendingForOrigin?.kind === "negation_window" && snapshot.room.log_json?.includes("canonicalOathSecondWindResult"))) {
     snapshot = await loadRoomReadSnapshot<RoomRow, PlayerRow>(env.DB, {
       ...readInput, expectedRoomId: snapshot.room.id, canonicalEvidence: true,
     });
@@ -15605,6 +15628,21 @@ async function buildRoomProjection(
     ...(!concealPrivateTriggerDecision && presentation ? { presentation } : {}),
   };
   const evidence = snapshot.canonicalEvidence;
+  // The viewer may be different from the current Negation responder. Only a
+  // seated, authenticated owner receives the separately ACK-fenced result.
+  const oathResultCandidate = evidence && me && !isTestControllerPlayer(me)
+    ? readCanonicalOathSecondWindEvidence({ room: room as RoomRow & { shared_response_commit_id: string | null },
+      players: allPlayers, ...evidence }) : null;
+  const oathResultNamespace = (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
+  const privateOathSecondWindResult = oathResultCandidate && me?.id === oathResultCandidate.viewerId && evidence
+    && oathResultNamespace && evidence.control.reserved_high === evidence.control.sealed_through
+    && evidence.control.sealed_through === evidence.control.acked_through
+    && await hasCanonicalTriggerOriginOwner(oathResultNamespace, { roomId: room.id, roomCode: room.code }, {
+      schedulingRevision: evidence.control.scheduling_revision, projectionRevision: evidence.control.projection_revision,
+      ackedThrough: evidence.control.acked_through, oathResult: { paymentEventId: oathResultCandidate.paymentEventId,
+        resultEventId: oathResultCandidate.resultEventId, windowId: oathResultCandidate.windowId,
+        turnEpoch: oathResultCandidate.turnEpoch, turnSeat: oathResultCandidate.turnSeat, deadlineAt: oathResultCandidate.deadline },
+    }) ? oathResultCandidate : null;
   const acknowledgedBorrowedSword = room.write_protocol === 1 && !!evidence
     && evidence.control.room_uuid === room.id && evidence.control.reserved_high === evidence.control.sealed_through
     && evidence.control.sealed_through === evidence.control.acked_through;
@@ -15730,6 +15768,7 @@ async function buildRoomProjection(
     ...(attackDodgeProjectionDiagnostics ? { attackDodgeProjectionDiagnostics } : {}),
     serverNow,
     ...(publicPanFengDefeat ? { publicPanFengDefeat } : {}),
+    ...(privateOathSecondWindResult ? { privateOathSecondWindResult } : {}),
     code: room.code, status: room.status, maxPlayers: room.max_players, isTestController, isTestRoom: Boolean(room.test_room), botDemoEnabled: botDemoEnabled(), testHandPreset: hostTestHandPreset, responseCountdownVisibleAt: concealPrivateTriggerDecision ? 0 : responseCountdownVisibleAt, actionRevision, causalEnvelope, pending: pending && !concealPrivateTriggerDecision && !discardTurnHandoff ? { kind: sharedWindow ? sharedWindow.continuation.mode === "DYING_PEACH" ? "dying" : "response" : responsePending || negationWindow ? "response" : triggerPending ? "trigger" : pending.kind } : null, currentAction, presentationSnapshot,
     publicDiscardHandoff: discardTurnHandoff ? { eventId: discardTurnHandoff.eventId, actorId: discardTurnHandoff.actorId, cardCount: discardTurnHandoff.cardCount } : null,
     isHost: isRoomHost, meId: me?.id ?? (authority?.visibilityClass === "controller_public" ? authority.viewerId : null),

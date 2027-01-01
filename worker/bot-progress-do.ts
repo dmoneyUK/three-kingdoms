@@ -1,5 +1,5 @@
 import { matchesCanonicalPanFengDefeatOwner } from "./canonical-permits";
-import { readCanonicalOathHandLoss } from "../app/api/rooms/canonical/operations/oath";
+import { readCanonicalOathHandLoss, readCanonicalOathSecondWindResult } from "../app/api/rooms/canonical/operations/oath";
 import { classifyCanonicalRecovery, readCanonicalRecovery, readCanonicalRecoveryChoice, type RecoveryObligation } from "../app/api/rooms/canonical/operations/recovery";
 import { classifyCanonicalTurnHandoff, type TurnHandoffObligation } from "../app/api/rooms/canonical/operations/turn";
 import { classifyCanonicalTurnContinue, readCanonicalTurnChoice, readCanonicalTurnContinue, readCanonicalTurnReactionContext,
@@ -1814,6 +1814,7 @@ export class BotProgressAlarm {
           expectedPendingJson: snapshot.room.pending_json!, expectedSchedulingRevision: snapshot.protocol.control.scheduling_revision }));
     })();
     const oathLossProof = readCanonicalOathHandLoss(snapshot);
+    const oathResult = readCanonicalOathSecondWindResult(snapshot);
     const oathHandLoss = Boolean(oathLossProof);
     const paidHandLoss = hasCanonicalPaidHandLoss(snapshot) || oathHandLoss;
     if (kirinObligation) coverageKind = "w11_kirin_checkpoint";
@@ -2357,6 +2358,24 @@ export class BotProgressAlarm {
         operationKind: lastPermit.operationKind as "f1.w05.play" | "f1.w09.window_settle",
         sequence: lastPermit.sequence, mutationId: lastPermit.mutationId, intentDigest: lastPermit.intentDigest }
       : undefined;
+    // The W09 choice can restore an Oath window only from the exact covered
+    // payment. Retain both committed tuples before ACK reclaims their rows.
+    const priorOathPayment = previous.oathPayment;
+    const oathResultWitness = oathResult && windowRead?.kind === "negation"
+      && windowRead.windowId === oathResult.windowId && previous.kind === "w05_paid_hand_loss"
+      && priorOathPayment && priorOathPayment.originEventId === oathResult.paymentEventId
+      && priorOathPayment.sequence === captured.record.coveredThrough
+      && lastPermit?.operationKind === "f1.w09.private_choice" && exactCommit
+      && lastTerminalRow?.state === "committed" && lastPermit.roomUuid === identity.roomId
+      && lastTerminalRow.roomUuid === identity.roomId && lastTerminalRow.sequence === lastPermit.sequence
+      && lastTerminalRow.mutationId === lastPermit.mutationId && lastTerminalRow.intentDigest === lastPermit.intentDigest
+      && lastTerminalRow.operationKind === lastPermit.operationKind && lastTerminalRow.effectId === `f1:${lastPermit.mutationId}`
+      && lastPermit.sequence === priorOathPayment.sequence + 1 && coverThrough === lastPermit.sequence
+      && control.scheduling_revision === previous.schedulingRevision + 1
+      && control.projection_revision === previous.projectionRevision + 1
+      ? { payment: priorOathPayment, resultEventId: oathResult.resultEventId, windowId: oathResult.windowId,
+        sequence: lastPermit.sequence, mutationId: lastPermit.mutationId, intentDigest: lastPermit.intentDigest }
+      : undefined;
     const provenCoverageKind = coverageKind;
     if (!provenCoverageKind) return { summary: await this.canonicalPermitSummary(identity, true), status: 503 };
     let coverageGeneration = captured.generation;
@@ -2372,7 +2391,8 @@ export class BotProgressAlarm {
           coveredThrough: through, coveredS: control.scheduling_revision,
           descriptor: { kind: provenCoverageKind, schedulingRevision: control.scheduling_revision,
             projectionRevision: control.projection_revision,
-            ...(provenCoverageKind === "w05_paid_hand_loss" && oathPaymentWitness ? { oathPayment: oathPaymentWitness } : {}) },
+            ...(provenCoverageKind === "w05_paid_hand_loss" && oathPaymentWitness ? { oathPayment: oathPaymentWitness } : {}),
+            ...(provenCoverageKind === "w07_response_window" && oathResultWitness ? { oathResult: oathResultWitness } : {}) },
           ackPending, recoveryDue: ackPending ? this.now() + CANONICAL_PERMIT_RECOVERY_MS[0] : null };
         if (provenCoverageKind === "w13_turn_reaction" || turnContinue) {
           const t = current.serverTransport;
