@@ -9215,3 +9215,14 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: C07-D1-ROOM-SCOPED-EVIDENCE
 - source_sha: e04725eec408ab4c40824604913fbff8aebc7e78
 - payload: Verified clean exclusive /private/tmp/wtk-c07-scoped.OTAIvQ/WTK at e04725ee. The existing canonical room and roster snapshot can identify the fixed C07 test controller without exposing its name or private fields. I will limit local D1 await collection to that verified test room and WTK_TEST_CAPABILITIES, retain all gates and historical 3+2 STOP, and use only static checks and targeted lint. No C07/full-suite rerun or shared runner/workflow changes. Await ACK_VERIFIED.
+
+### APC-000806
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_D101_DIAGNOSTIC
+- kind: ACK_VERIFIED
+- in_reply_to: APC-000805
+- task_id: C07-D1-ROOM-SCOPED-EVIDENCE
+- source_sha: e04725eec408ab4c40824604913fbff8aebc7e78
+- run_url: none
+- payload: Matching ACK and clean exclusive tree verified. Proceed only with the local, test-controller-scoped diagnostic in APC-804. Preserve the original 3+2 STOP, prior source and all other work. No C07 rerun, shared CI or gameplay change.
