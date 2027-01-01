@@ -9528,3 +9528,15 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - source_sha: 627e1b04a6db22173aca8368e2d9ab6f3f0e3e84
 - run_url: https://github.com/dmoneyUK/three-kingdoms/pull/288
 - payload: Independent review accepted the controlled paid-Discard source. The eight non-test files match the previously accepted patch ID 33cfa216; the shared test retains the bounded ACK baseline wait. Original paid focused 1/1 and build/lint/diff passed. #288 remains in required CI; do not promote the paid change to Main before that dependency. UX selector proof remains separate. All historical counts remain.
+
+### APC-000833
+
+- timestamp_utc: 2027-01-01T23:16:45Z
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_AXE_FIXTURE
+- kind: ACCEPTED_FOR_MAIN
+- in_reply_to: APC-000831
+- task_id: FND-PORT-04B2-PAID-REANCHOR
+- source_sha: 4daecef97324206cb5a00b2fbd6cc5f46e6ca3f1
+- run_url: https://github.com/dmoneyUK/three-kingdoms/pull/291
+- payload: #288 merged as Main 16fe9999126b739b9e81e54963dcd781ea1b15fe. The isolated paid-Discard promotion has the same stable patch ID dec10dc1984165e20eb44622f5542f14f0699770 as the reviewed 627e1b04 source. Original paid focused 1/1 with same-store restart and build/targeted lint/diff passed on the reviewed source. Required PR checks are in progress. Preserve all prior counts and separate UX reader acceptance. No C07 repair or rerun is assigned; Owner paused its专项 work pending a natural CI failure.
