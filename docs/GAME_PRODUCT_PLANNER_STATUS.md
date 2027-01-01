@@ -7,7 +7,7 @@
 ## 最近交付
 
 - [#252](https://github.com/dmoneyUK/three-kingdoms/pull/252) 合入桃园结义/无懈可击付款来源的授权读取，Main CI/CD 成功。
-- [#256](https://github.com/dmoneyUK/three-kingdoms/pull/256) 合入潘凤斧自损未获救援后的败亡与下一活座；PR CI 通过，Main 的 [API 检查](https://github.com/dmoneyUK/three-kingdoms/actions/runs/53076099013) 既有流离用例失败，部署跳过。固定分不变。
+- [#256](https://github.com/dmoneyUK/three-kingdoms/pull/256) 合入潘凤斧自损未获救援后的败亡与下一活座；PR CI 通过，Main 的 [API 检查](https://github.com/dmoneyUK/three-kingdoms/actions/runs/53076099013) 既有流离断言失败及 C07/D64 自动推进超时，部署跳过。固定分不变。
 
 - [#251](https://github.com/dmoneyUK/three-kingdoms/pull/251) 合入潘凤斧非致死摸牌的授权私牌到达与恢复出牌，[Main CI/CD](https://github.com/dmoneyUK/three-kingdoms/actions/runs/53040387744) 成功。[#253](https://github.com/dmoneyUK/three-kingdoms/pull/253) 已补致濒死救援与恢复，其 Main CI 运行中。其他路径仍开放，固定分不变。
 
@@ -20,6 +20,8 @@
 - [#241](https://github.com/dmoneyUK/three-kingdoms/pull/241) 将现有 API 测试分作业，保留原断言、20 分钟单作业限制与必需汇总门槛。C07 在该精确头通过，历史偶发超时根因仍待证实。此项计零产品分。
 - [#231](https://github.com/dmoneyUK/three-kingdoms/pull/231) 仅补 DrawTwo 展示失败诊断，历史根因未证实，计零产品分。
 - #242 的 [Main CI](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52860613705) 因 Deflection 夹具失败跳过部署。[#241](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52860800041)、[#237](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52862920661)、[#231](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52863987424)、[#245](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52865495977) 的 Main 自动 CI/CD 已成功。功能启用与设备验收仍各自核实。
+
+- [#258](https://github.com/dmoneyUK/three-kingdoms/pull/258) 合入 C07 失败票据阶段诊断，根因尚未证实；[Main CI](https://github.com/dmoneyUK/three-kingdoms/actions/runs/53078732435) 核对时运行中。
 
 ## 后续工作
 
