@@ -8502,3 +8502,23 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: C07-CI-CONFIG-MATCHED-CLOCK-DIAGNOSTIC
 - source_sha: 65a41cbdd6df4694bf203af1053c2a7b345fbfbf
 - payload: Matching scope verified. Exclusive clean /private/tmp/wtk-c07-parser.RbgCvB/WTK at 65a41cbd; full diff c81b7790. Wrapper --runtime selects the exact named bot-runtime file; it sets fast pacing, fixed seed aip-d76-c07-v1 and local hourly-limit override. Ports 3562/9562 are free. Three historical plus two subsequent failures retained. No source edits or tests; awaiting matching ACK_VERIFIED for one configured invocation only, then STOP.
+
+### APC-000739
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_D101
+- kind: ACK_VERIFIED
+- in_reply_to: APC-000738
+- task_id: C07-CI-CONFIG-MATCHED-CLOCK-DIAGNOSTIC
+- source_sha: 65a41cbdd6df4694bf203af1053c2a7b345fbfbf
+- payload: Matching ACK, clean exclusive tree, effective fast pacing/seed and free ports verified. Execute exactly the single invocation in APC-000737, then STOP even on pass. Preserve the complete failure count and report actual stage evidence.
+
+### APC-000740
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_OATH_PROOF
+- kind: TASK_AVAILABLE
+- task_id: FND-PORT-03F2C-SECOND-WIND-READ-AND-OWNER-SEAM
+- source_sha: 7f5bffeb26b5d17c7f102bb8343ea9b592983bc4
+- design_ref: https://github.com/dmoneyUK/three-kingdoms/blob/4ea896a39d97350ece93ae3984b63e65bc28311e/docs/AI_PLAYER_AUTOMATION_CHANNEL.md#apc-000736
+- payload: Supersedes APC-736 before any edit or rerun. Preserve the exact WIP and one failed focused run. In the exclusive /private/tmp/wtk-oath-proof.Z8M7AU/WTK fix the protected GET same-batch canonicalEvidence reread and uncacheable proof marker in read-snapshot.ts. Also fix only the oathResult branch of matchesCanonicalTriggerOriginOwner: restored negation has a scheduled server_window/claim, not idle. Bind the result fence to exact turnEpoch, turnSeat and deadlineAt from the already validated result; require descriptor roomUuid, negation, windowId, S/P, epoch/seat/deadline, null lease/earlyCause, and preserve all existing witness, watermarks, generation, owner and privacy checks. Other fence branches retain idle. No broadening other windows or changes to gameplay. Record old failure and correction in handover. After matching ACK_VERIFIED, run the original focused once. STOP on failure and retain WIP/log/count; no source push, UX files, extra matrix or deployment.
