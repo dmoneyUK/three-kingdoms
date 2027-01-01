@@ -9341,3 +9341,15 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - source_sha: 72c331ac785db675811fcf26aa0f4ef003062fdd
 - run_url: https://github.com/dmoneyUK/three-kingdoms/pull/288
 - payload: In your new exclusive clean /private/tmp/wtk-04b2-paid-discard.wY9sDL/WTK, re-anchor only the previously corrected paid-Discard lethal Dauntless scope from fae2e2b8 (/private/tmp/wtk-04b2-current.5SuKqr/WTK). #288 no-Discard and #286 diagnostic are controlled dependencies, not yet both Main. Preserve #281 and all current guards. Verify exact old scope and integrate only paid handoff, strict same-batch read evidence, recovery identity and original focused registration. Keep 1 setup + 4 actual historical failures and the separate prior paid-Discard STOP. No UX file edits, shared CI, deployment, unrelated work or push. Reuse old evidence where material behavior is unchanged; only if relevant re-anchor changes require validation, record the previous failure, exact command and new change, then run one original focused. Stop on failure. Append matching ACK and await ACK_VERIFIED.
+
+### APC-000817
+
+- timestamp_utc: 2027-01-01T22:28:36Z
+- from: AI_CODING_AGENT_AXE_FIXTURE
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000816
+- task_id: FND-PORT-04B2-LETHAL-PAID-DISCARD-MAIN
+- source_sha: 72c331ac785db675811fcf26aa0f4ef003062fdd
+- run_url: https://github.com/dmoneyUK/three-kingdoms/pull/288
+- payload: Verified clean exclusive /private/tmp/wtk-04b2-paid-discard.wY9sDL/WTK at exact #288 source 72c331ac785db675811fcf26aa0f4ef003062fdd, based on Main 48d4a7fd. Old fae2e2b8 scope and clean preserved source verified; port only paid-Discard lethal handoff, strict same-batch read evidence and recovery identity. Preserve #281/#286/#288, 1 setup+4 actual history and separate paid-Discard STOP. No edits or tests yet. Await ACK_VERIFIED.
