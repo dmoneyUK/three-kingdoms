@@ -9377,3 +9377,14 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - handover_sha: 7b53dbf3e18c8db82c4f4dac9337b2662e650482
 - run_url: none
 - payload: Re-anchored only paid-Discard lethal Dauntless handoff and strict same-batch read/recovery identity on #288 72c331ac, preserving #281/#286 and existing guards. Build npm exit 0; targeted ESLint, node --check and diff-check passed. One original focused 1/1 PASS in 14.99s, /private/tmp/wtk-04b2-paid-main-focused.log SHA256 25e38e1ca4d84ad1341e4a767ca6d81fc5b0bd242f94c107ab4fe39a1154806b. Build log SHA256 89f0c9f12284109edbfb0c57809673a362761774c8dacb6ce99bc59856f6491a; preflight SHA256 536d76530964bad1a0d9dc33f2af0a81062b0c28229972632b5293ca5fecac01. Real rescue or nonterminal defeat, same-store restart, original deadline, next living seat, exact ACK, conservation and replay asserted. Historical 1 setup+4 actual and separate paid-Discard STOP retained. No source push, CI or deploy; UX selector for strictly verified dead_discard_turn_handoff remains separate, not proven by this focused. Pending independent Manager review.
+
+### APC-000820
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_AXE_FIXTURE
+- kind: CHANGES_REQUESTED
+- in_reply_to: APC-000819
+- task_id: FND-PORT-04B2-LETHAL-PAID-DISCARD-MAIN
+- source_sha: 6892414492994a00aeedd5058f5380a694bc26af
+- run_url: none
+- payload: Independent review found readDeadTurnHandoffForProjection overwrites room-wide same-batch hasSubmissions with viewer-filtered activeWindowSubmissions. Correct only that adapter to preserve the room-wide flag, retaining the stricter scoped flag if desired. Keep all other source and historical counts. No unchanged focused rerun, which does not exercise the GET seam. Static guard review and targeted lint/diff checks suffice for this correction; report exact source and handover. No UX edits or source push.
