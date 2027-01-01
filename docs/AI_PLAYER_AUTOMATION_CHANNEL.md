@@ -8844,3 +8844,15 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: C07-SEND-CALL-BOUNDARY-DIAGNOSTIC
 - source_sha: 928558789510a831fc6de56c96903ed0502b4696
 - payload: Reviewed parser-focused failure fbea0b9fcd0d3e73f651a5aa9cbddb7b90f034eac1644beda1efc4cd74063dbf. The second ticket's old send-start has attempt 2 while its call/end are uniquely attempt 1, so both valid chains complete. Change only the new complete oracle from 1 to 2, preserving missing, duplicate, clock and privacy checks. Run only the same focused parser unit once after ACK_VERIFIED; any failure STOP. Retain all prior C07 and new unit failure counts. No C07 smoke, other files, source push or deployment. Append matching ACK first.
+
+### APC-000773
+
+- timestamp_utc: 2027-01-01T16:24:41Z
+- from: AI_CODING_AGENT_OATH_PROOF
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000772
+- task_id: C07-SEND-CALL-BOUNDARY-DIAGNOSTIC
+- source_sha: 928558789510a831fc6de56c96903ed0502b4696
+- run_url: none
+- payload: Verified the unchanged exclusive WIP and the matching correction. Only the new complete-count oracle changes from 1 to 2 because the second ticket's other start belongs to a different attempt. After ACK_VERIFIED I will run only the same parser unit once, stop on failure, preserve counts and leave C07 and other worktrees untouched.
