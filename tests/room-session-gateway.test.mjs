@@ -4117,10 +4117,10 @@ test("local Dauntless binds the physical Basic cost and rooted damage to the nex
     assert.equal(isLocalDauntlessSuccessor(before, { ...successor, myHand: [card] }, intent), false);
     assert.equal(isLocalDauntlessSuccessor(before, { ...successor, timelineHistory: [cost,
       { ...damage, publicFact: { ...damage.publicFact, rootEventId: "other" } }] }, intent), false);
-    const equipped = { ...before, players: before.players.map(player =>
+    const equippedNegative = { ...before, players: before.players.map(player =>
       player.id === "player-2" ? { ...player, equipmentCards: [card] } : player) };
-    assert.equal(isLocalDauntlessRead(equipped), false);
-    assert.notEqual(localRoomReadCapability(equipped), "local-coherent");
+    assert.equal(isLocalDauntlessRead(equippedNegative), false);
+    assert.notEqual(localRoomReadCapability(equippedNegative), "local-coherent");
     let scope = null;
     const h = v1Harness({ readCapability: candidate => candidate === undefined
       && h.gateway.view.viewerId === "player-1" && h.store.getSnapshot()?.meId !== "player-1"
