@@ -104,7 +104,8 @@ import type { PublicPanFengDefeat } from "../../../game/pan-feng-defeat";
 import { bindCanonicalLossOrigin, readCanonicalLossOriginEvidence } from "./canonical/operations/loss-origin";
 import { executeCanonicalWindowSubmission } from "./canonical/operations/window-submission";
 import { readCanonicalSnapshot } from "./canonical/room-snapshot";
-import { readCanonicalTurnHandoff } from "./canonical/operations/turn";
+import { readCanonicalTurnHandoff, readCanonicalDeadTurnHandoff, readCanonicalDeadTurnHandoffEvidence, type DeadDiscardTurnHandoff } from "./canonical/operations/turn";
+import type { CanonicalReadEvidence } from "./canonical/read-control";
 import { canonicalTurnEndContext, nextCanonicalTurnEndChoice, readCanonicalTurnChoice, readCanonicalTurnContinue,
   readCanonicalTurnReactionContext } from "./canonical/operations/turn-reactions";
 import { readCanonicalCavalryResponse, readCanonicalCavalryTarget, readCanonicalCavalryFinal, readCanonicalExtraJudgementWait, readCanonicalLuoshenPurpose, readCanonicalLuoshenRepeat, readCanonicalGanglieTarget, readCanonicalGanglieFinal, readCanonicalGanglieConsequence } from "./canonical/operations/judgement-extra";
@@ -271,7 +272,10 @@ type RoomStateProjectionContext = Readonly<{
   protectedAuthority?: ProtectedProjectionAuthority;
   canonicalExpiryOwner?: "canonical_server_v1";
   canonicalTriggerOrigin?: TriggerOrigin;
+  canonicalDeadTurnHandoffVerified?: true;
 }>;
+
+class ProtectedRoomReadUnavailableError extends Error {}
 type CausalCreation<T> = { value: T; createdEnvelope: CausalEnvelope | null };
 
 function createGetRoomReadEvidence(): GetRoomReadEvidence {
@@ -971,7 +975,8 @@ function parsePersistedPending(value: string | null): Pending | null {
   // Presentation and trigger consumers never receive the private paid resume.
   removePrivatePaidContinuations(pending);
   return pending?.kind === "turn_end_checkpoint" || pending?.kind === "bot_action_checkpoint" || pending?.kind === "recovery_checkpoint"
-    || pending?.kind === "defeat_handoff" || pending?.kind === "judgement_effective_checkpoint" || (pending as { kind?: string } | null)?.kind === "canonical_paid_checkpoint" ? null : pending;
+    || pending?.kind === "defeat_handoff" || pending?.kind === "judgement_effective_checkpoint"
+    || ["canonical_paid_checkpoint", "dead_discard_turn_handoff"].includes((pending as { kind?: string } | null)?.kind ?? "") ? null : pending;
 }
 function actionPlayerIdForPending(room: RoomRow, pending: Pending | null, players: PlayerRow[]) {
   if (room.status !== "playing") return null;
@@ -6973,11 +6978,31 @@ export function buildCanonicalTurnReaction(snapshot: CanonicalSnapshot, command:
       const post = damageSufferedTriggerOptions(actor as PlayerRow, { ...ending, hp }, amount, undefined, [], [], [], "other", undefined, skills, false, []);
       if (!hasEquipment && (ending.hp === null || amount !== 1 || hp !== ending.hp - 1 || damageTriggerOptions(actor as PlayerRow, ending).length
         || post.some(o => !["sima_yi_fankui", "guo_jia_legacy"].includes(o.effectId)))) return null;
-      // The timed Discard handoff needs a separate durable death owner.
-      // Reject unsupported post-damage choices after a one-HP rescue too.
-      if (!hasEquipment && isDying(hp) && (continuation.discardHandoff
-        || damageSufferedTriggerOptions(actor as PlayerRow, { ...ending, hp: 1 }, amount, undefined,
-          [], [], [], "other", undefined, skills, false, []).length)) return null;
+      // Reject unsupported post-damage choices after a one-HP rescue.
+      if (!hasEquipment && isDying(hp) && damageSufferedTriggerOptions(actor as PlayerRow, { ...ending, hp: 1 }, amount, undefined,
+        [], [], [], "other", undefined, skills, false, []).length) return null;
+      if (!hasEquipment && isDying(hp) && continuation.discardHandoff) {
+        // W12 must not strand a paid cost on an unsupported reward, penalty,
+        // further turn-end choice, or turn-start trigger.
+        if (ending.role === "Rebel" || ending.role === "Loyalist" && actor.role === "Lord") return null;
+        const paidTurn = { ...continuation, stage: "activation" as const, sourceId: undefined,
+          targetId: undefined, resolvedEffectIds: resolved };
+        const paidRows = rows.map(p => p.id === actor.id
+          ? { ...p, hand_json: JSON.stringify(hand.filter(c => c.id !== cost.id)) } : p);
+        const checkpoint = { kind: "turn_end_checkpoint", version: 1, id: command.seed, continuation: paidTurn };
+        const projected = { ...snapshot, players: paidRows, room: { ...snapshot.room, phase: "resolving",
+          pending_json: JSON.stringify(checkpoint) } };
+        if (nextCanonicalTurnEndChoice(projected, paidTurn)?.kind !== "complete") return null;
+        const next = projected.players.find(p => p.seat === nextAliveSeat(
+          projected.players.map(p => p.id === ending.id ? { ...p, alive: 0 } : p), ending.seat));
+        if (!next) return null;
+        const start = turnStartContext(next as PlayerRow);
+        const options = getTriggeredEffects(start);
+        if (privateOpportunityWindowEffectIds(start, []).length || options.length > 1
+          || options.length && !(next.hero === "zhuge-liang" && options[0]?.effectId === "zhuge_liang_stargazing"
+            || next.hero === "zhen-ji" && options[0]?.effectId === "zhen_ji_luoshen"
+            || next.hero === "lady-gan" && options[0]?.effectId === "lady_gan_divine_wisdom")) return null;
+      }
       const materials = publicCardMaterials([cost], [{ playerId: actor.id, hand, equipment: equipmentCards(actor as PlayerRow) }], "DISCARD");
       if (!materials) return null;
       log = addCardGroupEventWithPublicEffect(log, actor.name, [cost], "discard", actor.name, {
@@ -7159,6 +7184,38 @@ type CanonicalTurnStep = "discard_open" | "discard_commit" | "handoff_wait" | "h
 /** Plan the exact ordinary discard and its durable, deadline-bound turn handoff. */
 export function buildCanonicalTurnHandoff(snapshot: CanonicalSnapshot, step: CanonicalTurnStep,
   seed: string, now: number, cardIds: string[] = []): CanonicalW04TransitionInput | null {
+  const dead = readCanonicalDeadTurnHandoff(snapshot);
+  if (dead) {
+    const { room, players } = snapshot;
+    const owner = players.find(p => p.id === dead.actorId);
+    const next = players.find(p => p.seat === dead.nextTurnSeat && p.alive === 1);
+    if (!owner || !next || cardIds.length || !Number.isSafeInteger(now) || now < dead.deadline || now > Date.now()
+      || !harvestStepIdsAvailable(parse<string[]>(room.log_json, []), seed)
+      || (dead.stage === "waiting" ? step !== "handoff_due" : step !== "handoff_advance")) return null;
+    let pendingJson: string | null, phase = "resolving", turnSeat = room.turn_seat!, turnEpochIncrement: 0 | 1 = 0;
+    let log = parse<string[]>(room.log_json, []), skillStateJson = room.skill_state_json;
+    let turnStartPublicSequence = room.turn_start_public_sequence;
+    if (step === "handoff_due") {
+      const pending = parse<DeadDiscardTurnHandoff | null>(room.pending_json, null);
+      if (!pending) return null;
+      pendingJson = JSON.stringify({ ...pending, state: "advancing" });
+    } else {
+      const start = turnStartTransition(next as PlayerRow, log, seed);
+      if (start.pending && (!["zhuge-liang", "zhen-ji", "lady-gan"].includes(next.hero ?? "") || start.phase !== "response")
+        || !start.pending && start.phase !== "draw") return null;
+      phase = start.phase; pendingJson = start.pending ? serializePending(start.pending) : null;
+      log = start.log; skillStateJson = start.skillState; turnStartPublicSequence = start.startPublicSequence;
+      turnSeat = next.seat; turnEpochIncrement = 1;
+    }
+    return { kind: "w04_transition", transition: step, handoff: { seed, now, cardIds: [], deadOwner: true },
+      actorId: owner.id, tokenHash: owner.token_hash, expectedTurnSeat: room.turn_seat,
+      expectedTurnEpoch: room.turn_epoch, expectedPhase: room.phase, expectedPendingJson: room.pending_json,
+      expectedDeckJson: room.deck_json, expectedDiscardJson: room.discard_json, expectedLogJson: room.log_json,
+      expectedSkillStateJson: room.skill_state_json, expectedCausalEnvelopeJson: room.causal_envelope_json,
+      resumePhase: "draw", additionalCards: 0, drawModifier: null, turnSeat, turnEpochIncrement,
+      turnStartPublicSequence, phase, pendingJson, deck: parse<Card[]>(room.deck_json, []),
+      discard: parse<Card[]>(room.discard_json, []), log, skillStateJson, playerChanges: [], drawnCards: [], transfers: [], runtimeFence: null };
+  }
   const context = simpleTurnInputs(snapshot, true, true);
   const { room: stored, protocol } = snapshot;
   if (!context || protocol.kind !== "protected" || protocol.control.lifecycle !== "active"
@@ -9326,8 +9383,9 @@ export function buildCanonicalDying(snapshot: CanonicalSnapshot, command: DyingC
   };
   let pendingJson: string | null = room.pending_json;
   const resumeOrDefeat = (dying: DyingPending, currentRows: PlayerRow[]) => {
+    // Revalidate the paid root at W12, including its original discard.
     if (dying.resumeTrigger?.resumeTurnEnd
-      && (dying.resumeTrigger.resumeTurnEnd.discardHandoff || !isCanonicalTurnEndDying(snapshot, dying))) return false;
+      && !isCanonicalTurnEndDying(snapshot, dying)) return false;
     const target = currentRows.find(p => p.id === dying.targetId);
     if (!target) return false;
     const virtual: CanonicalSnapshot = { ...snapshot, players: currentRows,
@@ -9377,6 +9435,22 @@ export function buildCanonicalDying(snapshot: CanonicalSnapshot, command: DyingC
     } else if (plan.continuation.kind === "advance_turn") {
       const next = currentRows.find(p => p.seat === plan.continuation.nextSeat && p.alive && p.id !== target.id);
       if (!next) return false;
+      const discardHandoff = dying.resumeTrigger?.resumeTurnEnd?.discardHandoff;
+      if (discardHandoff) {
+        if (plan.reward || plan.penalty || !room.causal_envelope_json || room.turn_seat !== target.seat) return false;
+        const handoff: DeadDiscardTurnHandoff = { kind: "dead_discard_turn_handoff", version: 1, state: "waiting",
+          ...discardHandoff, nextTurnSeat: next.seat, proof: { seed: command.seed, turnEpoch: room.turn_epoch,
+            turnSeat: target.seat, dying, causalEnvelopeJson: room.causal_envelope_json } };
+        phase = "resolving"; pendingJson = JSON.stringify(handoff);
+        const projected = { ...snapshot, players: currentRows.map(p => {
+          const c = changes.get(p.id);
+          return c ? { ...p, hp: c.hp, alive: c.alive, hand_json: c.handJson,
+            judgement_json: c.judgementJson, equipment_json: c.equipmentJson } : p;
+        }), room: { ...room, status, phase, pending_json: pendingJson, deck_json: deckJson,
+          discard_json: discardJson, log_json: JSON.stringify(log), causal_envelope_json: null } };
+        if (!readCanonicalDeadTurnHandoff(projected)) return false;
+        return true;
+      }
       const start = turnStartTransition(next, log, id(15));
       if (start.pending && (!dying.resumeTrigger?.resumeTurnEnd
         || !["zhuge-liang", "zhen-ji", "lady-gan"].includes(next.hero ?? ""))) return false;
@@ -9650,7 +9724,7 @@ export function buildCanonicalDying(snapshot: CanonicalSnapshot, command: DyingC
   } else return null;
   function resumeDying(dying: DyingPending) {
     if (dying.resumeTrigger?.resumeTurnEnd
-      && (dying.resumeTrigger.resumeTurnEnd.discardHandoff || !isCanonicalTurnEndDying(snapshot, dying))) return false;
+      && (!isCanonicalTurnEndDying(snapshot, dying))) return false;
     if (dying.resumeEffect && !isCanonicalSelfSacrificeDying(snapshot, dying)) return false;
     const target = rows.find(p => p.id === dying.targetId);
     if (!target || target.hp === null || !target.alive) return false;
@@ -15676,6 +15750,7 @@ async function roomState(
     onBatch: (statementCount: number) => recordGetRoomRead(readContext, "snapshot", statementCount) };
   let snapshot = await loadRoomReadSnapshot<RoomRow, PlayerRow>(env.DB, readInput);
   if (!snapshot) return null;
+  const readingDeadTurnHandoff = snapshot.room.write_protocol === 1 && isDeadTurnHandoffRecord(snapshot.room);
   const pendingForOrigin = record(parse<unknown>(snapshot.room.pending_json, null));
   const lossForOrigin = record(pendingForOrigin?.continuation);
   const suspendedForOrigin = record(lossForOrigin?.resumePending);
@@ -15686,11 +15761,15 @@ async function roomState(
   if (snapshot.room.write_protocol === 1 && (snapshot.room.log_json?.includes("canonicalBorrowedSwordFollowUp")
     || snapshot.room.log_json?.includes("canonicalPanFengDefeat") || snapshot.room.log_json?.includes("canonicalDauntlessEffect") || readingHandLossOrigin
     || pendingForOrigin?.kind === "trigger" && lossForOrigin?.kind === "turn_end_event" && typeof lossForOrigin.costEventId === "string"
-    || pendingForOrigin?.kind === "negation_window" && snapshot.room.log_json?.includes("canonicalOathSecondWindResult"))) {
+    || pendingForOrigin?.kind === "negation_window" && snapshot.room.log_json?.includes("canonicalOathSecondWindResult") || readingDeadTurnHandoff)) {
     snapshot = await loadRoomReadSnapshot<RoomRow, PlayerRow>(env.DB, {
       ...readInput, expectedRoomId: snapshot.room.id, canonicalEvidence: true,
     });
-    if (!snapshot) return null;
+    if (!snapshot) {
+      if (readingDeadTurnHandoff) throw new ProtectedRoomReadUnavailableError();
+      return null;
+    }
+    if (readingDeadTurnHandoff && snapshot.room.write_protocol !== 1) throw new ProtectedRoomReadUnavailableError();
   }
   // A pinned reread replaces the first snapshot, including its private rows.
   // Resolve the same viewer authority used by buildRoomProjection from that
@@ -15714,6 +15793,7 @@ async function roomState(
       if (origin?.originKind === "oath_payment") canonicalTriggerOrigin = origin;
     }
   }
+  const canonicalDeadTurnHandoffVerified = verifyDeadTurnHandoffForProjection(snapshot);
   const room = snapshot.room;
   const allPlayers = snapshot.players;
   const latestBotWorkStatus = new Map<string, string>();
@@ -15728,7 +15808,8 @@ async function roomState(
     for (const work of botWork.results ?? []) latestBotWorkStatus.set(work.bot_id, work.status);
   }
   const serverNow = Date.now();
-  return buildRoomProjection(snapshot, { credentialHash, requestedViewerId, latestBotWorkStatus, canonicalTriggerOrigin }, serverNow, includeAttackDodgeDiagnostics);
+  return buildRoomProjection(snapshot, { credentialHash, requestedViewerId, latestBotWorkStatus, canonicalTriggerOrigin,
+    ...(canonicalDeadTurnHandoffVerified ? { canonicalDeadTurnHandoffVerified: true } : {}) }, serverNow, includeAttackDodgeDiagnostics);
 }
 
 async function buildRoomProjection(
@@ -15737,7 +15818,8 @@ async function buildRoomProjection(
   serverNow: number,
   includeAttackDodgeDiagnostics = false,
 ) {
-  const { credentialHash: tokenHash, requestedViewerId, latestBotWorkStatus, canonicalExpiryOwner, canonicalTriggerOrigin } = viewerContext;
+  const { credentialHash: tokenHash, requestedViewerId, latestBotWorkStatus, canonicalExpiryOwner, canonicalTriggerOrigin,
+    canonicalDeadTurnHandoffVerified } = viewerContext;
   const room = snapshot.room;
   const allPlayers = snapshot.players;
   // An all-Bot Test Mode room keeps its authenticated controller as a
@@ -15788,15 +15870,15 @@ async function buildRoomProjection(
   const paidCheckpointInProgress = room.phase === "resolving"
     && isPaidCheckpointRecord(parse<unknown>(room.pending_json, null));
   const internalCheckpointInProgress = turnEndInProgress || recoveryInProgress || defeatHandoffInProgress
-    || judgementCheckpointInProgress || paidCheckpointInProgress;
+    || judgementCheckpointInProgress || paidCheckpointInProgress || Boolean(canonicalDeadTurnHandoffVerified);
   const authority = viewerContext.protectedAuthority;
-  const actualActionPlayerId = authority ? authority.actionOwner.actualActionPlayerId
+  const actualActionPlayerId = canonicalDeadTurnHandoffVerified ? null : authority ? authority.actionOwner.actualActionPlayerId
     : discardTurnHandoff || internalCheckpointInProgress ? null : actionPlayerIdForPending(room, pending, players);
   // A host token may control the host plus generated test seats. In a mixed
   // room, only project an active seat when that seat belongs to this token;
   // otherwise keep the host as the private fallback perspective.
   const heroSelectionPlayer = room.status === "heroes" ? nextGeneralSelector(players) : null;
-  const projectedActionPlayerId = authority ? authority.actionOwner.projectedActionPlayerId
+  const projectedActionPlayerId = canonicalDeadTurnHandoffVerified ? null : authority ? authority.actionOwner.projectedActionPlayerId
     : heroSelectionPlayer?.id ?? actualActionPlayerId;
   const { sessionPlayers, isTestController, me } = authority
     ? {
@@ -23936,6 +24018,7 @@ async function buildProtectedRoomProjection(
 ) {
   const { snapshot, currentGrant, effectiveViewerId } = read;
   const { room, players } = snapshot;
+  const canonicalDeadTurnHandoffVerified = verifyDeadTurnHandoffForProjection(snapshot);
   const url = new URL(context.request.url);
   // Raw audit and observer responses have separate authorization and formats.
   if (url.searchParams.get("audit") === "1" || url.searchParams.get("botRuntimeObserver") === "1") {
@@ -23995,6 +24078,7 @@ async function buildProtectedRoomProjection(
     credentialHash: context.credentialHash,
     latestBotWorkStatus: read.overlay.latestBotWorkStatus,
     protectedAuthority: { ...currentGrant, actionOwner }, canonicalExpiryOwner, canonicalTriggerOrigin,
+    ...(canonicalDeadTurnHandoffVerified ? { canonicalDeadTurnHandoffVerified: true } : {}),
   }, serverNow, includeAttackDodgeDiagnostics);
 }
 
@@ -24019,12 +24103,36 @@ function guardLegacyRoomRead(read: { roomUuid: string }, _selector: RoomActionSe
   return guardOriginalRoomRead(read, context, true);
 }
 
+function isDeadTurnHandoffRecord(room: RoomRow) {
+  return record(parse<unknown>(room.pending_json, null))?.kind === "dead_discard_turn_handoff";
+}
+
+/** Never project a protected handoff without its same-batch physical evidence. */
+function verifyDeadTurnHandoffForProjection(snapshot: RoomReadSnapshot<RoomRow, PlayerRow>) {
+  if (snapshot.room.write_protocol !== 1 || !isDeadTurnHandoffRecord(snapshot.room)) return false;
+  if (!readDeadTurnHandoffForProjection(snapshot.room, snapshot.players, snapshot.canonicalEvidence,
+    snapshot.activeWindowSubmissions.length !== 0)) throw new ProtectedRoomReadUnavailableError();
+  return true;
+}
+
+/** Revalidate the private handoff from the same authorized read batch. */
+function readDeadTurnHandoffForProjection(room: RoomRow, players: readonly PlayerRow[],
+  evidence: CanonicalReadEvidence | undefined, hasActiveWindowSubmissions: boolean) {
+  if (!evidence) return null;
+  return readCanonicalDeadTurnHandoffEvidence({
+    // The full SELECT * row includes the shared-commit fence.
+    room: room as RoomRow & { shared_response_commit_id: string | null }, players,
+    ...evidence, hasSubmissions: evidence.hasSubmissions || hasActiveWindowSubmissions,
+  });
+}
+
 // The reader and the route share the same pure action selector.
 const roomReadPrimitives = {
   parseDiscardTurnHandoff,
   parseTurnEndCheckpoint,
   parseRecoveryCheckpoint,
   readPaidCheckpoint,
+  readCanonicalDeadTurnHandoff: readDeadTurnHandoffForProjection,
   parseDefeatHandoffCheckpoint,
   parseJudgementEffectiveCheckpoint,
   parseBotActionCheckpoint,
@@ -24150,6 +24258,7 @@ export async function GET(request: Request) {
       && (!requestedViewerId || authorizationEvidence.memberIds.includes(requestedViewerId));
     return withLocalGetRoomReadEvidence(response, supportsReadEvidenceHeader ? readEvidence : null);
   } catch (error) {
+    if (error instanceof ProtectedRoomReadUnavailableError) return roomReadFailure(503);
     if (error instanceof BotMutationPrepareError) return json({ error: "Bot progression could not be durably prepared. Retry the request." }, 503);
     throw error;
   }
@@ -24168,6 +24277,7 @@ export async function POST(request: Request, routeContext?: unknown) {
     const recovery = namespace ? createBotProgressRecovery(namespace) : null;
     return await withBotMutationGuard(identity, recovery, () => postRoomCore(request, routeContext, drawTrace));
   } catch (error) {
+    if (error instanceof ProtectedRoomReadUnavailableError) return roomReadFailure(503);
     if (error instanceof CanonicalStratagemRootFailure) return json({ error: "The Stratagem effect could not be safely confirmed." }, error.status);
     if (error instanceof BotMutationPrepareError) return json({ error: "Bot progression could not be durably prepared. Retry the action." }, 503);
     if (drawTrace) {

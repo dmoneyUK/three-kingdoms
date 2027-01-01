@@ -1,6 +1,9 @@
 import type { Card } from "../../../../../game/model";
-import type { CanonicalSnapshot } from "../contracts";
+import { isCanonicalControl, type CanonicalControlRow, type CanonicalSnapshot } from "../contracts";
 import { judgementRosterIsHumanOrControlledTest } from "./judgement-checkpoint";
+import { isCanonicalTurnEndDying } from "./dying";
+import { deriveCanonicalDefeatId } from "./defeat";
+import type { DyingPending } from "../../../../../game/pending";
 
 type Handoff = { eventId: string; actorId: string; cardCount: number; deadline: number; nextTurnSeat: number };
 export type TurnHandoffObligation = {
@@ -12,14 +15,106 @@ const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const obj = (v: unknown): Record<string, unknown> | null =>
   v !== null && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : null;
 
+/** Evidence from one coherent room read. The flags must describe the same
+ * batch as the room, roster and control, never an independently loaded state. */
+export type CanonicalTurnHandoffReadEvidence = Pick<CanonicalSnapshot, "room" | "players"> & {
+  control: CanonicalControlRow;
+  hasWork: boolean;
+  hasScheduler: boolean;
+  hasScratch: boolean;
+  hasSubmissions: boolean;
+};
+
+function turnHandoffReadEvidence(snapshot: CanonicalSnapshot): CanonicalTurnHandoffReadEvidence | null {
+  if (snapshot.protocol.kind !== "protected") return null;
+  return { room: snapshot.room, players: snapshot.players, control: snapshot.protocol.control,
+    hasWork: snapshot.work.length !== 0, hasScheduler: snapshot.scheduler !== null,
+    hasScratch: snapshot.scratchCount !== 0, hasSubmissions: snapshot.submissions.length !== 0 };
+}
+
+function validTurnHandoffReadEvidence(evidence: CanonicalTurnHandoffReadEvidence) {
+  const { room, players, control } = evidence;
+  return isCanonicalControl(control) && control.room_uuid === room.id && control.lifecycle === "active"
+    && control.scheduler_initialized === 1 && room.write_protocol === 1 && room.status === "playing"
+    && room.phase === "resolving" && room.turn_seat !== null && room.turn_epoch >= 1
+    && room.shared_response_commit_id === null && evidence.hasWork === false && evidence.hasScheduler === false
+    && evidence.hasScratch === false && evidence.hasSubmissions === false
+    && judgementRosterIsHumanOrControlledTest({ room, players });
+}
+
+/** Private proof emitted only by the committed W12 defeat of the original
+ * turn owner. The paid discard and Dauntless damage remain physical evidence.
+ * Revalidate both against the current snapshot before any W13 transition. */
+export type DeadDiscardTurnHandoff = {
+  kind: "dead_discard_turn_handoff"; version: 1; state: "waiting" | "advancing";
+  eventId: string; actorId: string; cardCount: number; nextTurnSeat: number; deadline: number;
+  proof: { seed: string; turnEpoch: number; turnSeat: number; dying: DyingPending; causalEnvelopeJson: string };
+};
+
+export function readCanonicalDeadTurnHandoff(snapshot: CanonicalSnapshot):
+  (Handoff & { stage: "waiting" | "advancing"; checkpointId: null }) | null {
+  const evidence = turnHandoffReadEvidence(snapshot);
+  return evidence ? readCanonicalDeadTurnHandoffEvidence(evidence) : null;
+}
+
+/** Read-side adapter for the same strict W12 to W13 proof used by the writer. */
+export function readCanonicalDeadTurnHandoffEvidence(evidence: CanonicalTurnHandoffReadEvidence):
+  (Handoff & { stage: "waiting" | "advancing"; checkpointId: null }) | null {
+  const { room, players } = evidence;
+  if (!validTurnHandoffReadEvidence(evidence) || room.causal_envelope_json !== null) return null;
+  try {
+    const raw = obj(JSON.parse(room.pending_json ?? "null"));
+    const proof = obj(raw?.proof);
+    if (!raw || raw.kind !== "dead_discard_turn_handoff" || raw.version !== 1
+      || Object.keys(raw).some(key => !["kind", "version", "state", "eventId", "actorId", "cardCount", "nextTurnSeat", "deadline", "proof"].includes(key))
+      || raw.state !== "waiting" && raw.state !== "advancing" || !proof
+      || typeof proof.seed !== "string" || !deriveCanonicalDefeatId(proof.seed, 4)
+      || proof.turnEpoch !== room.turn_epoch || proof.turnSeat !== room.turn_seat
+      || typeof proof.causalEnvelopeJson !== "string") return null;
+    const dying = proof.dying as DyingPending | undefined;
+    const turn = dying?.resumeTrigger?.resumeTurnEnd;
+    const owner = players.find(p => p.seat === room.turn_seat && p.id === raw.actorId);
+    const source = players.find(p => p.id === dying?.sourceId && p.alive === 1);
+    if (!dying || dying.kind !== "dying" || !turn?.discardHandoff || !owner || owner.alive !== 0 || owner.hp !== 0
+      || !source || owner.role === "Rebel" || owner.role === "Loyalist" && source.role === "Lord"
+      || dying.targetId !== owner.id || turn.endingPlayerId !== owner.id) return null;
+    const deathId = deriveCanonicalDefeatId(proof.seed, 4);
+    const roleId = deriveCanonicalDefeatId(proof.seed, 5);
+    const log: unknown = JSON.parse(room.log_json ?? "[]");
+    if (!Array.isArray(log)) return null;
+    const events = log.flatMap((line: unknown) => {
+      if (typeof line !== "string" || !line.startsWith("@event:")) return [];
+      try { const event = obj(JSON.parse(line.slice(7))); return event ? [event] : []; } catch { return []; }
+    });
+    const deaths = events.filter(e => e.id === deathId);
+    if (deaths.length !== 1 || deaths[0]?.message !== `${owner.name} receives no Peach and is defeated.`
+      || events.filter(e => e.id === roleId).length !== 1) return null;
+    // Validate the original paid damage against the still-present physical
+    // evidence. Only the virtual copy restores the owner to its pre-W12 state.
+    const priorPlayers = players.map(p => p.id === owner.id ? { ...p, alive: 1, hp: 1 } : p);
+    const priorRoom = { ...room, phase: "dying", pending_json: JSON.stringify(dying), causal_envelope_json: proof.causalEnvelopeJson };
+    if (!isCanonicalTurnEndDying({ room: priorRoom, players: priorPlayers }, dying)) return null;
+    const checkpointRoom = { ...room, pending_json: JSON.stringify({
+      kind: "turn_end_checkpoint", version: 1, id: proof.seed, continuation: turn,
+    }) };
+    const original = readCanonicalTurnHandoffEvidence({ ...evidence, room: checkpointRoom, players: priorPlayers });
+    if (!original || original.eventId !== raw.eventId || original.actorId !== raw.actorId
+      || original.cardCount !== raw.cardCount || original.deadline !== raw.deadline || original.nextTurnSeat !== raw.nextTurnSeat) return null;
+    return { ...original, stage: raw.state, checkpointId: null };
+  } catch { return null; }
+}
+
 /** Read only the exact persisted discard checkpoint and its physical public evidence. */
 export function readCanonicalTurnHandoff(snapshot: CanonicalSnapshot):
   (Handoff & { stage: TurnHandoffObligation["stage"]; checkpointId: string | null }) | null {
-  const { room, players, protocol } = snapshot;
-  if (protocol.kind !== "protected" || protocol.control.lifecycle !== "active" || protocol.control.scheduler_initialized !== 1
-    || room.write_protocol !== 1 || room.status !== "playing" || room.phase !== "resolving" || room.turn_seat === null
-    || room.turn_epoch < 1 || room.shared_response_commit_id || snapshot.work.length || snapshot.scheduler
-    || snapshot.scratchCount || snapshot.submissions.length || !judgementRosterIsHumanOrControlledTest(snapshot)) return null;
+  const evidence = turnHandoffReadEvidence(snapshot);
+  return evidence ? readCanonicalTurnHandoffEvidence(evidence) : null;
+}
+
+function readCanonicalTurnHandoffEvidence(snapshot: CanonicalTurnHandoffReadEvidence):
+  (Handoff & { stage: TurnHandoffObligation["stage"]; checkpointId: string | null }) | null {
+  const { room, players } = snapshot;
+  if (!validTurnHandoffReadEvidence(snapshot) || room.turn_seat === null) return null;
   const actor = players.find(p => p.seat === room.turn_seat && p.alive === 1 && (p.hp ?? 0) > 0);
   const alive = players.filter(p => p.alive === 1).sort((a, b) => a.seat - b.seat);
   const next = alive.find(p => p.seat > room.turn_seat!) ?? alive[0];
@@ -78,7 +173,7 @@ export function readCanonicalTurnHandoff(snapshot: CanonicalSnapshot):
 }
 
 export async function classifyCanonicalTurnHandoff(snapshot: CanonicalSnapshot): Promise<TurnHandoffObligation | null> {
-  const handoff = readCanonicalTurnHandoff(snapshot);
+  const handoff = readCanonicalTurnHandoff(snapshot) ?? readCanonicalDeadTurnHandoff(snapshot);
   if (!handoff || snapshot.protocol.kind !== "protected") return null;
   const { room, protocol } = snapshot;
   const sha = async (s: string) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s))),

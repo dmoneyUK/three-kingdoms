@@ -2,7 +2,7 @@ import { matchesCanonicalPanFengDefeatOwner } from "./canonical-permits";
 import { readCanonicalDauntlessCostOrigin } from "../app/api/rooms/canonical/operations/dauntless";
 import { readCanonicalOathHandLoss, readCanonicalOathSecondWindResult } from "../app/api/rooms/canonical/operations/oath";
 import { classifyCanonicalRecovery, readCanonicalRecovery, readCanonicalRecoveryChoice, type RecoveryObligation } from "../app/api/rooms/canonical/operations/recovery";
-import { classifyCanonicalTurnHandoff, type TurnHandoffObligation } from "../app/api/rooms/canonical/operations/turn";
+import { classifyCanonicalTurnHandoff, readCanonicalDeadTurnHandoff, type TurnHandoffObligation } from "../app/api/rooms/canonical/operations/turn";
 import { classifyCanonicalTurnContinue, readCanonicalTurnChoice, readCanonicalTurnContinue, readCanonicalTurnReactionContext,
   type TurnContinueObligation } from "../app/api/rooms/canonical/operations/turn-reactions";
 import { judgementRosterIsHumanOrControlledTest } from "../app/api/rooms/canonical/operations/judgement-checkpoint";
@@ -1804,6 +1804,17 @@ export class BotProgressAlarm {
     const persistedHandoff = await classifyCanonicalTurnHandoff(snapshot);
     // Nested turn effects take precedence over the enclosing discard handoff.
     const turnHandoff = turnContinue ? null : persistedHandoff;
+    const deadHandoff = readCanonicalDeadTurnHandoff(snapshot);
+    // A dead turn owner has no live client action to wake. Publish its
+    // successor only after the W12/W13 receipt has been acknowledged.
+    const afterDeadHandoffAck = (current: StoredCanonicalPermitState): CanonicalServerTransport | null => {
+      const t = current.serverTransport;
+      if (!deadHandoff || !turnHandoff || t.state !== "idle" || current.descriptor.kind !== "w13_turn_handoff"
+        || current.coveredS !== turnHandoff.observedS || control.projection_revision !== turnHandoff.observedP) return null;
+      return { ...initialCanonicalServerTransport(), transportGeneration: t.transportGeneration,
+        retiredGeneration: t.transportGeneration, state: "scheduled", nextWake: { descriptor: turnHandoff,
+          dueAt: turnHandoff.stage === "waiting" ? turnHandoff.deadline : this.now() } };
+    };
     const dyingObligation = recoveryObligation ? null : await classifyCanonicalDying(snapshot);
     const directDying = readCanonicalDying(snapshot);
     const dyingHandLoss = (() => {
@@ -1859,9 +1870,11 @@ export class BotProgressAlarm {
         const finalized = await this.serialized(async () => {
           const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
           if (!current || current.generation !== captured.generation || current.ackPending?.through !== pending.through) return null;
+          const deadTransport = deadHandoff ? afterDeadHandoffAck(current) : null;
+          if (deadHandoff && !deadTransport) return null;
           const next: StoredCanonicalPermitState = { ...current, generation: current.generation + 1,
             confirmedAckThrough: pending.through, entries: current.entries.filter((entry) => entry.permit.sequence > pending.through),
-            ackPending: null, recoveryDue: null, failures: 0 };
+            ackPending: null, recoveryDue: null, failures: 0, ...(deadTransport ? { serverTransport: deadTransport } : {}) };
           await this.persistCanonicalPermit(next, await this.load(identity));
           return canonicalPermitRuntimeSummary(next, await this.state.storage.getAlarm());
         });
@@ -2440,7 +2453,10 @@ export class BotProgressAlarm {
             && !(turnResumeCommit && dyingOwner && JSON.stringify(t.run?.descriptor) === JSON.stringify(dyingOwner))
             && !(turnResumeCommit && recoveryOwner && JSON.stringify(t.run?.descriptor) === JSON.stringify(recoveryOwner))) return null;
           if (t.state !== "idle" && t.state !== "running" && t.state !== "scheduled") return null;
-          if (turnHandoff) {
+          if (turnHandoff && deadHandoff && ackPending) {
+            next.serverTransport = { ...initialCanonicalServerTransport(), transportGeneration: t.transportGeneration,
+              retiredGeneration: t.transportGeneration };
+          } else if (turnHandoff) {
             if (t.state === "scheduled" && JSON.stringify(t.nextWake?.descriptor) !== JSON.stringify(turnHandoff)) return null;
             next.serverTransport = { ...initialCanonicalServerTransport(), transportGeneration: t.transportGeneration,
               retiredGeneration: t.transportGeneration, state: "scheduled", nextWake: { descriptor: turnHandoff,
@@ -2707,9 +2723,11 @@ export class BotProgressAlarm {
     const finalized = await this.serialized(async () => {
       const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
       if (!current || current.generation !== coverageGeneration || current.ackPending?.through !== ack.through) return null;
+      const deadTransport = deadHandoff ? afterDeadHandoffAck(current) : null;
+      if (deadHandoff && !deadTransport) return null;
       const next: StoredCanonicalPermitState = { ...current, generation: current.generation + 1,
         confirmedAckThrough: ack.through, entries: current.entries.filter((entry) => entry.permit.sequence > ack.through),
-        ackPending: null, recoveryDue: null, failures: 0 };
+        ackPending: null, recoveryDue: null, failures: 0, ...(deadTransport ? { serverTransport: deadTransport } : {}) };
       await this.persistCanonicalPermit(next, await this.load(identity));
       return canonicalPermitRuntimeSummary(next, await this.state.storage.getAlarm());
     });

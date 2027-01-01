@@ -201,10 +201,13 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
       AND NOT EXISTS(SELECT 1 FROM shared_response_window_submissions s WHERE s.room_id = r.id)
       AND r.write_protocol = 1 AND r.shared_response_commit_id IS NULL`;
     const actorSeat = input.transition === "turn_start" ? `actor.seat = ${input.turnSeat}` : `actor.seat = r.turn_seat`;
+    const actorLife = input.handoff?.deadOwner === true
+      ? "actor.alive = 0 AND actor.hp = 0 AND r.phase = 'resolving'"
+      : "actor.alive = 1";
     operation = `r.status = 'playing' AND r.turn_seat IS ?${oldTurnSeat} AND r.turn_epoch = ?${oldTurnEpoch}
       AND r.phase IS ?${oldPhase} AND r.pending_json IS ?${oldPending}
       AND EXISTS(SELECT 1 FROM players actor WHERE actor.room_id = r.id AND actor.id = ?${actorId}
-        AND actor.token_hash = ?${tokenHash} AND actor.alive = 1 AND actor.seat >= 0 AND ${actorSeat} AND ${actorFence})`;
+        AND actor.token_hash = ?${tokenHash} AND ${actorLife} AND actor.seat >= 0 AND ${actorSeat} AND ${actorFence})`;
   } else if (input.kind === "w11_ordinary_damage" || input.kind === "w12_dying" || input.kind === "w12_continue" || input.kind === "w06_recovery" || input.kind === "w13_turn_reaction") {
     extra.push(input.actorId, input.tokenHash, input.expectedTurnSeat, input.expectedTurnEpoch, input.expectedPhase, input.expectedPendingJson);
     operation = `r.status = 'playing' AND r.write_protocol = 1 AND r.turn_seat IS ?${next + 2}
