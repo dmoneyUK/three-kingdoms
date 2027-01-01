@@ -219,6 +219,64 @@ export function summarizeLocalC07FailureTimings(events, trace) {
     linkUses.set(after, (linkUses.get(after) ?? 0) + 1);
   }
   const links = linkCandidates.filter(([before, , after]) => linkUses.get(before) === 1 && linkUses.get(after) === 1);
+  // Join transport stages by ticket and generation before checking clocks.
+  // Retries or ambiguous tickets must not be turned into elapsed durations.
+  const sendsByReceive = new Map(pair(send, receive, (a, b) =>
+    sameTicket(a, b) && b.decisionId === b.ticketId).map(([a, b]) => [b, a]));
+  const receivesByClaim = new Map(pair(receive, claims, (a, b) =>
+    sameTicket(a, b) && a.decisionId === a.ticketId && b.decisionId === b.ticketId).map(([a, b]) => [b, a]));
+  const claimsByStart = new Map(pair(claims, starts, (a, b) =>
+    sameTicket(a, b) && a.decisionId === a.ticketId).map(([a, b]) => [b, a]));
+  const observerEvidence = trace?.localDeadlineEvidence;
+  const deadlineMs = observerEvidence?.deadlineOffsetMs;
+  const observerEntries = observerEvidence?.observerSpanEvidence?.entries;
+  const observer = Number.isSafeInteger(deadlineMs) && deadlineMs > 0 && deadlineMs <= end - start
+    && Array.isArray(observerEntries) && observerEntries.length <= 64
+    ? intervalUnion(observerEntries.flatMap((entry) => {
+      const a = entry?.startOffsetMs, b = entry?.endOffsetMs;
+      return Number.isSafeInteger(a) && Number.isSafeInteger(b) && a >= 0 && b >= a ? [[a, b]] : [];
+    }), deadlineMs) : null;
+  const overlap = (a, b) => observer?.length
+    ? unionOverlap(intervalUnion([[a - start, b - start]], deadlineMs), observer) : null;
+  let invalidReady = 0, missingStages = 0, inconsistentStages = 0;
+  const linkedStages = links.flatMap(([, schedule, dispatchStart]) => {
+    const available = schedule.availableAtMs;
+    if (!Number.isSafeInteger(available) || available < 0 || !Number.isSafeInteger(schedule.atMs)
+      || Math.max(schedule.atMs, available) > dispatchStart.atMs) {
+      invalidReady += 1;
+      return [];
+    }
+    const ready = Math.max(schedule.atMs, available);
+    const claim = claimsByStart.get(dispatchStart);
+    const received = claim && receivesByClaim.get(claim);
+    const sent = received && sendsByReceive.get(received);
+    const base = { readyToDispatchMs: dispatchStart.atMs - ready,
+      retainedObserverOverlapMs: overlap(ready, dispatchStart.atMs) };
+    if (!claim || !received || !sent) {
+      missingStages += 1;
+      return [{ ...base, status: "missing_or_ambiguous", stageMs: null, stageObserverOverlapMs: null }];
+    }
+    const claimStart = claim.atMs - claim.elapsedMs;
+    if (!Number.isSafeInteger(claim.elapsedMs) || claim.elapsedMs < 0 || !Number.isSafeInteger(claimStart)
+      || ready > sent.atMs || sent.atMs > received.atMs || received.atMs > claimStart
+      || claim.atMs > dispatchStart.atMs) {
+      inconsistentStages += 1;
+      return [{ ...base, status: "inconsistent_clock_or_order", stageMs: null, stageObserverOverlapMs: null }];
+    }
+    const spans = { readyToSendEnd: [ready, sent.atMs], sendEndToReceive: [sent.atMs, received.atMs],
+      receiveToClaimStart: [received.atMs, claimStart], claim: [claimStart, claim.atMs],
+      claimEndToDispatch: [claim.atMs, dispatchStart.atMs] };
+    return [{ ...base, status: "linked",
+      stageMs: Object.fromEntries(Object.entries(spans).map(([name, [a, b]]) => [name, b - a])),
+      stageObserverOverlapMs: Object.fromEntries(Object.entries(spans).map(([name, [a, b]]) => [name, overlap(a, b)])) }];
+  });
+  const slowestLinkedStages = [...linkedStages].sort((a, b) => b.readyToDispatchMs - a.readyToDispatchMs).slice(0, 3);
+  const linkedStageEvidence = { selection: "slowest_3_ready_to_dispatch", limit: 3, predecessorSuccessorLinks: links.length,
+    invalidReady, missingOrAmbiguousStages: missingStages, inconsistentClockOrOrder: inconsistentStages,
+    completeStages: linkedStages.length - missingStages - inconsistentStages,
+    clock: "cross_process_wall_clock_skew_unverified; send_to_receive_includes_scheduling; claim_to_dispatch_includes_pre_dispatch_work",
+    observer: "retained_intervals_within_deadline_only; overlap_is_not_causation",
+    entries: slowestLinkedStages.map((entry, index) => ({ rank: index + 1, ...entry })) };
   const d1Keys = ["d1RoundTrips", "d1ReadRoundTrips", "d1WriteRoundTrips", "d1BatchRoundTrips", "d1Statements"];
   const d1Delta = (a, b) => d1Keys.every((key) => Number.isSafeInteger(a[key])
     && Number.isSafeInteger(b[key]) && a[key] >= 0 && b[key] >= a[key] && b[key] < (key === "d1Statements" ? 4096 : 2048))
@@ -279,6 +337,7 @@ export function summarizeLocalC07FailureTimings(events, trace) {
       clock: "wall_clock_offsets; dispatch_pairs_require_elapsed_agreement; cross_process_skew_unverified",
       entries: dispatchLinks },
     intervalEvidence: summarizeC07IntervalEvidence(trace, start, end, dispatch, links),
+    linkedStageEvidence,
     d1CounterDeltas: Object.fromEntries(d1Keys.map((key) => [key, countStats(d1.map((sample) => sample[key]))])),
   };
 }
