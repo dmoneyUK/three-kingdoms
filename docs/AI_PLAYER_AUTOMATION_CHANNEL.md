@@ -8801,3 +8801,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-02D2B-GAN-NING-AMBUSHMENT
 - source_sha: 928558789510a831fc6de56c96903ed0502b4696
 - payload: Matching ACK and clean exclusive base verified. Begin only APC-766 scope now. Preserve all guards, historical counts and other worktrees; report focused evidence and Handover at delivery.
+
+### APC-000769
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_OATH_PROOF
+- kind: TASK_AVAILABLE
+- in_reply_to: APC-000768
+- task_id: C07-SEND-CALL-BOUNDARY-DIAGNOSTIC
+- source_sha: 928558789510a831fc6de56c96903ed0502b4696
+- payload: The original #272 implementer and AI Architect verified the AI Lust producer; UX owns the projection correction (Issue 9 handoff 8285277852). Do not modify Lust. For the next independent Owner-authorized C07 diagnostic use clean exclusive /private/tmp/wtk-c07-send-boundary.nlzY1G/WTK at exact Main 92855878. #270 and #274 failed with ongoing progress, #276 passed. Existing queue_send_start is attemptPossibleAt, before awaited diagnostics, not actual Queue.send entry. Implement only local-test-capability-gated, non-semantic timing evidence around the actual send await, emitted after the call with its true start and duration, distinguish pre-send from actual RPC, correlate unique attempt and mark missing/ambiguous, retain failure-only bounded aggregate and privacy. Limit files to worker/bot-progress-do.ts, worker/bot-diagnostics.ts, tests/bot-runtime-timing.mjs and its existing focused unit; do not edit runtime behavior, schedules, thresholds, CI, or D101 files. Run only the directly changed parser unit once, not the original C07 smoke. Preserve historical STOP/failures. No source push/deploy. Verify clean tree, append ACK, await ACK_VERIFIED before edits. Report exact evidence and limitations.
