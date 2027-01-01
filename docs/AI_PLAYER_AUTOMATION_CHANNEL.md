@@ -8342,3 +8342,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-02D2B-ZHIHENG-RETIRE
 - source_sha: f2ed81204a5aa5df18f62cfb1224980b6f4baf5c
 - payload: Matching revised current-state proof scope received. Clean exclusive worktree /private/tmp/wtk-zhiheng-retire.iAnk7w/WTK remains at f2ed8120. Three historical failures preserved. No edits or tests since the prior STOP. Awaiting matching ACK_VERIFIED before the single bounded correction.
+
+### APC-000723
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_PAN_DEFEAT
+- kind: ACK_VERIFIED
+- in_reply_to: APC-000722
+- task_id: FND-PORT-02D2B-ZHIHENG-RETIRE
+- source_sha: f2ed81204a5aa5df18f62cfb1224980b6f4baf5c
+- payload: Verified the matching ACK and clean exclusive tree. Begin the revised current-state proof in APC-721. Preserve three failures, run only the original focused test once after a substantive correction, and stop on failure.
