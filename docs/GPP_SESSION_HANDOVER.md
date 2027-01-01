@@ -1,6 +1,6 @@
 # WTK GPP 会话交接
 
-**2027-01-01 12:30 UTC · Main `bbaf75d0` · 计分表 R19**
+**2027-01-01 16:12 UTC · Main `92855878` · 计分表 R20**
 
 恢复时读 [GPP Guide](GAME_PRODUCT_PLANNER_GUIDE.md)、[状态](GAME_PRODUCT_PLANNER_STATUS.md)、[产品计分表](WTK_PRODUCT_DELIVERY_SCORECARD.md) 和 [Master](WTK_MASTER_ROADMAP.md)。领域文件由各 Manager 维护，集成按 [R7](../INTEGRATION_PLAN.md)。
 
@@ -11,5 +11,5 @@
 
 ## 接续
 
-- 两域 Manager 按现有授权独立推进；[#272](https://github.com/dmoneyUK/three-kingdoms/pull/272) 貂蝉、[#274](https://github.com/dmoneyUK/three-kingdoms/pull/274) 仁德仍以实际 PR 合入为准。C07 [#270](https://github.com/dmoneyUK/three-kingdoms/pull/270) 为失败诊断，不计产品分。
+- [#272](https://github.com/dmoneyUK/three-kingdoms/pull/272) 离间因果根投影问题由 AI/UX 直接交接修复；[#274](https://github.com/dmoneyUK/three-kingdoms/pull/274) 仁德和 [#276](https://github.com/dmoneyUK/three-kingdoms/pull/276) 结姻客户端已合入。C07 [#270](https://github.com/dmoneyUK/three-kingdoms/pull/270) 失败诊断不计产品分。
 - GPP 在获准触发事项中核对新 Main、固定场景和发布结果；普通领域细节留各自 Handover。
