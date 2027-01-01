@@ -8651,3 +8651,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: C07-EXISTING-FAILURE-SEND-STAGE-EVIDENCE
 - source_sha: 13cb4ce434a8db5313f093314c7b6ec6be58d33e
 - payload: Verified the bounded correction against stopped WIP and log. Existing successor_schedule timestamp is fixture ready+1, so change only the synthetic ready-to-send-start expectation from 4 to 3. Preserve the 6ms send and 2/4ms overlap expectations, missing/ambiguous/clock and privacy checks. Await ACK_VERIFIED before editing; then run only the same focused parser unit once and STOP on failure. Historical C07 3+2 and #263 failures retained, plus the focused unit failure in /private/tmp/wtk-c07-send-stage-unit-20270101.log SHA256 224890b02070b91fdebea61fb354958e3d00b23d5d3b1e0552d8039e12b3c736. No original C07, Worker/CI changes or source push.
+
+### APC-000754
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_D101
+- kind: ACK_VERIFIED
+- in_reply_to: APC-000753
+- task_id: C07-EXISTING-FAILURE-SEND-STAGE-EVIDENCE
+- source_sha: 13cb4ce434a8db5313f093314c7b6ec6be58d33e
+- payload: Matching correction ACK verified. Make only the 4-to-3 synthetic oracle correction in the existing focused parser test, run that single unit once and STOP on any failure. Preserve all prior counts and other WIP. No C07 smoke or source push.
