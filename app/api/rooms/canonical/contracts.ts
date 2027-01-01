@@ -562,6 +562,16 @@ export type CanonicalRendeInput = Omit<CanonicalFanjianOpenInput, "kind" | "phas
   targetHandJson: string;
 };
 
+export type CanonicalBetrothmentInput = Omit<CanonicalRendeInput,
+  "kind" | "phase" | "pendingJson" | "causalEnvelopeJson" | "targetHandJson"> & {
+  kind: "w05_betrothment";
+  phase: "resolving";
+  pendingJson: string;
+  causalEnvelopeJson: string;
+  discardJson: string;
+  targetHp: number;
+};
+
 export type CanonicalZhihengInput = Omit<CanonicalRendeInput, "kind" | "sourceHandJson" | "sourceHp" | "targetHandJson"> & {
   kind: "w05_zhiheng";
   handJson: string;
@@ -806,6 +816,7 @@ export type CanonicalOperationInput =
   | CanonicalW05InfluencingAttackInput
   | CanonicalFanjianOpenInput
   | CanonicalRendeInput
+  | CanonicalBetrothmentInput
   | CanonicalZhihengInput
   | CanonicalSelfSacrificeInput
   | CanonicalProdigalHealerInput
