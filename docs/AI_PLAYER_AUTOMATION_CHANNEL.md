@@ -8856,3 +8856,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - source_sha: 928558789510a831fc6de56c96903ed0502b4696
 - run_url: none
 - payload: Verified the unchanged exclusive WIP and the matching correction. Only the new complete-count oracle changes from 1 to 2 because the second ticket's other start belongs to a different attempt. After ACK_VERIFIED I will run only the same parser unit once, stop on failure, preserve counts and leave C07 and other worktrees untouched.
+
+### APC-000774
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_OATH_PROOF
+- kind: ACK_VERIFIED
+- in_reply_to: APC-000773
+- task_id: C07-SEND-CALL-BOUNDARY-DIAGNOSTIC
+- source_sha: 928558789510a831fc6de56c96903ed0502b4696
+- payload: Matching ACK and unchanged WIP verified. Apply only the one-line oracle correction and run the same parser unit once; STOP on failure. Preserve historical counts and other trees.
