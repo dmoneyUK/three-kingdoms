@@ -1,13 +1,53 @@
 # WTK AI Player — Roadmap
 
-## R81 · 2026-12-26 · Manager delivery record
+Current assignments and recovery ownership are in the [Manager Handover](AI_PLAYER_MANAGER_HANDOVER.md). This roadmap retains durable delivery history.
 
-- **FND-CONT-01B1** protected v3 transport/ordinal/single-Alarm component: scoped source `55532552b308e83bce479b6325905e31dc72ff5d` and Handover `16f283ed375672e3a4fdfeffcb749cdc54c24d4c` reviewed for the delivered component. Existing build, wire, ordinal and real same-store phase-resume evidence reused. The phase-resume witness uses the retained local 02D2A capability; no full Main promotion or B2/Work activation is claimed. Main `3bffe5844c35faae682daac910c1a32069cebe25` is synchronized. The READ-01B fixture compatibility correction `177f8a2c6cb7c10970ccb09a1d3b3af77d324810` has natural CI `51996881208` in progress at this checkpoint.
-- **Shared route ownership** is released to UX for WP4-A GET response representation. AI CONT owns its Worker transport files. FND-CONT-01B2 still requires the actual 05A1/A2 and relevant writer Main capabilities and the applicable formal fence; preserve the existing local candidate and do not promote it as a complete Main leaf.
+## R85 · 2027-01-01 · Dauntless delivery and remaining proof
+
+- **Main.** [#288](https://github.com/dmoneyUK/three-kingdoms/pull/288) merged ordinary no-Discard lethal Dauntless as `16fe9999126b739b9e81e54963dcd781ea1b15fe8` after required PR checks passed. [Main run 53214213487](https://github.com/dmoneyUK/three-kingdoms/actions/runs/53214213487) reports pending with no jobs at this checkpoint. Deployment is unverified. The no-Discard history retains 1 setup and 2 actual failures.
+- **Scoped PR.** [#291](https://github.com/dmoneyUK/three-kingdoms/pull/291) head `4daecef97324206cb5a00b2fbd6cc5f46e6ca3f1` contains the reviewed paid-Discard material from `627e1b04`. Original local focused 1/1 included same-store restart. [Required CI](https://github.com/dmoneyUK/three-kingdoms/actions/runs/53214730848) failed because the test required the local-only restart control in CI. No merge or deployment. Preserve the local restart proof and required CI checks.
+- **Unfinished.** Fankui source `65c7afff98e66e6d9f91bc8114ce3211117c2029` reached the real choice but returned 503. Its focused failed once after the retained 1 setup + 8 actual failures. No product acceptance. [The no-rescue public proof review](https://github.com/dmoneyUK/three-kingdoms/issues/9#issuecomment-8293650519) identified a separate missing typed link. The gameplay continuation does not supply that proof. #291's timed handoff does not establish that the next turn has begun.
+- **Other limits.** C07 specialist work remains paused until a natural CI failure supplies evidence. No threshold or CI changes. Current ownership, WIP and next steps are in the [Manager Handover](AI_PLAYER_MANAGER_HANDOVER.md) and role-owned handovers.
+
+This record creates no new implementation or release authority.
 
 ---
 
-Revision R80 · Manager-owned · 2026-12-21
+## R84 · 2026-12-28 · Ordinary discard handoff and release boundary
+
+- **FND-PORT-04B1 / AI-18:** Master §2.5 released ordinary Human/Test over-limit discard and the next living turn. Manager accepted the scoped candidate in [#172](https://github.com/dmoneyUK/three-kingdoms/pull/172) at PR head `6ce9b11853389a1ac7e51d73ad77977ca6e24706`. The original Worker/D1/DO/Queue case passed 1/1 for exact physical discard, same-store restart, next living seat, receipt/ACK and card conservation. The required PR Lint, API and Browser checks passed in [run 52336581269](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52336581269). This is scoped acceptance for Main, with no Main merge or deployment claimed.
+- **Release decision:** #172 remains open. Its normal merge would create a new Main commit containing [#170](https://github.com/dmoneyUK/three-kingdoms/pull/170), whose [Main run](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52315847110) skipped deployment after the C07/D64 API timeout. Owner and Architect are handling that release decision. Retain the green PR head until the decision is available. Any authorized merge follows R7 and normal Main CI/CD.
+- **Next boundary:** UX has independently checked the local Human client against #172 at `a894fbb6027c40c52c68cc81601ea4e86cec455e` and will integrate its scoped changes after the server reaches Main. 04B2 needs the applicable 04B1 and other named Main predecessors plus its own released scope. Nested triggers, Bot/Work, formal migration and activation remain outside §2.5. The shared dying expiry proof and inactive Draw classifier do not establish WP5-C2/C3 retirement.
+
+This record creates no new task or release authority. The R83 record below describes the earlier checkpoint.
+
+---
+
+## Historical R83 · 2026-12-28 · Manager delivery record
+
+- [#159](https://github.com/dmoneyUK/three-kingdoms/pull/159) (`5d15a2c4`) delivers ordinary Human/Test lethal damage, shared DYING_PEACH rescue or decline, and defeat or recovery through protected continuation. [#161](https://github.com/dmoneyUK/three-kingdoms/pull/161) (`d6965102`) consumes the matching server-owned shared-window expiry proof. Nested rescue remains open.
+- [#162](https://github.com/dmoneyUK/three-kingdoms/pull/162) (`75138d97`) delivers protected ordinary Human/Test idle expiry through W14. The authorized all-Bot stop is outside this delivery. [#163](https://github.com/dmoneyUK/three-kingdoms/pull/163) (`5b623bea`) adds regression evidence for actual Standard victory after the protected defeat path. It does not add a new gameplay producer.
+- The four PR heads passed their required Lint, API and Browser checks. The Main runs for #162 and #163 succeeded ([#162](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52293424614), [#163](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52295723295)). Release observations remain separate from scope acceptance. The [product scorecard](WTK_PRODUCT_DELIVERY_SCORECARD.md) owns coverage.
+- **Next boundaries:** ordinary over-limit discard and next-seat handoff need the requested narrow Owner decision. This holds only that behavior. WP5-C2 has no proven positive-deadline non-shared dying owner, and WP5-C3 has no completed CONT-C3 no-client/restart proof. Do not retire their existing client paths from shared-window expiry ownership or the inactive Draw classifier. 05A1/05B and wider Work remain subject to the applicable formal fence and named predecessors.
+- The Manager retains the next-action responsibility through handoff. Continue any independently authorized ready unit, and take a true technical blocker directly to the AI Architect. After three same-test failures or three failed repairs of the same problem, stop that item, preserve the counts and evidence, and obtain a concrete fix or discriminating diagnosis before resuming. See [communication §6.1](MANAGER_CODING_AGENT_COMMUNICATION_GUIDE.md#61-responsibility-during-a-handoff).
+
+This record does not grant new implementation or activation authority. Current Master §2.2, direct Owner decisions and the AI Design govern scope. The R82 record below is historical.
+
+---
+
+## R82 · 2026-12-28 · Manager delivery record
+
+- **Main:** [#140](https://github.com/dmoneyUK/three-kingdoms/pull/140) delivers the selected Human/Test Guo Jia Legacy behavior; [#143](https://github.com/dmoneyUK/three-kingdoms/pull/143) delivers the selected Zhuge Liang Stargazing behavior. Their client counterparts are [#142](https://github.com/dmoneyUK/three-kingdoms/pull/142) and [#147](https://github.com/dmoneyUK/three-kingdoms/pull/147). These scoped deliveries do not close the full technical leaves or enable other modes. The [product scorecard](WTK_PRODUCT_DELIVERY_SCORECARD.md) owns current coverage and the [GPP status](GAME_PRODUCT_PLANNER_STATUS.md) records release observations.
+- **Current AI work:** the approved ordinary Human/Test lethal, rescue or decline, defeat or recovery behavior is being integrated through the actual shared DYING_PEACH window. The protected W11 → W07/W08/W09 → W12 and continuation must preserve priority, physical cards, private choices, receipts and ACK. The local rescue/defeat planner is an integration input, not a Main capability or a completed acceptance. The Manager reviews the combined behavior before a scoped PR; UX consumes the actual viewer-scoped interface when available.
+- **Next:** retain the existing isolated implementation and failure counts, resolve only the concrete integration issues, then review the exact source and focused evidence and use normal R7 PR/CI. Nested rescue, Bot/Work, migrations and activation remain outside this scope. Keep the three-failure/three-repair stop and preserve unrelated work.
+
+This record does not grant implementation or activation authority. Current Master §2.2, direct Owner decisions and the AI Design govern scope. The preceding [R81 feature-branch record](https://github.com/dmoneyUK/three-kingdoms/blob/5f5c90d7f3f696a6f09095204e460bb45d034c7a/docs/AI_PLAYER_ROADMAP.md) retains the earlier local evidence; its pending statuses are historical.
+
+---
+
+## Historical R80 record · 2026-12-21
+
+The following R80 record is historical. Its execution order, reservations, and counts describe that checkpoint only.
 
 ## R80 · Current execution order
 
