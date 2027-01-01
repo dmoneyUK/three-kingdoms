@@ -14937,9 +14937,12 @@ async function roomState(
   let snapshot = await loadRoomReadSnapshot<RoomRow, PlayerRow>(env.DB, readInput);
   if (!snapshot) return null;
   const pendingForOrigin = record(parse<unknown>(snapshot.room.pending_json, null));
+  const lossForOrigin = record(pendingForOrigin?.continuation);
+  const suspendedForOrigin = record(lossForOrigin?.resumePending);
   const readingHandLossOrigin = snapshot.room.write_protocol === 1 && snapshot.room.status === "playing"
     && snapshot.room.phase === "response" && pendingForOrigin?.kind === "trigger"
-    && pendingForOrigin.event === "hand_lost" && Boolean(credentialHash);
+    && pendingForOrigin.event === "hand_lost" && lossForOrigin?.kind === "hand_loss_event"
+    && suspendedForOrigin?.kind === "negation_window" && Boolean(credentialHash);
   if (snapshot.room.write_protocol === 1 && (snapshot.room.log_json?.includes("canonicalBorrowedSwordFollowUp")
     || readingHandLossOrigin)) {
     snapshot = await loadRoomReadSnapshot<RoomRow, PlayerRow>(env.DB, {
@@ -14963,7 +14966,10 @@ async function roomState(
     if (!viewer.sessionPlayers.length || requestedViewerId
       && !viewer.sessionPlayers.some(player => player.id === requestedViewerId)) return null;
     if (viewer.me && viewer.me.seat >= 0 && !isTestControllerPlayer(viewer.me)) {
-      canonicalTriggerOrigin = await readVerifiedTriggerOrigin(snapshot, viewer.me.id);
+      const origin = await readVerifiedTriggerOrigin(snapshot, viewer.me.id);
+      // Ordinary GET exposes only the newly supported Oath/Negation proof.
+      // Existing simple loss proofs remain confined to their coherent view.
+      if (origin?.originKind === "oath_payment") canonicalTriggerOrigin = origin;
     }
   }
   const room = snapshot.room;
