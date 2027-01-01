@@ -1,3 +1,4 @@
+import { matchesCanonicalPanFengDefeatOwner } from "./canonical-permits";
 import { readCanonicalOathHandLoss } from "../app/api/rooms/canonical/operations/oath";
 import { classifyCanonicalRecovery, readCanonicalRecovery, readCanonicalRecoveryChoice, type RecoveryObligation } from "../app/api/rooms/canonical/operations/recovery";
 import { classifyCanonicalTurnHandoff, type TurnHandoffObligation } from "../app/api/rooms/canonical/operations/turn";
@@ -3936,6 +3937,14 @@ export class BotProgressAlarm {
     const body = parsed as Record<string, unknown>;
     if (!validIdentity(body)) return Response.json({ error: "Invalid room identity." }, { status: 400 });
     const identity = { roomId: body.roomId, roomCode: body.roomCode };
+
+    if (path === "/canonical/pan-feng-defeat-owner" && request.method === "POST") {
+      const owned = await this.serialized(async () => {
+        const current = canonicalPermitRecord(await this.state.storage.get<unknown>(CANONICAL_PERMIT_STORAGE_KEY), identity);
+        return Boolean(current && matchesCanonicalPanFengDefeatOwner(current, body.fence));
+      });
+      return Response.json({ owned });
+    }
 
     if (path === "/canonical/trigger-origin-owner" && request.method === "POST") {
       const owned = await this.serialized(async () => {

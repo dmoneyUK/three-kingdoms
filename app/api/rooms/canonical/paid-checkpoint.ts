@@ -42,7 +42,7 @@ type StageTasks = {
   attack_dodged: { continuation: AttackDodgedTriggerContinuation };
   damage_about_to_apply: { continuation: DamageAboutToApplyTriggerContinuation };
   stratagem_use: { continuation: StratagemUsedTriggerContinuation };
-  dying_resume: { pending: DyingPending };
+  dying_resume: { pending: DyingPending; panFengNoRescue?: { windowId: string } };
   dying_draw: { effect: DyingResumeEffect; causal?: CausalContext; resumePhase?: "play" | "play-struck" };
   judgement_final: {
     judgement: JudgementContinuation; finalCard: Card; finalEventId: string;
@@ -280,7 +280,7 @@ const stageTasks = {
   attack_dodged: shape({ continuation: dodged }),
   damage_about_to_apply: shape({ continuation: incoming }),
   stratagem_use: shape({ continuation: stratagem }),
-  dying_resume: shape({ pending: dying }),
+  dying_resume: shape({ pending: dying }, { panFengNoRescue: shape({ windowId: id }) }),
   dying_draw: shape({ effect: dyingEffect }, { causal, resumePhase: oneOf("play", "play-struck") }),
   judgement_final: judgementFinal,
   turn_start: shape({ continuation: turnStart }),
