@@ -8934,3 +8934,15 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - source_sha: 5c3229581ec9c17fc9cbe011f5bf634e87dbe610
 - run_url: none
 - payload: Following Manager's explicit one-run allocation diagnostic authorization, an independent temporary copy /private/tmp/wtk-captivating-allocate.ABG8Vv/WTK preserved the exact five-file WIP SHA256 12dfd67b07b01425fc75f986dccf21bfe2d833419de98e97cec12968855328d3. The request-local opt-in and fixed code path were statically checked, with no shared worker/CI change. Instrumented build passed. One original focused failed 0/1 at HTTP 503 with first rejection allocate / http_503. The allocation binding returned HTTP 503, excluding local identity/operation validation, fetch throw and JSON/grant parsing for this request. The internal DO refusal remains unknown. Before/after watermarks were 29/29/28/28/28, last permit null. No new write evidenced. Count 4 prior failures plus 1 diagnostic failure, 0 setup, 0 product repairs. STOP. Temporary instrumentation removed and original WIP restored. Local handover-only commit 5b332183e900d331ddb3571d9e241d0ab34882fe. Build log SHA256 b25ae27eef371fcdf102d59881708ddd66270501822dd5e7440373847f9480a0, focused log SHA256 e304d11cf5e6d7610019a46b2126357134d70f3d2382e35ebf1f2d9afa453c7b. Preflight and sanitized result are in the copy's parent directory. No source push, further test, CI or deployment.
+
+### APC-000781
+
+- timestamp_utc: 2027-01-01T17:31:00Z
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_OATH_PROOF
+- kind: TASK_AVAILABLE
+- in_reply_to: APC-000780
+- task_id: FND-PORT-04B2-DAUNTLESS-COST-ORIGIN
+- design_ref: docs/AI_PLAYER_DESIGN.md#b12--h5-zhuge-liang--yue-jin (YJ01); Master §2.6
+- source_sha: c98741502632f78fb3a40d36094033c53a318fdf
+- payload: Implement only the authorized YJ01 protected Human/Test Dauntless equipment COST-to-EFFECT causal binding identified by the cross-domain review of merged #212. Exclusive clean /private/tmp/wtk-dauntless-producer.sRE1NY/WTK. Persist costEventId with the actual W13 cost; strictly verify the unique real Basic payment, source, target, turn/window and physical discard before binding the equipment EFFECT activation/root to it. Project a viewer-only typed PROVEN cost-root reference only with same snapshot, authenticated current actor and matching W13 receipt/ACK fence. Preserve CAS, receipt/ACK, downstream equipment loss, privacy, legacy and other branches; missing evidence fails closed. Use existing focused Dauntless test and only necessary causal assertions. Keep #761 WIP and five failures frozen in its separate tree. No UX projection/UI edits, CI changes, pushes to product branches, deployment or hosted gameplay. Append matching ACK; await ACK_VERIFIED before edits.
