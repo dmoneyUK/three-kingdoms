@@ -19,6 +19,7 @@ import { isLocalPanFengAxeDefeatPending, isLocalPanFengAxeDefeatSuccessor, isLoc
 import { isLocalCommittedLossWindow, isLocalCommittedLossSuccessor, localCommittedLossPostIntent } from "./local-room-read-capability";
 import { isLocalTriumphantRead, isLocalTriumphantPostHint, isLocalTriumphantSuccessor } from "./local-room-read-capability";
 import { isLocalSelfSacrificeRead, localSelfSacrificePostIntent, isLocalSelfSacrificePending, isLocalSelfSacrificeSuccessor } from "./local-room-read-capability";
+import { isLocalProdigalHealerRead, localProdigalHealerPostIntent, isLocalProdigalHealerPending, isLocalProdigalHealerSuccessor } from "./local-room-read-capability";
 import { isLocalRetaliationRead, isLocalRetaliationSuccessor, localRetaliationPostIntent, type LocalRetaliationReadIntent } from "./local-room-read-capability";
 import { resolveTestControllerHeroViewer, RoomCommandGateway, type RoomSessionView, type TestControllerHeroViewerReturn } from "./room-command-gateway";
 import { RoomSessionStore, useRoomActionClock, type RoomActionClock } from "./room-session-store";
@@ -72,6 +73,7 @@ type OrdinaryDiscardRead = { roomCode: string; viewerId: string; epoch: number; 
 type CommittedLossRead = { roomCode: string; viewerId: string; epoch: number; instance: string; revision: string; intent: NonNullable<ReturnType<typeof localCommittedLossPostIntent>> };
 type TriumphantRead = Omit<CommittedLossRead, "intent">;
 type SelfSacrificeRead = TriumphantRead & { room: Room };
+type ProdigalHealerRead = SelfSacrificeRead & { intent: NonNullable<ReturnType<typeof localProdigalHealerPostIntent>> };
 type RetaliationRead = { roomCode: string; viewerId: string; epoch: number; instance: string; revision: string; intent: LocalRetaliationReadIntent };
 
 function createOrdinaryDiscardReadScope() {
@@ -95,6 +97,18 @@ function createTriumphantReadScope() {
 function createSelfSacrificeReadScope() {
   let scope: SelfSacrificeRead | null = null;
   return { get: () => scope, set: (next: SelfSacrificeRead | null) => { scope = next; } };
+}
+
+function createProdigalHealerReadScope() {
+  let scope: ProdigalHealerRead | null = null;
+  return { get: () => scope, set: (next: ProdigalHealerRead | null) => { scope = next; } };
+}
+
+function currentProdigalHealerRead(scope: ProdigalHealerRead, pair: ReturnType<RoomSessionStore["getPairedSnapshot"]>, view: RoomSessionView) {
+  return pair.room === scope.room && view.active && view.roomCode === scope.roomCode && view.viewerId === scope.viewerId
+    && view.epoch === scope.epoch && view.instance === scope.instance && pair.sessionView.epoch === view.epoch
+    && pair.sessionView.instance === view.instance && pair.sessionView.viewerId === view.viewerId
+    && pair.room.actionRevision === scope.revision && pair.room.code === scope.roomCode && pair.room.meId === scope.viewerId;
 }
 
 function selfSacrificeReadIntent(scope: SelfSacrificeRead | null, pair: ReturnType<RoomSessionStore["getPairedSnapshot"]>,
@@ -165,6 +179,7 @@ export function useRoomEntrySession(): RoomEntrySession {
   const [committedLossRead] = useState(createCommittedLossReadScope);
   const [triumphantRead] = useState(createTriumphantReadScope);
   const [selfSacrificeRead] = useState(createSelfSacrificeReadScope);
+  const [prodigalHealerRead] = useState(createProdigalHealerReadScope);
   const lastPublicCounterReadIdentity = useRef<string | null>(null);
   const pendingTestViewerFocusIdRef = useRef<string | null>(null);
   const automaticHeroViewerReturnRef = useRef<TestControllerHeroViewerReturn | null>(null);
@@ -237,7 +252,29 @@ export function useRoomEntrySession(): RoomEntrySession {
           && pair.sessionView.viewerId === view.viewerId && isLocalGanglieSuccessor(current, candidate, intent));
       },
       allowLegacyRetaliationRead: (candidate) => isLocalRetaliationRead(candidate ?? null) || isLocalCommittedLossWindow(candidate ?? null)
-        || isLocalTriumphantRead(candidate ?? null) || isLocalSelfSacrificeRead(candidate ?? null),
+        || isLocalTriumphantRead(candidate ?? null) || isLocalSelfSacrificeRead(candidate ?? null) || isLocalProdigalHealerRead(candidate ?? null),
+      isLocalProdigalHealerSelection: (current, action, extra) => Boolean(localProdigalHealerPostIntent(current, action, extra)),
+      canRefreshLocalProdigalHealerFromPost: (current, view, action, extra) => {
+        const pair = roomSessionStore.getPairedSnapshot();
+        const intent = localProdigalHealerPostIntent(current, action, extra);
+        if (!intent || !current.actionRevision || !view.active || !view.instance || view.roomCode !== current.code
+          || view.viewerId !== current.meId || pair.room !== current || pair.sessionView.epoch !== view.epoch
+          || pair.sessionView.instance !== view.instance || pair.sessionView.viewerId !== view.viewerId) return false;
+        // The POST body can be a host projection. The selected viewer's GET supplies the proof.
+        prodigalHealerRead.set({ roomCode: current.code, viewerId: current.meId, epoch: view.epoch,
+          instance: view.instance, revision: current.actionRevision, room: current, intent });
+        return true;
+      },
+      canWaitForLocalProdigalHealerRead: (candidate, view) => {
+        const scope = prodigalHealerRead.get();
+        return Boolean(scope && currentProdigalHealerRead(scope, roomSessionStore.getPairedSnapshot(), view)
+          && isLocalProdigalHealerPending(scope.room, candidate, scope.intent));
+      },
+      validateLocalProdigalHealerResult: (candidate, view) => {
+        const scope = prodigalHealerRead.get();
+        return scope ? currentProdigalHealerRead(scope, roomSessionStore.getPairedSnapshot(), view)
+          && isLocalProdigalHealerSuccessor(scope.room, candidate, scope.intent) : null;
+      },
       canRefreshLocalSelfSacrificeFromPost: (current, view, action, provider) => {
         const pair = roomSessionStore.getPairedSnapshot();
         if (!isLocalSelfSacrificeRead(current) || action !== "trigger" || provider !== "huang_gai_kurou"
@@ -560,6 +597,7 @@ export function useRoomEntrySession(): RoomEntrySession {
         committedLossRead.set(null);
         triumphantRead.set(null);
         selfSacrificeRead.set(null);
+        prodigalHealerRead.set(null);
         latestTurnPresentationScope.current = null;
         roomRef.current = null;
         if (view.instance !== null && view.instance !== previous.instance) {
@@ -580,6 +618,7 @@ export function useRoomEntrySession(): RoomEntrySession {
         if (committedLossRead.get() && nextRoom.actionRevision !== committedLossRead.get()?.revision) committedLossRead.set(null);
         if (triumphantRead.get() && nextRoom.actionRevision !== triumphantRead.get()?.revision) triumphantRead.set(null);
         if (selfSacrificeRead.get() && nextRoom.actionRevision !== selfSacrificeRead.get()?.revision) selfSacrificeRead.set(null);
+        if (prodigalHealerRead.get() && nextRoom.actionRevision !== prodigalHealerRead.get()?.revision) prodigalHealerRead.set(null);
         const discard = ordinaryDiscardRead.get();
         if (discard && (nextRoom.status !== "playing" || (nextRoom.publicPresentationTurn?.epoch ?? -1) > discard.turnEpoch)) {
           ordinaryDiscardRead.set(null);
@@ -620,7 +659,7 @@ export function useRoomEntrySession(): RoomEntrySession {
         ) as Record<string, unknown>);
       },
     });
-  }, [gateway, acceptPublicPresentationTurn, ordinaryDiscardRead, retaliationRead, committedLossRead, triumphantRead, selfSacrificeRead, roomSessionStore]);
+  }, [gateway, acceptPublicPresentationTurn, ordinaryDiscardRead, retaliationRead, committedLossRead, triumphantRead, selfSacrificeRead, prodigalHealerRead, roomSessionStore]);
 
   const fetchRoom = useCallback((options: { viewerId?: string | null; forceFresh?: boolean; reason?: string } = {}) => gateway.refresh(options), [gateway]);
 
