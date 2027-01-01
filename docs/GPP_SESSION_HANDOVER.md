@@ -1,6 +1,6 @@
 # WTK GPP 会话交接
 
-**2027-01-01 01:09 UTC · Main `d730cb40` · 计分表 R15**
+**2027-01-01 02:52 UTC · Main `b1c0e3d0` · 计分表 R16**
 
 GPP 自己维护本文件。恢复时读 [GPP Guide](GAME_PRODUCT_PLANNER_GUIDE.md)、[状态](GAME_PRODUCT_PLANNER_STATUS.md)、[产品计分表](WTK_PRODUCT_DELIVERY_SCORECARD.md) 和 [Master](WTK_MASTER_ROADMAP.md)。集成按 [R7](../INTEGRATION_PLAN.md)，领域文件由各 Manager 维护。
 
@@ -16,8 +16,11 @@ GPP 自己维护本文件。恢复时读 [GPP Guide](GAME_PRODUCT_PLANNER_GUIDE.
 
 - [#251](https://github.com/dmoneyUK/three-kingdoms/pull/251) 合入潘凤斧非致死摸牌的私牌到达与续读，Main CI/CD 成功，[#253](https://github.com/dmoneyUK/three-kingdoms/pull/253) 补致濒死救援与续读，Main CI 运行中。UX 固定分不变。
 
+- [#252](https://github.com/dmoneyUK/three-kingdoms/pull/252) 的付款来源读取已合入并发布。[#256](https://github.com/dmoneyUK/three-kingdoms/pull/256) 的潘凤斧未救败亡与下一活座已合入，Main 流程因既有流离用例失败跳过部署。
+
 ## 接续
 
 - AI Manager 与 Architect 按 #243 的失败证据继续定位 C07，独立推进已授权的回合边界工作。UX 已合入 #213、#247、#251 的限定续读，已合入潘凤斧致濒死救援的限定续读，继续其他已有服务端证明的客户端行为。
 - Owner 已指示恢复工作。已向两位 Manager 和 Architect 发送恢复指令，要求核实 Agent 实际开工并保留各自当前 Handover；额度监控原任务已恢复 ACTIVE。2027-01-01 五小时窗口重置后已再次通知两位 Manager 接续。发送成功不等于开工确认，后续由 Manager 按领域负责，GPP 只处理真实跨域问题。
+- AI Manager 处理 #256 的 Main CI 失败；UX Manager 已收到 #252/#256 的精确交接，核对后继续可独立接入的范围。
 - PR 检查与独立开发并行。GPP 在实际合并、授权或依赖变化时核对固定场景，分别核实 Main 发布、启用和设备验收。日常细节留在领域交接。

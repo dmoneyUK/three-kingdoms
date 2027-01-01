@@ -1,11 +1,52 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createCloudflareBotRuntimeTimingCollector, parseBotRuntimeTimingLines, parseCloudflareBotRuntimeTimingLine,
-  summarizeBotRuntimeTimings } from "./bot-runtime-timing.mjs";
+  summarizeBotRuntimeTimings, summarizeLocalC07FailureTimings } from "./bot-runtime-timing.mjs";
 
 const firstDecision = "d713f8a3-55c2-4b45-8f89-8095bd1557c2";
 const secondDecision = "ebf24bf4-652e-4ded-8fb7-8f7f7c5547e1";
 const ticketId = "00000000-0000-4000-8000-000000000003";
+
+test("C07 failure evidence links only unique ordered ticket stages for the three slowest successors", () => {
+  const roomId = "0a0a0a0a-1111-4111-8111-111111111111";
+  const events = [100, 300, 200, 400, 500].flatMap((delay, i) => {
+    const ready = 11_000 + i * 1_000;
+    const oldDecision = `old-decision-${i}`, decision = `new-decision-${i}`;
+    const oldTicket = `old-ticket-${i}`, ticket = `new-ticket-${i}`;
+    const event = (stage, atMs, decisionId, ticketId, generation, extra = {}) => ({
+      roomId, stage, atMs, decisionId, ticketId, generation, elapsedMs: 0, ...extra,
+    });
+    const schedule = { createdAtMs: ready, availableAtMs: ready, dueAtMs: ready, actorSeat: 1 };
+    return [
+      event("work_consumed", ready - 20, oldDecision, oldTicket, i + 1),
+      event("successor_schedule", ready + 1, oldDecision, oldTicket, i + 1, { ...schedule, elapsedMs: 11 }),
+      event("next_schedule", ready, decision, undefined, i + 1, { ...schedule, elapsedMs: 10 }),
+      event("queue_send_end", ready + 10, decision, ticket, i + 2),
+      ...(i === 2 ? [event("queue_send_end", ready + 11, decision, ticket, i + 2)] : []),
+      ...(i === 3 ? [] : [event("queue_receive", ready + 30, ticket, ticket, i + 2)]),
+      event("claim", ready + (i === 4 ? 25 : 55), ticket, ticket, i + 2, { elapsedMs: 10 }),
+      event("dispatch_start", ready + delay, decision, ticket, i + 2),
+    ];
+  });
+  const trace = { roomId, lastProgressAt: 19_000, lastProgressAgeMs: 1_000, elapsedMs: 10_000,
+    localDeadlineEvidence: { deadlineOffsetMs: 10_000,
+      observerSpanEvidence: { entries: [{ startOffsetMs: 2_050, endOffsetMs: 2_150 }] } } };
+  const result = summarizeLocalC07FailureTimings(events, trace).linkedStageEvidence;
+  assert.equal(result.predecessorSuccessorLinks, 5);
+  assert.equal(result.completeStages, 2);
+  assert.equal(result.missingOrAmbiguousStages, 2);
+  assert.equal(result.inconsistentClockOrOrder, 1);
+  assert.deepEqual(result.entries.map(({ readyToDispatchMs, status }) => [readyToDispatchMs, status]),
+    [[499, "inconsistent_clock_or_order"], [399, "missing_or_ambiguous"], [299, "linked"]]);
+  assert.deepEqual(result.entries[2].stageMs, {
+    readyToSendEnd: 9, sendEndToReceive: 20, receiveToClaimStart: 15, claim: 10, claimEndToDispatch: 245,
+  });
+  assert.equal(result.entries[2].retainedObserverOverlapMs, 100);
+  assert.equal(result.entries[2].stageObserverOverlapMs.claim, 5);
+  assert.equal(result.entries[2].stageObserverOverlapMs.claimEndToDispatch, 95);
+  assert.equal(JSON.stringify(result).includes("ticket-"), false);
+  assert.equal(JSON.stringify(result).includes(roomId), false);
+});
 
 test("P04 timing summaries separate scheduled delay, alarm, Queue, claim and canonical wall time", () => {
   const text = [
