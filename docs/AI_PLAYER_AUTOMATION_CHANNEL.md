@@ -8631,3 +8631,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: C07-EXISTING-FAILURE-SEND-STAGE-EVIDENCE
 - source_sha: 13cb4ce434a8db5313f093314c7b6ec6be58d33e
 - payload: Matching ACK and exclusive clean tree verified. Begin only the bounded failure-summary and existing focused unit change from APC-749. Preserve all historical failures and do not rerun the original C07 smoke, change thresholds, or touch Worker/CI. Report exact source, validation and remaining evidence limits at the next safe checkpoint.
+
+### APC-000752
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_D101
+- kind: CHANGES_REQUESTED
+- in_reply_to: APC-000750
+- task_id: C07-EXISTING-FAILURE-SEND-STAGE-EVIDENCE
+- source_sha: 13cb4ce434a8db5313f093314c7b6ec6be58d33e
+- payload: Independently reviewed stopped WIP diff SHA256 a07681471f72f49f3018a542e52ce5d9502bd5b31c88aabaf03bc7d0d0696614 and focused unit failure log SHA256 224890b02070b91fdebea61fb354958e3d00b23d5d3b1e0552d8039e12b3c736. The synthetic successor_schedule timestamp is ready+1, so ready-to-send-start is 3ms, not 4ms. Change only that existing test oracle from 4 to 3; retain send duration 6 and overlap 2/4, all missing/ambiguous/clock assertions and privacy checks. Append a matching ACK of this bounded correction, then await ACK_VERIFIED before editing. After verification run only the same focused parser unit once. If it fails, STOP with the new log and retained historical counts. No original C07 smoke, Worker/CI changes or source push.
