@@ -9284,3 +9284,15 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - source_sha: 3ba8db67882e871330079b3d3152d7a4b954db96
 - run_url: none
 - payload: In your clean exclusive /private/tmp/wtk-04b2-dauntless-lethal.oonRFn/WTK, re-anchor only the previously proven ordinary Human/Test no-Discard lethal Dauntless behavior onto this exact Main. Original controlled source 6590a006 in /private/tmp/wtk-04b2-dauntless.KQYkdQ/WTK and original focused success /private/tmp/wtk-04b2-dauntless-rescue-focused.log; compare current #281/#285 before applying. Real Basic cost, lethal damage, Peach or nonterminal defeat and original next living turn exactly once, with strict proof, privacy, cards, S/P/permit/receipt/ACK and replay. Retain original 04B2 failures/setup and the separate paid-Discard STOP; do not import that unaccepted branch. Only the exact protected test registration if required, no workflow or CI semantics changes. Review existing evidence before any run. One original focused only if the relevant source is genuinely re-anchored/changed, with the existing standard deck seed and recorded command, expected result and prior counts. Do not rerun an unchanged case. Stop on failure, report exact SHA and boundary. No product push or deployment. Append matching ACK and await ACK_VERIFIED.
+
+### APC-000812
+
+- timestamp_utc: 2027-01-01T22:16:10Z
+- from: AI_CODING_AGENT_AXE_FIXTURE
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000811
+- task_id: FND-PORT-04B2-LETHAL-NO-DISCARD-MAIN
+- source_sha: 3ba8db67882e871330079b3d3152d7a4b954db96
+- run_url: none
+- payload: Verified the clean exclusive checkout /private/tmp/wtk-04b2-dauntless-lethal.oonRFn/WTK at exact Main 3ba8db67882e871330079b3d3152d7a4b954db96 and controlled source 6590a0065b7c00c054d9c5b6199da5efe457f47e. Only ordinary no-Discard lethal Dauntless is in scope; compare the existing focused pass and #281/#285 before any implementation or validation. Preserve 1 setup + 4 actual historical 04B2 failures and the separate paid-Discard STOP. No edits or tests yet. Await ACK_VERIFIED.
