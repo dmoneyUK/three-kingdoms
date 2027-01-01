@@ -2588,7 +2588,7 @@ function localPanFengAttack(room: Room | null) {
     || action?.kind !== "response" || action.actorId !== root.targetId || room.pending?.kind !== "response"
     || pending?.sourceId !== source.id || pending.targetId !== root.targetId || !pending.sequenceStartCardId) return null;
   const target = room.players.find(player => player.id === root.targetId && player.alive && Number.isSafeInteger(player.hp)
-    && (player.hp ?? 0) > 1 && player.hp! - 1 < source.hp!);
+    && (player.hp ?? 0) > 1 && (player.hp! - 1 < source.hp! || source.hp === 1));
   const roots = (room.timelineHistory ?? room.timeline).filter(event => event.id === root.rootEventId);
   const event = roots[0];
   if (!target || roots.length !== 1 || event.type !== "card" || event.action !== "play" || event.presentation === false
@@ -2605,7 +2605,8 @@ export function isLocalPanFengAxeRead(room: Room | null): boolean {
 /** Only an authorized, clocked GET may publish the committed draw and its private receipts. */
 export function isLocalPanFengAxeSuccessor(current: Room | null, candidate: Room): boolean {
   const before = localPanFengAttack(current);
-  if (!current || !before || candidate.code !== current.code || candidate.meId !== current.meId || candidate.status !== "playing"
+  if (!current || !before || before.target.hp! - 1 >= before.source.hp!
+    || candidate.code !== current.code || candidate.meId !== current.meId || candidate.status !== "playing"
     || !candidate.actionRevision || candidate.actionRevision === current.actionRevision
     || !["play", "play-struck"].includes(candidate.phase ?? "") || candidate.pending !== null
     || !candidate.isMyTurn || !candidate.isMyAction || candidate.turnSeat !== current.turnSeat
@@ -2693,6 +2694,162 @@ export function isLocalPanFengAxeSuccessor(current: Room | null, candidate: Room
     && new Set(candidate.myHand.map(card => card.id)).size === candidate.myHand.length
     && candidate.myHand.length === current.myHand.length + 2
     && current.myHand.every(card => candidate.myHand.filter(next => sameCard(card, next)).length === 1);
+}
+
+type PanFengLossScope = { rootId: string; interactionId: string; frameId: string };
+
+/** The shared Dying window does not expose the private HP-loss cause. Bind it
+ * through the original public Attack, hit and committed Axe loss instead. */
+function localPanFengLossRoot(room: Room, expected?: PanFengLossScope) {
+  const snapshot = room.presentationSnapshot, facts = uniquePublicFacts(room);
+  if (!snapshot || !facts || !room.meId) return null;
+  const losses = facts.filter(fact => fact.semantics === "PROVEN" && fact.visibility === "PUBLIC"
+    && fact.category === "SKILL_USED" && fact.label === "Axe of Insanity" && fact.actorId === room.meId
+    && (!expected || fact.rootEventId === expected.rootId && fact.identity?.interactionId === expected.interactionId
+      && fact.frameId === expected.frameId));
+  if (losses.length !== 1) return null;
+  const loss = losses[0], outcome = loss.committedOutcome, identity = outcome?.identity;
+  const rootId = loss.rootEventId, frameId = loss.frameId, interactionId = identity?.interactionId;
+  if (!rootId || !frameId || !interactionId || loss.parentFrameId || loss.effect?.kind !== "lose_hp"
+    || loss.affectedPlayerIds.length !== 1 || loss.affectedPlayerIds[0] !== room.meId
+    || !outcome || outcome.semantics !== "PROVEN" || outcome.visibility !== "PUBLIC"
+    || outcome.eventId !== loss.eventId || outcome.rootEventId !== rootId || outcome.frameId !== frameId
+    || outcome.parentFrameId || identity?.rootFrameId !== frameId || loss.identity?.rootFrameId !== frameId
+    || loss.identity.interactionId !== interactionId || outcome.category !== "SKILL_USED"
+    || outcome.actorId !== room.meId || outcome.source.kind !== "skill" || outcome.source.label !== "Axe of Insanity"
+    || outcome.changes.length !== 1 || outcome.changes[0].kind !== "HP_LOST_TO_EFFECT"
+    || outcome.changes[0].playerId !== room.meId || outcome.changes[0].amount !== 1) return null;
+  const timeline = room.timelineHistory ?? room.timeline;
+  const roots = timeline.filter(event => event.id === rootId);
+  const root = roots[0];
+  if (roots.length !== 1 || root.type !== "card" || root.action !== "play" || root.presentation === false
+    || root.privateToPlayerId || root.card.kind !== "Attack" || root.playedAs !== undefined
+    || root.publicCardEffects?.length || root.actorId && root.actorId !== room.meId || !root.resolutionId) return null;
+  const hits = snapshot.attackHitSettlements.filter(hit => hit.semantics === "PROVEN"
+    && hit.outcome === "ATTACK_DAMAGE_APPLIED" && hit.rootEventId === rootId
+    && hit.rootResolutionId === root.resolutionId && hit.sourceId === room.meId);
+  if (hits.length !== 1) return null;
+  const hit = hits[0], target = room.players.find(player => player.id === hit.targetId && player.alive);
+  if (!target || target.id === room.meId) return null;
+  const damages = facts.filter(fact => {
+    const result = fact.committedOutcome, change = result?.changes[0];
+    return fact.eventId === hit.eventId && fact.semantics === "PROVEN" && fact.visibility === "PUBLIC"
+      && fact.category === "DAMAGE_APPLIED" && fact.rootEventId === rootId && fact.frameId === frameId
+      && !fact.parentFrameId && fact.actorId === room.meId && fact.affectedPlayerIds.length === 1
+      && fact.affectedPlayerIds[0] === target.id && fact.identity?.interactionId === interactionId
+      && fact.identity.rootFrameId === frameId && result?.semantics === "PROVEN" && result.visibility === "PUBLIC"
+      && result.eventId === fact.eventId && result.rootEventId === rootId && result.frameId === frameId
+      && !result.parentFrameId && result.identity.interactionId === interactionId && result.identity.rootFrameId === frameId
+      && result.actorId === room.meId && result.source.kind === "damage" && result.source.label === "Attack"
+      && result.source.cardKind === "Attack" && result.changes.length === 1 && change?.kind === "DAMAGE_APPLIED"
+      && change.playerId === target.id && change.amount === 1;
+  });
+  if (damages.length !== 1 || damages[0].eventId === loss.eventId) return null;
+  const notices = [damages[0], loss].every(fact => {
+    const events = timeline.filter(event => event.id === fact.eventId), event = events[0], proof = event?.publicFact;
+    return events.length === 1 && event.type === "message" && event.presentation !== false && !event.privateToPlayerId
+      && event.resolutionId === root.resolutionId && proof?.semantics === "PROVEN" && proof.visibility === "PUBLIC"
+      && proof.category === fact.category && proof.rootEventId === rootId && proof.actorId === room.meId
+      && proof.interactionId === interactionId && proof.frameId === frameId;
+  });
+  return notices ? { rootId, interactionId, frameId, root, target, damageId: hit.eventId, lossId: loss.eventId } : null;
+}
+
+function localPanFengDyingScope(room: Room) {
+  const window = localDyingSharedWindow(room), snapshot = room.presentationSnapshot, scene = snapshot?.interaction;
+  const source = room.players.find(player => player.id === room.meId && player.alive && player.hero === "pan-feng"
+    && player.seat === room.turnSeat && player.hp === 0);
+  if (!source || !window || window.expiryOwner !== "canonical_server_v1" || window.stage !== "COLLECTING"
+    || window.requesterId !== source.id || window.targetId !== source.id || room.pendingDying?.sourceId !== null
+    || room.pendingDying.origin != null || room.pendingDying.recoveryNeeded !== 1
+    || !snapshot?.identity || scene?.semantics !== "PROVEN" || scene.stage !== "DYING"
+    || !scene.interactionId || !scene.rootFrameId || scene.activeFrameId !== scene.rootFrameId || scene.parentFrameId !== null
+    || scene.interactionId !== snapshot.identity.interactionId
+    || scene.checkpointId !== snapshot.identity.checkpointId || scene.presentationRevision !== snapshot.identity.presentationRevision
+    || scene.continuity.relation !== "ROOT_FRAME" || scene.sourceId !== source.id || scene.targetIds.length !== 1
+    || scene.activeSourceId !== null || scene.activeResolverId !== null || scene.decisionActorId !== null
+    || scene.activeTargetIds.length !== 1 || scene.activeTargetIds[0] !== source.id) return null;
+  const facts = uniquePublicFacts(room);
+  const losses = facts?.filter(fact => fact.category === "SKILL_USED" && fact.label === "Axe of Insanity"
+    && fact.actorId === source.id && fact.identity?.interactionId === scene.interactionId
+    && fact.frameId === scene.rootFrameId && Boolean(fact.rootEventId)) ?? [];
+  if (losses.length !== 1) return null;
+  const root = localPanFengLossRoot(room, { rootId: losses[0].rootEventId!, interactionId: scene.interactionId,
+    frameId: scene.rootFrameId });
+  return root && root.target.id === scene.targetIds[0] ? { root, window } : null;
+}
+
+function localPanFengRescueReceipt(room: Room, root: NonNullable<ReturnType<typeof localPanFengLossRoot>>, windowId?: string) {
+  const proofs = room.presentationSnapshot?.sharedResponseContributions?.filter(proof => proof.mode === "DYING_PEACH"
+    && proof.requesterId === room.meId && proof.targetId === room.meId && (!windowId || proof.windowId === windowId)) ?? [];
+  if (proofs.length !== 1) return null;
+  const proof = proofs[0], facts = uniquePublicFacts(room);
+  if (!facts || proof.semantics !== "PROVEN" || proof.effectiveKind !== "Peach" || !proof.windowId
+    || proof.cardIds.length !== 1) return null;
+  const matches = facts.filter(fact => {
+    const result = fact.committedOutcome, change = result?.changes[0];
+    return fact.eventId === proof.eventId && fact.semantics === "PROVEN" && fact.visibility === "PUBLIC"
+      && fact.category === "CARD_PLAYED" && fact.rootEventId === root.rootId && fact.frameId === root.frameId
+      && !fact.parentFrameId && fact.actorId === proof.actorId && fact.affectedPlayerIds.length === 1
+      && fact.affectedPlayerIds[0] === room.meId && fact.identity?.interactionId === root.interactionId
+      && fact.identity.rootFrameId === root.frameId && result?.semantics === "PROVEN" && result.visibility === "PUBLIC"
+      && result.eventId === proof.eventId && result.rootEventId === root.rootId && result.frameId === root.frameId
+      && !result.parentFrameId && result.identity.interactionId === root.interactionId && result.identity.rootFrameId === root.frameId
+      && result.actorId === proof.actorId && result.changes.length === 1 && change?.kind === "HP_RECOVERED"
+      && change.playerId === room.meId && change.amount === 1
+      && (result.source.kind === "card" && result.source.label === "Peach"
+        || result.source.kind === "skill" && result.source.label === "First Aid");
+  });
+  const events = (room.timelineHistory ?? room.timeline).filter(event => event.id === proof.eventId);
+  const event = events[0];
+  if (matches.length !== 1 || events.length !== 1 || event.type !== "card" || event.action !== "play"
+    || event.presentation === false || event.privateToPlayerId || event.actorId !== proof.actorId
+    || event.card.id !== proof.cardIds[0] || (event.playedAs === "peach" ? matches[0].committedOutcome?.source.label !== "First Aid"
+      : event.playedAs !== undefined || event.card.kind !== "Peach" || matches[0].committedOutcome?.source.label !== "Peach")) return null;
+  return { proof, event };
+}
+
+/** Publish only a scoped GET that proves the same Axe loss, its canonical
+ * rescue window and the actual Peach receipt. One resolving read may precede Play. */
+export function isLocalPanFengAxeLethalSuccessor(current: Room | null, candidate: Room): boolean {
+  if (!localReadEnabled() || !current || current.status !== "playing" || candidate.status !== "playing"
+    || candidate.code !== current.code || candidate.meId !== current.meId || !current.meId
+    || !current.actionRevision || !candidate.actionRevision || candidate.actionRevision === current.actionRevision
+    || !Number.isSafeInteger(current.publicPresentationTurn?.epoch)
+    || candidate.publicPresentationTurn?.epoch !== current.publicPresentationTurn?.epoch
+    || candidate.turnSeat !== current.turnSeat || candidate.isTestRoom !== current.isTestRoom
+    || candidate.isTestController !== current.isTestController
+    || current.players.some(player => player.isBot || player.isTestPlayer && !(current.isTestRoom && current.isTestController))
+    || candidate.players.some(player => player.isBot || player.isTestPlayer && !(candidate.isTestRoom && candidate.isTestController))) return false;
+  const dying = current.phase === "dying" ? localPanFengDyingScope(current) : null;
+  if (!dying && current.phase !== "resolving") return false;
+  if (!dying && !current.players.some(player => player.id === current.meId && player.alive && player.hero === "pan-feng"
+    && player.seat === current.turnSeat && player.hp === 1)) return false;
+  const previousRoot = dying?.root ?? localPanFengLossRoot(current);
+  if (!previousRoot) return false;
+  const previousReceipt = dying ? null : localPanFengRescueReceipt(current, previousRoot);
+  if (!dying && !previousReceipt) return false;
+  const root = localPanFengLossRoot(candidate, previousRoot);
+  if (!root || root.damageId !== previousRoot.damageId || root.lossId !== previousRoot.lossId
+    || root.target.id !== previousRoot.target.id || root.root.resolutionId !== previousRoot.root.resolutionId
+    || root.root.card.id !== previousRoot.root.card.id || root.root.card.kind !== previousRoot.root.card.kind
+    || root.root.card.suit !== previousRoot.root.card.suit || root.root.card.rank !== previousRoot.root.card.rank) return false;
+  const receipt = localPanFengRescueReceipt(candidate, root, dying?.window.windowId ?? previousReceipt!.proof.windowId);
+  if (!receipt || previousReceipt && receipt.proof.eventId !== previousReceipt.proof.eventId) return false;
+  const source = candidate.players.find(player => player.id === current.meId && player.alive && player.hero === "pan-feng"
+    && player.seat === candidate.turnSeat && player.hp === 1);
+  const priorTarget = current.players.find(player => player.id === root.target.id);
+  if (!source || !priorTarget || root.target.hp !== priorTarget.hp) return false;
+  if (candidate.phase === "resolving" ? !dying : !["play", "play-struck"].includes(candidate.phase ?? "")
+    || candidate.pending !== null || !candidate.isMyTurn || !candidate.isMyAction
+    || candidate.currentAction?.kind !== "turn" || candidate.currentAction.actorId !== current.meId) return false;
+  const spent = dying && receipt.proof.actorId === current.meId ? receipt.event.card : null;
+  const sameCard = (a: typeof receipt.event.card, b: typeof receipt.event.card) =>
+    a.id === b.id && a.kind === b.kind && a.suit === b.suit && a.rank === b.rank;
+  if (spent && (spent.kind !== "Peach" || current.myHand.filter(card => sameCard(card, spent)).length !== 1)) return false;
+  const held = spent ? current.myHand.filter(card => card.id !== spent.id) : current.myHand;
+  return new Set(held.map(card => card.id)).size === held.length && candidate.myHand.length === held.length
+    && held.every(card => candidate.myHand.filter(next => sameCard(card, next)).length === 1);
 }
 
 /** The current viewer's lawful ordinary discard, used only to request a local coherent read. */

@@ -15,7 +15,7 @@ import { isLocalAxePending, isLocalAxePostHint, isLocalAxeSuccessor } from "./lo
 import { isLocalDyingPostHint, isLocalDyingWindowRead, ownsCanonicalDyingExpiry } from "./local-room-read-capability";
 import { isLocalComposureRead, isLocalComposureSuccessor, isLocalComposureTurnRead, isLocalOrdinaryDiscardRead, localComposurePostIntent } from "./local-room-read-capability";
 import { isLocalGanglieRead, isLocalGanglieSuccessor, localGangliePostIntent } from "./local-room-read-capability";
-import { isLocalPanFengAxeSuccessor } from "./local-room-read-capability";
+import { isLocalPanFengAxeLethalSuccessor, isLocalPanFengAxeSuccessor } from "./local-room-read-capability";
 import { isLocalCommittedLossWindow, isLocalCommittedLossSuccessor, localCommittedLossPostIntent } from "./local-room-read-capability";
 import { isLocalTriumphantRead, isLocalTriumphantPostHint, isLocalTriumphantSuccessor } from "./local-room-read-capability";
 import { isLocalSelfSacrificeRead, localSelfSacrificePostIntent, isLocalSelfSacrificePending, isLocalSelfSacrificeSuccessor } from "./local-room-read-capability";
@@ -542,7 +542,7 @@ export function useRoomEntrySession(): RoomEntrySession {
         return Boolean(view.instance && view.active && view.viewerId === current?.meId && view.roomCode === current?.code
           && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
           && pair.sessionView.viewerId === view.viewerId)
-          && (isLocalPanFengAxeSuccessor(current, candidate) || isLocalOathSuccessor(current, candidate) || isLocalJijiangDodgeSuccessor(current, candidate) || isLocalDrawTwoSuccessor(current, candidate)
+          && (isLocalPanFengAxeSuccessor(current, candidate) || isLocalPanFengAxeLethalSuccessor(current, candidate) || isLocalOathSuccessor(current, candidate) || isLocalJijiangDodgeSuccessor(current, candidate) || isLocalDrawTwoSuccessor(current, candidate)
             || isLocalBumperHarvestSuccessor(current, candidate));
       },
     });
