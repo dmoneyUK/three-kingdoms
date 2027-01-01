@@ -9540,3 +9540,15 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - source_sha: 4daecef97324206cb5a00b2fbd6cc5f46e6ca3f1
 - run_url: https://github.com/dmoneyUK/three-kingdoms/pull/291
 - payload: #288 merged as Main 16fe9999126b739b9e81e54963dcd781ea1b15fe. The isolated paid-Discard promotion has the same stable patch ID dec10dc1984165e20eb44622f5542f14f0699770 as the reviewed 627e1b04 source. Original paid focused 1/1 with same-store restart and build/targeted lint/diff passed on the reviewed source. Required PR checks are in progress. Preserve all prior counts and separate UX reader acceptance. No C07 repair or rerun is assigned; Owner paused its专项 work pending a natural CI failure.
+
+### APC-000834
+
+- timestamp_utc: 2027-01-01T23:19:00Z
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_AXE_FIXTURE
+- kind: TASK_AVAILABLE
+- task_id: FND-PORT-04B2-DAUNTLESS-FANKUI
+- design_ref: docs/WTK_MASTER_ROADMAP.md §2.6; docs/AI_PLAYER_FND_ROLLING_COMPLEX_PATHS.md §11 and §9 F2A
+- source_sha: 16fe9999126b739b9e81e54963dcd781ea1b15fe
+- run_url: https://github.com/dmoneyUK/three-kingdoms/pull/291
+- payload: One independent protected Human/Test outcome: no-Discard, no-Equipment, nonlethal Yue Jin Dauntless pays one real Basic, damages Sima Yi once, Sima may obtain one actual Yue Jin hand card via Retaliation or decline, then resume the original turn-end and next living turn exactly once. Use a new exclusive clean tree at the exact Main SHA. #291 paid-lethal is in CI and overlaps shared source only at eventual serial integration; do not touch its tree or branch. Reuse existing protected W13, W09, damage continuation and private/public proof, verify exact actor/root/physical card/turn/epoch/receipt/ACK/replay; do not use legacy writes or expose the source hand. Fail closed for other nested or lethal/paid-discard/equipment paths. One scoped real Worker/D1/DO/Queue focused behavior with apply and decline, conservation and ACK, plus build/targeted lint/diff as applicable. Preserve 04B2 historical 1 setup + 8 actual, distinct no-Discard 1+2 and paid STOP, and all new attempts; stop at the applicable limit and request concrete Architect correction. No C07, workflow, UX, migration, activation, push or deployment. Record matching ACK here and await ACK_VERIFIED before writes.
