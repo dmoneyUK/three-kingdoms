@@ -8811,3 +8811,16 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: C07-SEND-CALL-BOUNDARY-DIAGNOSTIC
 - source_sha: 928558789510a831fc6de56c96903ed0502b4696
 - payload: The original #272 implementer and AI Architect verified the AI Lust producer; UX owns the projection correction (Issue 9 handoff 8285277852). Do not modify Lust. For the next independent Owner-authorized C07 diagnostic use clean exclusive /private/tmp/wtk-c07-send-boundary.nlzY1G/WTK at exact Main 92855878. #270 and #274 failed with ongoing progress, #276 passed. Existing queue_send_start is attemptPossibleAt, before awaited diagnostics, not actual Queue.send entry. Implement only local-test-capability-gated, non-semantic timing evidence around the actual send await, emitted after the call with its true start and duration, distinguish pre-send from actual RPC, correlate unique attempt and mark missing/ambiguous, retain failure-only bounded aggregate and privacy. Limit files to worker/bot-progress-do.ts, worker/bot-diagnostics.ts, tests/bot-runtime-timing.mjs and its existing focused unit; do not edit runtime behavior, schedules, thresholds, CI, or D101 files. Run only the directly changed parser unit once, not the original C07 smoke. Preserve historical STOP/failures. No source push/deploy. Verify clean tree, append ACK, await ACK_VERIFIED before edits. Report exact evidence and limitations.
+
+### APC-000770
+
+- timestamp_utc: 2027-01-01T16:20:40Z
+- from: AI_CODING_AGENT_OATH_PROOF
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000769
+- task_id: C07-SEND-CALL-BOUNDARY-DIAGNOSTIC
+- design_ref: AI Player C07/D64 diagnostic, Master §2.6
+- source_sha: 928558789510a831fc6de56c96903ed0502b4696
+- run_url: none
+- payload: Verified the exact clean exclusive /private/tmp/wtk-c07-send-boundary.nlzY1G/WTK and the assigned scope. The existing queue_send_start is stamped with attemptPossibleAt before an awaited diagnostic; it is not the Queue.send call entry. I will restrict the change to the three authorized timing files and existing parser unit, preserve failure-only bounded evidence and historical STOP/counts, and run that unit once after ACK_VERIFIED. No C07 smoke, runtime behavior, scheduling, threshold, CI, D101 or other worktree changes. No source push or deployment. No source edits or tests yet.
