@@ -433,6 +433,7 @@ export function canonicalPermitOperationKind(operation: CanonicalOperationInput)
     w05_fanjian: "f1.w05.play",
     w05_rende: "f1.w05.play",
     w05_self_sacrifice: "f1.w05.play",
+    w05_prodigal_healer: "f1.w05.play",
     w08_window_claim: "f1.w08.window_claim",
     w09_window_settle: "f1.w09.window_settle",
     w09_harvest_step: "f1.w09.harvest_step",
@@ -1267,6 +1268,33 @@ export function parseCanonicalOperationInput(value: unknown): CanonicalOperation
   }
   if (operation.kind === "w05_play") return parseCanonicalW05Play(operation);
   if (operation.kind === "w05_influencing_attack") return parseCanonicalW05InfluencingAttack(operation);
+  if (operation.kind === "w05_prodigal_healer") {
+    const fields = ["kind", "actorId", "tokenHash", "actionRevision", "expectedTurnSeat", "expectedTurnEpoch",
+      "expectedPhase", "expectedPendingJson", "observedAtMs", "targetId", "cardId", "phase", "pendingJson",
+      "logJson", "skillStateJson", "causalEnvelopeJson", "seed", "hp", "handJson", "discardJson"];
+    const uuid = (v: unknown) => typeof v === "string" && /^[0-9a-f-]{36}$/i.test(v);
+    const text = (v: unknown, max = 100_000) => typeof v === "string" && v.length > 0 && v.length <= max;
+    if (!exactRecord(operation, fields) || !uuid(operation.actorId) || !uuid(operation.targetId) || !uuid(operation.cardId)
+      || !validCredentialHash(operation.tokenHash) || typeof operation.actionRevision !== "string"
+      || !operation.actionRevision.length || operation.actionRevision.length > 512
+      || !Number.isSafeInteger(operation.expectedTurnSeat) || (operation.expectedTurnSeat as number) < 0
+      || (operation.expectedTurnSeat as number) >= 6 || !Number.isSafeInteger(operation.expectedTurnEpoch)
+      || (operation.expectedTurnEpoch as number) < 0 || !["play", "play-struck"].includes(String(operation.expectedPhase))
+      || operation.expectedPendingJson !== null || !Number.isSafeInteger(operation.observedAtMs) || (operation.observedAtMs as number) < 0
+      || operation.phase !== "resolving" || !text(operation.pendingJson) || !isCanonicalRoomLogJson(operation.logJson)
+      || !operation.logJson.length || !text(operation.skillStateJson) || !text(operation.causalEnvelopeJson)
+      || typeof operation.seed !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(operation.seed)
+      || !Number.isSafeInteger(operation.hp) || (operation.hp as number) < 1 || (operation.hp as number) > 20
+      || !text(operation.handJson, 20_000) || !text(operation.discardJson)) return null;
+    try {
+      const hand: unknown = JSON.parse(operation.handJson as string), discard: unknown = JSON.parse(operation.discardJson as string);
+      if (!Array.isArray(hand) || !Array.isArray(discard) || hand.length + discard.length > 108) return null;
+      const cards = [...hand, ...discard].map(card => parseCanonicalW05RootCard(card, true));
+      if (cards.some(card => !card) || new Set(cards.map(card => card!.id)).size !== cards.length
+        || hand.some(card => card.id === operation.cardId) || discard.filter(card => card.id === operation.cardId).length !== 1) return null;
+    } catch { return null; }
+    return operation as unknown as Extract<CanonicalOperationInput, { kind: "w05_prodigal_healer" }>;
+  }
   if (operation.kind === "w05_self_sacrifice") {
     const fields = ["kind", "actorId", "tokenHash", "actionRevision", "expectedTurnSeat", "expectedTurnEpoch",
       "expectedPhase", "expectedPendingJson", "observedAtMs", "targetId", "phase", "pendingJson", "logJson",
