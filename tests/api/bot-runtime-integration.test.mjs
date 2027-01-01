@@ -4722,8 +4722,70 @@ test("D101-A retires an obsolete Bot Work before accepting a human post-Judgment
     sql(`UPDATE players SET controller_type='human' WHERE room_id=${quote(room.roomId)} AND id=${quote(humanId)}
       AND controller_type='bot'`);
     sql(`DELETE FROM bot_work WHERE room_id=${quote(room.roomId)} AND decision_id=${quote(newHumanBotWork.decisionId)} AND status='pending'`);
-    await wakeMixedRuntime(room);
-    const finalTicket = await capturedTicket(room, dependencyTicket.generation);
+    const finalWake = await wakeMixedRuntime(room);
+    let finalTicket;
+    try {
+      finalTicket = await capturedTicket(room, dependencyTicket.generation);
+    } catch (error) {
+      if (error?.code !== "ERR_ASSERTION") throw new Error("D101-A final ticket capture request failed");
+      const oneOf = (value, allowed) => allowed.includes(value) ? value : "other";
+      const integer = (value) => Number.isSafeInteger(value) ? value : null;
+      const flag = (value) => typeof value === "boolean" ? value : null;
+      const states = ["idle", "scheduled", "issued", "running", "retry_scheduled", "failed"];
+      const stages = ["prepare", "claim", "reconcile", "dispatch", "canonical_commit", "alarm_set", "queue_send", "queue_claim", "complete", "d1_read"];
+      const codes = ["mutation_prepare_failed", "mutation_expired", "room_missing", "room_identity_mismatch", "d1_unavailable",
+        "work_missing", "same_key_still_eligible", "dispatch_failed", "canonical_rejected", "queue_send_failed",
+        "transport_exhausted", "claim_timeout", "lease_fence_rejected", "invalid_completion", "unknown_resolving_checkpoint",
+        "unowned_active_state", "canonical_checkpoint_no_progress", "canonical_timer_no_progress", "successor_reconcile_exhausted"];
+      const times = (value) => value === null ? "none" : Number.isSafeInteger(value)
+        ? value <= Date.now() ? "due" : "future" : "unavailable";
+      const diagnostic = {
+        dependency: {
+          claim: oneOf(playerDependencyRace.claim?.disposition, ["granted", "deferred", "stale", "covered", "retry"]),
+          result: oneOf(playerDependencyRace.result?.kind, ["committed_or_stale", "deferred", "retryable_error", "idle", "failed"]),
+          next: oneOf(playerDependencyRace.result?.next?.kind, ["bot", "timer", "reconcile", "idle"]),
+          reason: oneOf(playerDependencyRace.result?.reason, ["early", "hold", "room_lease", "work_lease", "active_intent", "human", "terminal", "missing"]),
+          stage: oneOf(playerDependencyRace.result?.stage, stages), code: oneOf(playerDependencyRace.result?.code, codes),
+          completion: oneOf(playerDependencyRace.completion?.status, states),
+          disposition: oneOf(playerDependencyRace.completion?.completionDisposition, ["applied", "reconciled", "rejected", "stale", "duplicate"]),
+          completionDurable: flag(playerDependencyRace.completion?.durable),
+        },
+        wake: { durable: flag(finalWake.durable), state: oneOf(finalWake.state, states), generation: integer(finalWake.generation) },
+        previousGeneration: integer(dependencyTicket.generation),
+      };
+      // These reads are diagnostic only and occur after the original capture deadline.
+      try {
+        const response = await fetch(`${baseUrl}/__test/bot-runtime-control`, {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ op: "captured-ticket", roomId: room.roomId, roomCode: room.code }),
+          signal: AbortSignal.timeout(2_000),
+        });
+        const ticket = response.ok ? (await response.json()).ticket : null;
+        diagnostic.capture = { available: Boolean(ticket), generation: integer(ticket?.generation) };
+      } catch { diagnostic.capture = "unavailable"; }
+      try {
+        const params = new URLSearchParams({ roomId: room.roomId, roomCode: room.code });
+        const response = await fetch(`${baseUrl}/__test/bot-runtime-status?${params}`, { signal: AbortSignal.timeout(2_000) });
+        const status = response.ok ? await response.json() : null;
+        diagnostic.runtime = status ? {
+          state: oneOf(status.state, states), generation: integer(status.generation), durable: flag(status.durable),
+          due: times(status.dueAt), watchdog: times(status.watchdogAt), attempt: integer(status.attempt),
+          transportAttempts: integer(status.transportAttempts), mutationIntentCount: integer(status.mutationIntentCount),
+          errorStage: status.lastError ? oneOf(status.lastError.stage, stages) : "none",
+          errorCode: status.lastError ? oneOf(status.lastError.code, codes) : "none",
+        } : "unavailable";
+      } catch { diagnostic.runtime = "unavailable"; }
+      try {
+        const work = JSON.parse(query(`SELECT json_object('status',status,'leaseUntil',lease_until,
+          'attempts',attempts) FROM bot_work WHERE room_id=${quote(room.roomId)} AND decision_id=${quote(orphan.decisionId)}`));
+        const counts = JSON.parse(query(`SELECT json_object('pending',COUNT(CASE WHEN status='pending' THEN 1 END),
+          'claimed',COUNT(CASE WHEN status='claimed' THEN 1 END)) FROM bot_work WHERE room_id=${quote(room.roomId)}`));
+        diagnostic.work = { status: oneOf(work.status, ["pending", "claimed", "consumed", "waiting_for_human", "unsupported", "stale", "failed"]),
+          leasePresent: work.leaseUntil !== null, leaseTime: times(work.leaseUntil), attempts: integer(work.attempts),
+          pending: integer(counts.pending), claimed: integer(counts.claimed) };
+      } catch { diagnostic.work = "unavailable"; }
+      assert.fail(`Local Queue did not capture a ticket within 2000ms after the dependency race: ${JSON.stringify(diagnostic)}`);
+    }
     const reconciled = await runtimeControl("run-ticket", room, { ticket: finalTicket });
     assert.equal(reconciled.claim.disposition, "granted");
     assert.equal(reconciled.result.kind, "idle", JSON.stringify(reconciled.result));
