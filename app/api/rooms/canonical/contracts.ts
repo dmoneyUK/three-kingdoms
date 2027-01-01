@@ -551,6 +551,17 @@ export type CanonicalFanjianOpenInput = Omit<CanonicalW05InfluencingAttackInput,
   seed: string;
 };
 
+export type CanonicalRendeInput = Omit<CanonicalFanjianOpenInput, "kind" | "phase" | "pendingJson" | "causalEnvelopeJson"> & {
+  kind: "w05_rende";
+  phase: "play" | "play-struck";
+  pendingJson: null;
+  causalEnvelopeJson: null;
+  cardIds: readonly string[];
+  sourceHandJson: string;
+  sourceHp: number;
+  targetHandJson: string;
+};
+
 export type CanonicalSelfSacrificeInput = Omit<CanonicalFanjianOpenInput, "kind" | "phase"> & {
   kind: "w05_self_sacrifice";
   phase: "resolving" | "dying";
@@ -777,6 +788,7 @@ export type CanonicalOperationInput =
   | CanonicalGreenDragonInput
   | CanonicalW05InfluencingAttackInput
   | CanonicalFanjianOpenInput
+  | CanonicalRendeInput
   | CanonicalSelfSacrificeInput
   | CanonicalW08WindowClaimInput
   | CanonicalW09WindowSettleInput

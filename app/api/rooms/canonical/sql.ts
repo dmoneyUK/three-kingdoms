@@ -389,7 +389,7 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
       AND EXISTS(SELECT 1 FROM canonical_tx_step actor_snapshot WHERE actor_snapshot.room_uuid = ?1
         AND actor_snapshot.sequence = ?2 AND actor_snapshot.step_id = ${actorSnapshotStep}
         AND actor_snapshot.ok = 1)`;
-  } else if (input.kind === "w05_influencing_attack" || input.kind === "w05_fanjian" || input.kind === "w05_self_sacrifice") {
+  } else if (input.kind === "w05_influencing_attack" || input.kind === "w05_fanjian" || input.kind === "w05_self_sacrifice" || input.kind === "w05_rende") {
     const actorId = next;
     const tokenHash = next + 1;
     const turnSeat = next + 2;
@@ -409,7 +409,7 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
       AND r.turn_epoch = ?${turnEpoch} AND r.phase IS ?${phase} AND r.pending_json IS ${entourage ? `?${next + 7}` : "NULL"}
       AND EXISTS(SELECT 1 FROM players actor WHERE actor.room_id = r.id AND actor.id = ?${actorId}
         AND actor.token_hash = ?${tokenHash} AND actor.alive = 1 AND ${entourage ? "actor.seat >= 0" : `actor.seat = ?${turnSeat}`}
-        AND ${input.kind === "w05_self_sacrifice" ? "actor.hero = 'huang-gai'" : input.kind === "w05_fanjian" ? "actor.hero = 'zhou-yu'" : entourage ? "actor.hero = 'cao-cao' AND actor.role = 'Lord'" : "actor.hero = 'liu-bei' AND actor.role = 'Lord'"}
+        AND ${input.kind === "w05_self_sacrifice" ? "actor.hero = 'huang-gai'" : input.kind === "w05_fanjian" ? "actor.hero = 'zhou-yu'" : input.kind === "w05_rende" ? "actor.hero = 'liu-bei'" : entourage ? "actor.hero = 'cao-cao' AND actor.role = 'Lord'" : "actor.hero = 'liu-bei' AND actor.role = 'Lord'"}
         AND actor.controller_type IN ('human', 'test')
         AND actor.is_test_player = CASE WHEN actor.controller_type = 'test' THEN 1 ELSE 0 END
         AND NOT EXISTS(SELECT 1 FROM bot_work w WHERE w.room_id = r.id AND w.status = 'claimed')
@@ -856,7 +856,7 @@ function scopePredicate(snapshot: CanonicalSnapshot, permit: CanonicalPermit, in
   const scopedRoom = handoffStep || input.kind === "w03_choose_hero" || input.kind === "w03_initial_deal"
     ? `EXISTS(SELECT 1 FROM canonical_tx_step room_scope WHERE room_scope.room_uuid = ?1
         AND room_scope.sequence = ?2 AND room_scope.step_id = 2 AND room_scope.ok = 1)`
-    : (input.kind === "w11_ordinary_damage" || input.kind === "w12_dying" || input.kind === "w12_continue" || input.kind === "w06_recovery" || input.kind === "w13_turn_reaction") || (input.kind === "w11_jijiang_damage" || input.kind === "w11_yin_yang_damage") || input.kind === "w11_kirin" || input.kind === "w11_frost" || input.kind === "w11_axe" || input.kind === "w11_green_dragon" || input.kind === "w05_borrowed_sword" || input.kind === "w05_deflection_choice" || input.kind === "w05_yin_yang_choice" || input.kind === "w05_play" || input.kind === "w05_influencing_attack" || input.kind === "w05_fanjian" || input.kind === "w05_self_sacrifice" || input.kind === "w05_stratagem_root" || input.kind === "w05_stratagem_continue"
+    : (input.kind === "w11_ordinary_damage" || input.kind === "w12_dying" || input.kind === "w12_continue" || input.kind === "w06_recovery" || input.kind === "w13_turn_reaction") || (input.kind === "w11_jijiang_damage" || input.kind === "w11_yin_yang_damage") || input.kind === "w11_kirin" || input.kind === "w11_frost" || input.kind === "w11_axe" || input.kind === "w11_green_dragon" || input.kind === "w05_borrowed_sword" || input.kind === "w05_deflection_choice" || input.kind === "w05_yin_yang_choice" || input.kind === "w05_play" || input.kind === "w05_influencing_attack" || input.kind === "w05_fanjian" || input.kind === "w05_rende" || input.kind === "w05_self_sacrifice" || input.kind === "w05_stratagem_root" || input.kind === "w05_stratagem_continue"
       ? `EXISTS(SELECT 1 FROM canonical_tx_step room_scope WHERE room_scope.room_uuid = ?1
           AND room_scope.sequence = ?2 AND room_scope.step_id = 2 AND room_scope.ok = 1)`
     : roomEquality;
@@ -1834,7 +1834,7 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
     [snapshot.room.id, snapshot.room.code, input.expectedTurnSeat, input.expectedTurnEpoch,
       input.phase, input.pendingJson, input.discardJson, input.logJson, input.skillStateJson,
       input.causalEnvelopeJson, actor.id, input.handJson, input.equipmentJson, input.hp, permit.sequence]));
-  } else if (input.kind === "w05_influencing_attack" || input.kind === "w05_fanjian" || input.kind === "w05_self_sacrifice") {
+  } else if (input.kind === "w05_influencing_attack" || input.kind === "w05_fanjian" || input.kind === "w05_self_sacrifice" || input.kind === "w05_rende") {
     const actorIndex = snapshot.players.findIndex((player) => player.id === input.actorId);
     const targetIndex = snapshot.players.findIndex((player) => player.id === input.targetId);
     if (actorIndex < 0 || targetIndex < 0) throw new TypeError("The canonical Influencing actor or target is unavailable.");
@@ -1865,15 +1865,35 @@ function mutationEffectStatements(snapshot: CanonicalSnapshot, permit: Canonical
           AND s.step_id = 30 AND s.value = 1 AND s.ok = 1)`, [snapshot.room.id, permit.sequence, input.hp, actor.id, actor.hp]));
       statements.push(guardChanges(snapshot.room.id, permit.sequence, 32, 1));
     }
+    if (input.kind === "w05_rende") {
+      const actor = snapshot.players[actorIndex]!, target = snapshot.players[targetIndex]!;
+      statements.push(spec(`UPDATE players SET hand_json = ?3 ${input.sourceHp !== actor.hp ? ", hp = ?4" : ""}
+        WHERE room_id = ?1 AND id = ?5 AND hand_json IS ?6 AND hp IS ?7 AND alive = 1
+        AND EXISTS(SELECT 1 FROM canonical_tx_step s WHERE s.room_uuid = ?1 AND s.sequence = ?2
+          AND s.step_id = 30 AND s.value = 1 AND s.ok = 1)`,
+      [snapshot.room.id, permit.sequence, input.sourceHandJson, input.sourceHp, actor.id, actor.hand_json, actor.hp]));
+      statements.push(guardChanges(snapshot.room.id, permit.sequence, 32, 1));
+      statements.push(spec(`UPDATE players SET hand_json = ?3 WHERE room_id = ?1 AND id = ?4 AND hand_json IS ?5 AND hp IS ?6 AND alive = 1
+        AND EXISTS(SELECT 1 FROM canonical_tx_step s WHERE s.room_uuid = ?1 AND s.sequence = ?2
+          AND s.step_id = 32 AND s.value = 1 AND s.ok = 1)`,
+      [snapshot.room.id, permit.sequence, input.targetHandJson, target.id, target.hand_json, target.hp]));
+      statements.push(guardChanges(snapshot.room.id, permit.sequence, 33, 1));
+    }
     statements.push(guardStep(snapshot.room.id, permit.sequence, 31,
       `EXISTS(SELECT 1 FROM rooms r WHERE r.id = ?4 AND r.code = ?5 AND r.write_protocol = 1
         AND r.status = 'playing' AND r.turn_seat IS ?6 AND r.turn_epoch = ?7
         AND r.phase = ?13 AND r.pending_json IS ?8 AND r.log_json IS ?9
         AND r.skill_state_json IS ?10 AND r.causal_envelope_json IS ?11)
         AND EXISTS(SELECT 1 FROM canonical_tx_step changed WHERE changed.room_uuid = ?4
-          AND changed.sequence = ?12 AND changed.step_id = 30 AND changed.value = 1 AND changed.ok = 1)`,
+          AND changed.sequence = ?12 AND changed.step_id = 30 AND changed.value = 1 AND changed.ok = 1)
+        ${input.kind === "w05_rende" ? `AND EXISTS(SELECT 1 FROM players a WHERE a.room_id = ?4 AND a.id = ?14 AND a.hand_json IS ?15 AND a.hp IS ?16)
+          AND EXISTS(SELECT 1 FROM players t WHERE t.room_id = ?4 AND t.id = ?17 AND t.hand_json IS ?18 AND t.hp IS ?19)
+          AND EXISTS(SELECT 1 FROM canonical_tx_step done WHERE done.room_uuid = ?4 AND done.sequence = ?12
+            AND done.step_id = 33 AND done.value = 1 AND done.ok = 1)` : ""}`,
     [snapshot.room.id, snapshot.room.code, input.expectedTurnSeat, input.expectedTurnEpoch,
-      input.pendingJson, input.logJson, input.skillStateJson, input.causalEnvelopeJson, permit.sequence, input.phase]));
+      input.pendingJson, input.logJson, input.skillStateJson, input.causalEnvelopeJson, permit.sequence, input.phase,
+      ...(input.kind === "w05_rende" ? [input.actorId, input.sourceHandJson, input.sourceHp, input.targetId,
+        input.targetHandJson, snapshot.players[targetIndex]!.hp] : [])]));
 
   } else if (input.kind === "w08_window_claim") {
     const pending = parsePendingForCanonicalWindow(snapshot.room.pending_json);
