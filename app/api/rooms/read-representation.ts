@@ -58,6 +58,7 @@ export function hasRoomReadProofCandidate(log: string | null): boolean {
   try {
     const entries: unknown = JSON.parse(log);
     return !Array.isArray(entries) || entries.some((entry) => typeof entry !== "string")
+      || log.includes("canonicalPanFengDefeat")
       || hasPrivateProofCandidate(entries);
   } catch {
     return true;

@@ -5780,7 +5780,7 @@ registerProtectedRuntimeTest("FND-PORT-04B2 protected turn reactions settle real
   }
 });
 
-registerProtectedRuntimeTest("FND-PORT-03F2A protected Axe of Insanity resolves real draws and dying HP loss", { timeout: 120_000 }, async () => {
+function protectedAxeFixture() {
   const hands = kinds => Object.fromEntries(Array.from({ length: 4 }, (_, seat) => [seat, kinds]));
   const readRoom = room => JSON.parse(query(`SELECT json_object('phase',phase,'seat',turn_seat,'epoch',turn_epoch,
     'pending',json(pending_json),'deck',json(deck_json),'discard',json(discard_json),'skills',json(skill_state_json),
@@ -5894,6 +5894,11 @@ registerProtectedRuntimeTest("FND-PORT-03F2A protected Axe of Insanity resolves 
     catch { return []; }
   });
 
+  return { hands, readRoom, readPlayers, player, ids, waitSettled, act, waitRoom, ready, hit, facts };
+}
+
+registerProtectedRuntimeTest("FND-PORT-03F2A protected Axe of Insanity resolves real draws and dying HP loss", { timeout: 120_000 }, async () => {
+  const { hands, readRoom, readPlayers, player, ids, waitSettled, act, waitRoom, ready, hit, facts } = protectedAxeFixture();
   const drawing = await openPrivateChoiceGame("pan-feng", "huang-yueying", {
     ...hands(["Attack", "Attack", "Dodge", "Peach"]), 0: ["ZhugeCrossbow", "Attack", "Attack", "Peach"],
   }, ["pan-feng", "huang-yueying", "guan-yu", "cao-cao"]);
@@ -5970,6 +5975,69 @@ registerProtectedRuntimeTest("FND-PORT-03F2A protected Axe of Insanity resolves 
   assert.equal(settled.reserved, settled.sealed);
   assert.equal(settled.sealed, settled.acked);
   assert.equal(settled.s, settled.p);
+
+});
+
+registerProtectedRuntimeTest("FND-PORT-03F2A protected Axe of Insanity advances after unrescued self-loss", { timeout: 120_000 }, async () => {
+  const { hands, readRoom, readPlayers, player, ids, waitSettled, act, waitRoom, ready, hit, facts } = protectedAxeFixture();
+  // The same protected behavior with no rescue proves the self-loss, not a
+  // kill by the original Attack target, and the actual next living turn.
+  const defeated = await openPrivateChoiceGame("lü-bu", "pan-feng",
+    { ...hands(["Attack", "Attack", "Attack", "Attack"]), 0: ["Peach", "Attack", "Attack", "Attack"] }, null, true);
+  const defeatedInventory = ids(defeated), self = defeated.other, originalTarget = defeated.lord;
+  const keep = new Map([[self.id, "Attack"]]);
+  let finalAttack;
+  for (let i = 0; i < 4; i++) {
+    const previousEpoch = i === 0 ? -1 : readRoom(defeated).epoch;
+    await ready(defeated, self.seat, previousEpoch, keep);
+    finalAttack = await hit(defeated, self, originalTarget);
+  }
+  const dying = readRoom(defeated);
+  assert.equal(dying.pending?.continuation?.mode, "DYING_PEACH");
+  assert.equal(dying.pending?.targetId, self.id);
+  const beforeEpoch = dying.epoch;
+  const living = readPlayers(defeated).filter(p => p.alive && p.id !== self.id);
+  const next = [...living].sort((a, b) => ((a.seat - self.seat + 4) % 4) - ((b.seat - self.seat + 4) % 4))[0];
+  assert.ok(next);
+  for (const id of dying.pending.priorityPlayerIds) {
+    const actor = readPlayers(defeated).find(p => p.id === id);
+    assert.ok(actor);
+    await act("skip_rescue", defeated, actor, { windowId: dying.pending.windowId });
+  }
+  await waitRoom(defeated, r => r.phase === "draw" && r.pending === null
+    && r.seat === next.seat && r.epoch === beforeEpoch + 1, "unrescued self-loss advances to the next living seat");
+  await waitSettled(defeated);
+  const view = await state(defeated.code, defeated.token, false, next.id);
+  assert.equal(view.status, 200);
+  const proof = view.data.publicPanFengDefeat;
+  assert.ok(proof, "the acknowledged W12 result exposes its public-safe proof");
+  assert.equal(proof.semantics, "PROVEN");
+  assert.equal(proof.visibility, "PUBLIC");
+  assert.equal(proof.sourceId, null);
+  assert.equal(proof.defeatedPlayerId, self.id);
+  assert.equal(proof.nextPlayerId, next.id);
+  assert.equal(proof.nextSeat, next.seat);
+  assert.equal(proof.turnEpoch, beforeEpoch);
+  assert.equal(proof.nextTurnEpoch, beforeEpoch + 1);
+  const control = privateChoiceControl(defeated);
+  assert.equal(proof.schedulingRevision, control.s);
+  assert.equal(proof.projectionRevision, control.p);
+  const events = readRoom(defeated).log.flatMap(line => {
+    if (typeof line !== "string" || !/^@(event|card):/.test(line)) return [];
+    try { return [JSON.parse(line.slice(line.indexOf(":") + 1))]; } catch { return []; }
+  });
+  const event = id => events.filter(e => e.id === id);
+  assert.equal(event(proof.rootEventId).length, 1);
+  assert.equal(event(proof.rootEventId)[0].card.id, finalAttack.id);
+  assert.equal(event(proof.rootEventId)[0].resolutionId, proof.rootResolutionId);
+  assert.equal(event(proof.costEventId)[0].publicFact?.category, "SKILL_USED");
+  assert.equal(event(proof.costEventId)[0].publicFact?.frameId, proof.frameId);
+  assert.equal(event(proof.noRescueEventId)[0].message, "The Peach rescue window ended without a rescue.");
+  assert.equal(event(proof.defeatEventId).length, 1);
+  assert.match(event(proof.defeatEventId)[0].message, / receives no Peach and is defeated\.$/);
+  assert.equal(player(defeated, self.id).alive, 0);
+  assert.equal(facts(defeated).filter(f => f.committedOutcome?.changes?.[0]?.kind === "HP_LOST_TO_EFFECT").length, 4);
+  assert.deepEqual(ids(defeated), defeatedInventory);
 });
 
 registerProtectedRuntimeTest("FND-PORT-03F2A protected Legacy distributes actual cards after damage and resumes Play", { timeout: 90_000 }, async () => {

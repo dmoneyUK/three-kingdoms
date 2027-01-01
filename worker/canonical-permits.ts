@@ -1795,6 +1795,24 @@ export async function hasCanonicalTriggerOriginOwner(namespace: BotProgressNames
   } catch { return false; }
 }
 
+/** Read-only W12-to-next-turn coverage fence for a public defeat proof. */
+export async function hasCanonicalPanFengDefeatOwner(namespace: BotProgressNamespace, identity: BotRoomIdentity,
+  fence: CanonicalTriggerOriginOwnerFence): Promise<boolean> {
+  if (!validIdentity(identity)) return false;
+  try {
+    const response = await namespace.get(namespace.idFromName(identity.roomId))
+      .fetch(internalRequest("/canonical/pan-feng-defeat-owner", identity, { fence }));
+    if (!response.ok) return false;
+    const result: unknown = await response.json();
+    return Boolean(result && typeof result === "object" && !Array.isArray(result)
+      && exactRecord(result as Record<string, unknown>, ["owned"]) && (result as { owned: boolean }).owned === true);
+  } catch { return false; }
+}
+
+export function matchesCanonicalPanFengDefeatOwner(record: StoredCanonicalPermitState, fence: unknown): boolean {
+  return record.descriptor.kind === "w04_turn_progress" && matchesCanonicalTriggerOriginOwner(record, fence);
+}
+
 export function matchesCanonicalTriggerOriginOwner(record: StoredCanonicalPermitState, fence: unknown): boolean {
   if (!fence || typeof fence !== "object" || Array.isArray(fence)) return false;
   const f = fence as Record<string, unknown>;
