@@ -128,6 +128,10 @@ export type RoomCommandGatewayOptions<TRoom extends RoomSessionRoom> = {
   validateLocalSelfSacrificeResult?: (room: TRoom, view: RoomSessionView) => boolean | null;
   canWaitForLocalSelfSacrificeRead?: (room: TRoom, view: RoomSessionView) => boolean;
   canRefreshLocalSelfSacrificeFromPost?: (current: TRoom, view: RoomSessionView, action: string, provider: unknown) => boolean;
+  isLocalProdigalHealerSelection?: (current: TRoom, action: string, extra: Record<string, unknown>) => boolean;
+  validateLocalProdigalHealerResult?: (room: TRoom, view: RoomSessionView) => boolean | null;
+  canWaitForLocalProdigalHealerRead?: (room: TRoom, view: RoomSessionView) => boolean;
+  canRefreshLocalProdigalHealerFromPost?: (current: TRoom, view: RoomSessionView, action: string, extra: Record<string, unknown>) => boolean;
   validateLocalCommittedLossResult?: (room: TRoom, view: RoomSessionView) => boolean | null;
   canRefreshLocalCommittedLossFromPost?: (current: TRoom, room: TRoom, view: RoomSessionView, action: string, provider: unknown, cardKeys: unknown) => boolean;
   canRefreshLocalRetaliationFromPost?: (current: TRoom, room: TRoom, view: RoomSessionView, action: string, provider: unknown, cardKeys: unknown) => boolean;
@@ -245,6 +249,10 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
   private readonly validateLocalSelfSacrificeResult: RoomCommandGatewayOptions<TRoom>["validateLocalSelfSacrificeResult"];
   private readonly canWaitForLocalSelfSacrificeRead: RoomCommandGatewayOptions<TRoom>["canWaitForLocalSelfSacrificeRead"];
   private readonly canRefreshLocalSelfSacrificeFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalSelfSacrificeFromPost"];
+  private readonly isLocalProdigalHealerSelection: RoomCommandGatewayOptions<TRoom>["isLocalProdigalHealerSelection"];
+  private readonly validateLocalProdigalHealerResult: RoomCommandGatewayOptions<TRoom>["validateLocalProdigalHealerResult"];
+  private readonly canWaitForLocalProdigalHealerRead: RoomCommandGatewayOptions<TRoom>["canWaitForLocalProdigalHealerRead"];
+  private readonly canRefreshLocalProdigalHealerFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalProdigalHealerFromPost"];
   private readonly validateLocalCommittedLossResult: RoomCommandGatewayOptions<TRoom>["validateLocalCommittedLossResult"];
   private readonly canRefreshLocalCommittedLossFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalCommittedLossFromPost"];
   private readonly canRefreshLocalRetaliationFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalRetaliationFromPost"];
@@ -339,6 +347,10 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.validateLocalSelfSacrificeResult = options.validateLocalSelfSacrificeResult;
     this.canWaitForLocalSelfSacrificeRead = options.canWaitForLocalSelfSacrificeRead;
     this.canRefreshLocalSelfSacrificeFromPost = options.canRefreshLocalSelfSacrificeFromPost;
+    this.isLocalProdigalHealerSelection = options.isLocalProdigalHealerSelection;
+    this.validateLocalProdigalHealerResult = options.validateLocalProdigalHealerResult;
+    this.canWaitForLocalProdigalHealerRead = options.canWaitForLocalProdigalHealerRead;
+    this.canRefreshLocalProdigalHealerFromPost = options.canRefreshLocalProdigalHealerFromPost;
     this.validateLocalCommittedLossResult = options.validateLocalCommittedLossResult;
     this.canRefreshLocalCommittedLossFromPost = options.canRefreshLocalCommittedLossFromPost;
     this.canRefreshLocalRetaliationFromPost = options.canRefreshLocalRetaliationFromPost;
@@ -773,7 +785,8 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
             const roomMode = this.readMode(room);
             if (mode === "local-coherent" && !roomMode && interpreted.kind === "candidate-body"
               && capture.instance === instance && (this.canWaitForLocalEquipmentRead?.(room, this.view) || this.canWaitForLocalAxeRead?.(room, this.view)
-                || this.canWaitForLocalCavalryRead?.(room, this.view) || this.canWaitForLocalSelfSacrificeRead?.(room, this.view))) {
+                || this.canWaitForLocalCavalryRead?.(room, this.view) || this.canWaitForLocalSelfSacrificeRead?.(room, this.view)
+                || this.canWaitForLocalProdigalHealerRead?.(room, this.view))) {
               // The protected server checkpoint is still running. Keep the current
               // scope and let the existing poll recovery obtain the settled proof.
               if (fresh && reason === "post-write-barrier") {
@@ -788,7 +801,9 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
               && capture.instance === instance ? this.validateLocalTriumphantResult?.(room, this.view) ?? null : null;
             const selfSacrificeResult = mode === "local-coherent" && interpreted.kind === "candidate-body"
               && capture.instance === instance ? this.validateLocalSelfSacrificeResult?.(room, this.view) ?? null : null;
-            if (committedLossResult === false || triumphantResult === false || selfSacrificeResult === false) {
+            const prodigalHealerResult = mode === "local-coherent" && interpreted.kind === "candidate-body"
+              && capture.instance === instance ? this.validateLocalProdigalHealerResult?.(room, this.view) ?? null : null;
+            if (committedLossResult === false || triumphantResult === false || selfSacrificeResult === false || prodigalHealerResult === false) {
               this.activateSession(capture.code, capture.token, capture.viewerId, true);
               return await this.refresh({ forceFresh: true, reason: "read-mode-retired" });
             }
@@ -851,7 +866,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
             const retainResult = mode === "local-coherent" && !roomMode && interpreted.kind === "candidate-body"
               && capture.instance === instance
               && room.status === "playing" && typeof room.actionRevision === "string" && Boolean(room.actionRevision)
-              && Boolean(committedLossResult || triumphantResult || selfSacrificeResult || swordResult || deflectionResult || composureResult || ganglieResult || this.retainLocalCoherentResult?.(room, this.view) || (axeIntent
+              && Boolean(committedLossResult || triumphantResult || selfSacrificeResult || prodigalHealerResult || swordResult || deflectionResult || composureResult || ganglieResult || this.retainLocalCoherentResult?.(room, this.view) || (axeIntent
                 && axeIntent.epoch === capture.epoch && axeIntent.instance === instance && axeIntent.viewerId === capture.viewerId
                 && this.retainLocalAxeResult?.(room, this.view, axeIntent.intent, axeIntent.revision)) || acceptedPublicTarget);
             if (mode === "local-coherent" && !roomMode && !retainResult) {
@@ -1201,6 +1216,13 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
       await this.refresh({ forceFresh: true, reason: "self-sacrifice-scope" });
       return false;
     }
+    if (action === "trigger" && input.room && this.readMode(input.room) === "local-coherent"
+      && this.isLocalProdigalHealerSelection?.(input.room, action, input.extra ?? {})
+      && (!capture.instance || !this.isLocalComposureClockReady?.(this.view))) {
+      // Bind the selected viewer's clock before paying the cost. Do not replay the POST.
+      await this.refresh({ forceFresh: true, reason: "prodigal-healer-scope" });
+      return false;
+    }
     const hadNegotiatedInstance = capture.instance !== null;
     const hadLocalCoherentRead = this.readMode() === "local-coherent";
 
@@ -1395,6 +1417,13 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
           && (room.meId === capture.viewerId || Boolean(isTestController && room.isTestController))
           && targetViewer === capture.viewerId && nextToken === capture.token && !write?.conflicted
           && Boolean(input.room && this.canRefreshLocalSelfSacrificeFromPost?.(input.room, this.view, action, input.extra?.providerId));
+        const deferSelectedProdigalHealer = action === "trigger" && input.extra?.providerId === "hua_tuo_prodigal_healer"
+          && raw.stale !== true && hadLocalCoherentRead && Boolean(capture.instance && capture.viewerId)
+          && Boolean(input.room && input.room.code === capture.code && input.room.meId === capture.viewerId)
+          && room.status === "playing" && room.code === capture.code
+          && (room.meId === capture.viewerId || Boolean(isTestController && room.isTestController))
+          && targetViewer === capture.viewerId && nextToken === capture.token && !write?.conflicted
+          && Boolean(input.room && this.canRefreshLocalProdigalHealerFromPost?.(input.room, this.view, action, input.extra ?? {}));
         const deferSelectedCommittedLoss = (action === "trigger" && (input.extra?.providerId === "sun_shangxiang_daredevil"
           || input.extra?.providerId === "lu_xun_second_wind") || action === "decline_trigger")
           && raw.stale !== true && hadLocalCoherentRead && Boolean(capture.instance && capture.viewerId)
@@ -1526,7 +1555,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
           && Boolean(input.room && this.canRefreshLocalGreenDragonFromPost?.(input.room, room, this.view, action,
             input.extra?.providerId, input.extra?.cardId, input.extra?.cardIds));
         deferCavalryRefresh = deferSelectedCavalry;
-        deferEquipmentRefresh = deferSelectedEquipment || deferSelectedAxe || deferSelectedSelfSacrifice;
+        deferEquipmentRefresh = deferSelectedEquipment || deferSelectedAxe || deferSelectedSelfSacrifice || deferSelectedProdigalHealer;
         if (deferResult || deferSelectedDiscard || deferSelectedComposure || deferSelectedGanglie || deferSelectedDodgeHint || deferSelectedDrawTwo || deferSelectedDying || deferSelectedJijiangDamage
           || deferSelectedGuoJia || deferSelectedGuoJiaLegacy || deferSelectedTriumphant || deferSelectedCommittedLoss || deferSelectedRetaliation || deferSelectedStargazing || deferSelectedLightning || deferSelectedEightTrigrams || deferCavalryRefresh || deferEquipmentRefresh || deferSelectedTargetHand || deferSelectedTargetPublic || deferSelectedBorrowedSword || deferSelectedDeflection || deferSelectedYinYang || deferSelectedGreenDragon) {
           // Only the authorized fresh GET may publish the successor and its clock.

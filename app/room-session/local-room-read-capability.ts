@@ -7,6 +7,7 @@ import { cardDefinition } from "../../game/cards";
 import { parsePublicPanFengDefeat } from "../../game/pan-feng-defeat";
 import { normalizePublicSharedWindow, type PublicSharedResponseWindow } from "../../game/shared-response-presentation";
 import { projectOathRecoveryCandidate, projectOathSimultaneousRootCandidate } from "../presentation/projection/group-harvest";
+import { verifiedProdigalHealerCostFrameForEvent } from "../presentation/proofs/hero-skill-proofs";
 
 function localOathSource(room: Room | null): room is Room {
   if (!localReadEnabled() || room?.status !== "playing" || !room.meId
@@ -216,6 +217,105 @@ function uniquePublicFacts(room: Room) {
     unique.set(fact.eventId, fact);
   }
   return [...unique.values()];
+}
+
+type LocalProdigalHealerIntent = {
+  cardId: string; targetId: string; targetHp: number; handIds: readonly string[]; phase: string; turnSeat: number;
+};
+
+/** CurrentAction owns the offered cost and target. This only opts into a local read. */
+export function isLocalProdigalHealerRead(room: Room | null): boolean {
+  if (!localReadEnabled() || room?.status !== "playing" || !["play", "play-struck"].includes(room.phase ?? "")
+    || !room.isMyTurn || !room.isMyAction || !room.actionRevision || room.turnSeat === null
+    || room.players.some(player => player.isBot || player.isTestPlayer && !room.isTestRoom)) return false;
+  const actor = room.players.find(player => player.id === room.meId && player.alive
+    && player.hero === "hua-tuo" && player.seat === room.turnSeat);
+  const action = room.currentAction;
+  const options = action?.triggerOptions?.filter(option => option.effectId === "hua_tuo_prodigal_healer");
+  const selection = options?.length === 1 ? options[0].selection : null;
+  return Boolean(actor && action?.kind === "turn" && action.actorId === actor.id && action.legalActions.includes("trigger")
+    && selection?.type === "cards" && selection.min === 1 && selection.max === 1
+    && selection.eligibleCardIds?.length && selection.targetIds?.length);
+}
+
+export function localProdigalHealerPostIntent(current: Room, action: string, extra: Record<string, unknown>): LocalProdigalHealerIntent | null {
+  if (!isLocalProdigalHealerRead(current) || action !== "trigger" || extra.providerId !== "hua_tuo_prodigal_healer"
+    || current.turnSeat === null) return null;
+  const option = current.currentAction!.triggerOptions!.find(item => item.effectId === "hua_tuo_prodigal_healer");
+  const selection = option?.selection;
+  const cards = extra.cardId === undefined && Array.isArray(extra.cardIds) ? extra.cardIds : [];
+  const cardId = cards.length === 1 && typeof cards[0] === "string" ? cards[0] : null;
+  const target = current.players.find(player => player.id === extra.targetId && player.alive
+    && typeof player.hp === "number" && typeof player.maxHp === "number" && player.hp > 0 && player.hp < player.maxHp);
+  // Lady Gan may open a separate private Prudence decision. Keep that path unchanged.
+  if (selection?.type !== "cards" || !cardId || !selection.eligibleCardIds?.includes(cardId)
+    || !current.myHand.some(card => card.id === cardId) || !target || target.hero === "lady-gan"
+    || !selection.targetIds?.includes(target.id) || typeof target.hp !== "number") return null;
+  return { cardId, targetId: target.id, targetHp: target.hp, handIds: current.myHand.map(card => card.id),
+    phase: current.phase!, turnSeat: current.turnSeat };
+}
+
+// Bind the public cost and committed recovery to one root and frame. The
+// selected physical card is checked against the original viewer's hand.
+function prodigalHealerEvidence(current: Room, candidate: Room, intent: LocalProdigalHealerIntent) {
+  if (candidate.code !== current.code || candidate.meId !== current.meId || candidate.status !== "playing"
+    || candidate.turnSeat !== intent.turnSeat || !candidate.actionRevision
+    || candidate.actionRevision === current.actionRevision) return null;
+  const snapshot = candidate.presentationSnapshot, facts = uniquePublicFacts(candidate);
+  if (!snapshot || !facts) return null;
+  const timeline = candidate.timelineHistory ?? candidate.timeline;
+  const matches = facts.filter(fact => {
+    const result = fact.committedOutcome, [cost, recovery] = result?.changes ?? [];
+    return fact.semantics === "PROVEN" && fact.visibility === "PUBLIC" && fact.category === "SKILL_USED"
+      && fact.label === "Prodigal Healer" && fact.effect?.kind === "skill_use" && fact.actorId === current.meId
+      && fact.affectedPlayerIds.length === 1 && fact.affectedPlayerIds[0] === intent.targetId
+      && Boolean(fact.rootEventId && fact.frameId) && !fact.parentFrameId && fact.eventId !== fact.rootEventId
+      && fact.identity.rootFrameId === fact.frameId && result?.semantics === "PROVEN" && result.visibility === "PUBLIC"
+      && result.eventId === fact.eventId && result.rootEventId === fact.rootEventId && result.frameId === fact.frameId
+      && !result.parentFrameId && result.actorId === current.meId && result.source.kind === "skill"
+      && result.source.label === "Prodigal Healer" && result.identity.interactionId === fact.identity.interactionId
+      && result.identity.rootFrameId === fact.frameId && result.changes.length === 2
+      && cost?.kind === "CARD_DISCARDED" && cost.playerId === current.meId && cost.amount === 1
+      && cost.fromZone === "HAND" && cost.toZone === "DISCARD" && recovery?.kind === "HP_RECOVERED"
+      && recovery.playerId === intent.targetId && recovery.amount === 1;
+  });
+  if (matches.length !== 1) return null;
+  const fact = matches[0];
+  const cost = verifiedProdigalHealerCostFrameForEvent(timeline, snapshot.publicCardEffects, candidate.players, fact.rootEventId!);
+  const notices = timeline.filter(event => event.id === fact.eventId);
+  const notice = notices[0], raw = notice?.publicFact, identity = raw?.committedIdentity, result = fact.committedOutcome;
+  const [rawCost, rawRecovery] = raw?.committedOutcome?.changes ?? [];
+  if (!result || !identity || rawCost?.kind !== "CARD_DISCARDED" || rawCost.playerId !== current.meId
+    || rawCost.amount !== 1 || rawCost.fromZone !== "HAND" || rawCost.toZone !== "DISCARD"
+    || rawRecovery?.kind !== "HP_RECOVERED" || rawRecovery.playerId !== intent.targetId || rawRecovery.amount !== 1
+    || raw?.committedOutcome?.changes?.length !== 2) return null;
+  if (!cost || cost.owner.id !== current.meId || cost.target.id !== intent.targetId || cost.costCard.id !== intent.cardId
+    || cost.effect.source?.kind !== "skill" || cost.effect.source.providerId !== "hua_tuo_prodigal_healer"
+    || notices.length !== 1 || notice.type !== "message" || notice.presentation === false || notice.privateToPlayerId
+    || notice.resolutionId !== cost.costEvent.resolutionId || raw?.semantics !== "PROVEN" || raw.visibility !== "PUBLIC"
+    || raw.category !== "SKILL_USED" || raw.rootEventId !== fact.rootEventId || raw.frameId !== fact.frameId
+    || raw.interactionId !== identity.interactionId || fact.identity.interactionId !== identity.interactionId
+    || raw.actorId !== current.meId || raw.affectedPlayerIds?.length !== 1 || raw.affectedPlayerIds[0] !== intent.targetId
+    || raw.committedOutcome?.source?.kind !== "skill" || raw.committedOutcome.source.label !== "Prodigal Healer"
+    || identity.interactionId !== result.identity.interactionId || identity.rootFrameId !== result.identity.rootFrameId
+    || identity.checkpointId !== result.identity.checkpointId || identity.presentationRevision !== result.identity.presentationRevision
+    || (current.timelineHistory ?? current.timeline).some(event => event.id === fact.rootEventId || event.id === fact.eventId)) return null;
+  const target = candidate.players.find(player => player.id === intent.targetId && player.alive);
+  const handIds = candidate.myHand.map(card => card.id);
+  if (target?.hp !== intent.targetHp + 1 || handIds.length !== intent.handIds.length - 1
+    || new Set(handIds).size !== handIds.length || handIds.includes(intent.cardId)
+    || !intent.handIds.filter(id => id !== intent.cardId).every(id => handIds.includes(id))) return null;
+  return fact;
+}
+
+export function isLocalProdigalHealerPending(current: Room, candidate: Room, intent: LocalProdigalHealerIntent): boolean {
+  return candidate.phase === "resolving" && Boolean(prodigalHealerEvidence(current, candidate, intent));
+}
+
+export function isLocalProdigalHealerSuccessor(current: Room, candidate: Room, intent: LocalProdigalHealerIntent): boolean {
+  return candidate.phase === intent.phase && candidate.isMyTurn && candidate.isMyAction
+    && candidate.currentAction?.kind === "turn" && candidate.currentAction.actorId === current.meId
+    && Boolean(prodigalHealerEvidence(current, candidate, intent));
 }
 
 // Only the ordinary, physical red Attack and its committed damage establish
@@ -2930,7 +3030,7 @@ export function localRoomReadCapability(room: Room | null): "v1" | "local-cohere
   if (!localReadEnabled()) return undefined;
   if (room?.status === "lobby" && !room.isTestRoom && !room.isTestController) return "v1";
   if (room?.status !== "playing") return undefined;
-  if (isLocalCavalryRead(room) || isLocalComposureTurnRead(room) || isLocalComposureRead(room) || isLocalGanglieRead(room) || isLocalPanFengAxeRead(room) || isLocalOrdinaryDiscardRead(room) || isLocalRetaliationRead(room) || isLocalCommittedLossWindow(room) || isLocalTriumphantRead(room) || isLocalSelfSacrificeRead(room)
+  if (isLocalCavalryRead(room) || isLocalComposureTurnRead(room) || isLocalComposureRead(room) || isLocalGanglieRead(room) || isLocalPanFengAxeRead(room) || isLocalOrdinaryDiscardRead(room) || isLocalRetaliationRead(room) || isLocalCommittedLossWindow(room) || isLocalTriumphantRead(room) || isLocalSelfSacrificeRead(room) || isLocalProdigalHealerRead(room)
     || isLocalOathNegation(room) || isLocalOathRecoveryRead(room) || isLocalBumperHarvestFinalHold(room) || isLocalDyingWindowRead(room)
     || isLocalBorrowedSwordRead(room)) return "local-coherent";
   if (localZhugeStargazing(room) || localGuoJiaJudgement(room) || localGuoJiaArrival(room) || localGuoJiaLegacyWindow(room) || localGuoJiaLegacyArrival(room) || localLightningJudgement(room) || isLocalEightTrigramsWindow(room)
