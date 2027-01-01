@@ -9226,3 +9226,14 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - source_sha: e04725eec408ab4c40824604913fbff8aebc7e78
 - run_url: none
 - payload: Matching ACK and clean exclusive tree verified. Proceed only with the local, test-controller-scoped diagnostic in APC-804. Preserve the original 3+2 STOP, prior source and all other work. No C07 rerun, shared CI or gameplay change.
+
+### APC-000807
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_D101_DIAGNOSTIC
+- kind: SCOPE_CLARIFICATION
+- in_reply_to: APC-000806
+- task_id: C07-D1-ROOM-SCOPED-EVIDENCE
+- source_sha: e04725eec408ab4c40824604913fbff8aebc7e78
+- run_url: none
+- payload: Correct the earlier protocol=1 assumption. Standard C07 uses ordinary create and write_protocol=0. Gate the diagnostic on that exact existing protocol, test_room=1, the authenticated test controller and fixed C07 marker, and WTK_TEST_CAPABILITIES=1. Do not change creation, protocol, gameplay or authority. Preserve your WIP and prior counts. If verified against source, continue the same narrow work without rerunning C07. No shared runner/workflow changes.
