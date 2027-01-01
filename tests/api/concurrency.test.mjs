@@ -1,3 +1,4 @@
+import { lustFixtureHeroes } from "./diao-chan-fixture.mjs";
 /* eslint-disable @typescript-eslint/no-unused-vars */
 import test from "node:test";
 import { createHash, randomUUID } from "node:crypto";
@@ -5487,7 +5488,7 @@ registerProtectedRuntimeTest("FND-PORT-03D4B protected Eight Trigrams resolves r
   assert.equal(seen.size, 2, "both real Judgement colors were exercised");
 });
 
-async function openPrivateChoiceGame(lordHero, otherHero, presetHands = null, heroesBySeat = null, preferNonzeroOther = false) {
+async function openPrivateChoiceGame(lordHero, otherHero, presetHands = null, heroesBySeat = null, preferNonzeroOther = false, fallbackHeroes = ["guan-yu", "zhao-yun", "zhang-liao", "cao-cao"]) {
   const created = await protectedRoomPost("create-protected-lobby", { hostName: "Private choices" }, { localCanonical: true });
   assert.equal(created.status, 201);
   const room = { code: created.data.room.code, token: created.data.token,
@@ -5505,7 +5506,7 @@ async function openPrivateChoiceGame(lordHero, otherHero, presetHands = null, he
   room.lord = roster.find(player => player.role === "Lord");
   const ordered = [...roster.filter(player => player.seat >= room.lord.seat), ...roster.filter(player => player.seat < room.lord.seat)];
   room.other = otherHero ? (preferNonzeroOther && ordered[1].seat === 0 ? ordered[3] : ordered[1]) : null;
-  const otherHeroes = ["guan-yu", "zhao-yun", "zhang-liao", "cao-cao"].filter(hero => hero !== lordHero && hero !== otherHero);
+  const otherHeroes = fallbackHeroes.filter(hero => hero !== lordHero && hero !== otherHero);
   const heroes = heroesBySeat ? new Map(roster.map(player => [player.id, heroesBySeat[player.seat]]))
     : new Map([[room.lord.id, lordHero]]);
   if (!heroesBySeat) {
@@ -6355,6 +6356,82 @@ registerProtectedRuntimeTest("FND-PORT-03F2B protected Stargazing orders the act
   assert.deepEqual(deck.slice(-2).map(card => card.id), ids.slice(2));
   const final = privateChoiceControl(room);
   assert.ok(Object.keys(after).every(key => final[key] === after[key] + 1), "ordering commits and acknowledges one revision");
+});
+
+registerProtectedRuntimeTest("FND-PORT-02D2B protected Lust settles real ordered Duel responses", { timeout: 90_000 }, async () => {
+  const hands = Object.fromEntries(Array.from({ length: 4 }, (_, seat) => [seat, ["Attack", "Attack", "Dodge", "Peach"]]));
+  const room = await openPrivateChoiceGame(lustFixtureHeroes.owner, lustFixtureHeroes.first, hands, null, false,
+    [lustFixtureHeroes.second, lustFixtureHeroes.fourth]);
+  const readRoom = () => JSON.parse(query(`SELECT json_object('phase',phase,'seat',turn_seat,'epoch',turn_epoch,
+    'pending',json(pending_json),'deck',json(deck_json),'discard',json(discard_json),'skills',json(skill_state_json))
+    FROM rooms WHERE id=${quote(room.roomUuid)}`));
+  const players = () => JSON.parse(query(`SELECT json_group_array(json_object('id',id,'seat',seat,'hp',hp,'alive',alive,
+    'hand',json(hand_json),'judgement',json(judgement_json),'equipment',json(equipment_json)))
+    FROM (SELECT * FROM players WHERE room_id=${quote(room.roomUuid)} AND seat>=0 ORDER BY seat)`));
+  const player = id => players().find(p => p.id === id);
+  const other = players().filter(p => p.id !== room.lord.id);
+  const [first, second, fourth] = other;
+  const act = async (action, id, values = {}) => {
+    const result = await protectedRoomActAs(action, room, id, values);
+    assert.equal(result.status, 200, `${action} protected Lust: ${result.data?.error ?? "ok"}`);
+    return result;
+  };
+  await act("draw", room.lord.id);
+  const cost = player(room.lord.id).hand.find(c => c.kind === "Peach");
+  assert.ok(cost);
+  const selectedHeroes = JSON.parse(query(`SELECT json_group_array(hero) FROM players WHERE room_id=${quote(room.roomUuid)} AND seat>=0`));
+  assert.deepEqual([...selectedHeroes].sort(), Object.values(lustFixtureHeroes).sort(), "the real hero choices match the Lust fixture");
+  const inventory = () => {
+    const r = readRoom();
+    return [...r.deck, ...r.discard, ...players().flatMap(p => [...p.hand, ...p.judgement, ...Object.values(p.equipment).filter(Boolean)])]
+      .map(c => c.id).sort();
+  };
+  const original = inventory();
+  assert.equal(original.length, 108);
+  assert.equal(new Set(original).size, 108);
+  const settled = async () => {
+    const until = Date.now() + 15_000;
+    let c;
+    do {
+      c = privateChoiceControl(room);
+      if (c.s === c.p && c.reserved === c.sealed && c.sealed === c.acked) return c;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    } while (Date.now() < until);
+    assert.fail(`Lust watermarks did not settle: ${JSON.stringify(c)}`);
+  };
+  const before = await settled();
+  const start = await act("trigger", room.lord.id, { providerId: "diao_chan_lust", cardIds: [cost.id], targetIds: [first.id, second.id] });
+  assert.equal(readRoom().pending.actorId, first.id);
+  const attack = player(first.id).hand.find(c => c.kind === "Attack");
+  assert.ok(attack);
+  const firstHp = player(first.id).hp, secondHp = player(second.id).hp;
+  await act("respond", first.id, { providerId: "card", cardId: attack.id });
+  assert.equal(readRoom().pending.actorId, second.id);
+  assert.equal(readRoom().pending.continuation.attackResponseCount, 1);
+  const done = await act("decline_response", second.id);
+  const after = await settled(), current = readRoom();
+  assert.equal(current.phase, "play");
+  assert.equal(current.pending, null);
+  assert.equal(current.skills.lustUsed, true);
+  assert.equal(player(first.id).hp, firstHp);
+  assert.equal(player(second.id).hp, secondHp - 1);
+  assert.equal(current.discard.filter(c => c.id === cost.id).length, 1);
+  assert.equal(current.discard.filter(c => c.id === attack.id).length, 1);
+  for (const key of ["s", "p", "reserved", "sealed", "acked"]) assert.equal(after[key], before[key] + 3, `exact Lust ${key}`);
+  const activation = start.data.room.presentationSnapshot.diaoChanSkillNotices.find(n => n.notice === "ACTIVATION");
+  const result = done.data.room.presentationSnapshot.diaoChanSkillNotices.find(n => n.notice === "DUEL_RESULT");
+  assert.ok(activation && result);
+  assert.equal(result.rootEventId, activation.eventId);
+  assert.equal(result.failedPlayerId, second.id);
+  assert.equal(result.damageSourceId, first.id);
+  assert.equal(result.responseCount, 1);
+  assert.deepEqual(inventory(), original);
+  const replay = await protectedRoomActAs("decline_response", room, second.id);
+  assert.ok(replay.status >= 400);
+  assert.deepEqual(await settled(), after, "stale response cannot commit again");
+  const observer = await state(room.code, room.token, false, fourth.id);
+  assert.equal(observer.status, 200);
+  assert.deepEqual(observer.data.presentationSnapshot.diaoChanSkillNotices, done.data.room.presentationSnapshot.diaoChanSkillNotices);
 });
 
 registerProtectedRuntimeTest("FND-PORT-02D2B protected Liu Bei Rende transfers real cards and recovers once", { timeout: 90_000 }, async () => {
