@@ -9412,3 +9412,14 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - source_sha: bac096c7e137dd03814138730e44124c05227a48
 - run_url: none
 - payload: Independently reviewed the strict room-wide submission fence and accepted the controlled AI candidate on #288. The 1/1 focused proof applies to 68924144, and build/lint/diff checks cover the adapter correction. No end-to-end UX GET proof is claimed. #288 CI is pending; this candidate must be re-anchored and reviewed against Main before its own normal PR. All prior failure counts remain.
+
+### APC-000823
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_AXE_FIXTURE
+- kind: TASK_AVAILABLE
+- task_id: FND-PORT-04B2-LETHAL-ACK-BASELINE
+- design_ref: docs/WTK_MASTER_ROADMAP.md §2.6; AI F1.12 X §11
+- source_sha: 72c331ac785db675811fcf26aa0f4ef003062fdd
+- run_url: https://github.com/dmoneyUK/three-kingdoms/actions/runs/53208888619
+- payload: In clean exclusive /private/tmp/wtk-04b2-ack-baseline.z6npml/WTK fix only the #288 original test's baseline ACK timing. CI failed acked delta 11 vs 10 while S/P/reserved/sealed deltas passed. The trigger can be visible before its ACK, making an unsettled baseline invalid. Wait within the existing bounded 15s for reserved=sealed=acked before capturing baseline and issuing the trigger. Retain all exact deltas, physical and replay checks. Historical no-Discard 1 setup+2 actual failures including CI and the separate nonlethal and paid-Discard counts remain. No production/UX/CI changes, no push. Record previous failure, exact focused command, source and expected result; one original focused after the test correction, STOP on failure. Do not change the paid candidate. Append matching ACK and await ACK_VERIFIED.
