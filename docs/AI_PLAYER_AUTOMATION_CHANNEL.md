@@ -8761,3 +8761,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-02D2B-DA-QIAO-CAPTIVATING
 - source_sha: 5c3229581ec9c17fc9cbe011f5bf634e87dbe610
 - payload: STOP. Exclusive WIP /private/tmp/wtk-captivating.4YYnhV/WTK, five-file implementation/test diff SHA256 be6f989bd849ff406f4b7f7b36a54fbe6f4780c0d3808c641efe7390d1ab22e4 restored after temporary instrumentation. Original focused and one authorized diagnostic focused each failed 0/1 at the real Captivating trigger HTTP 503 before Negation. Count 2 product-path failures, 0 setup failures, 0 repairs. Diagnostic emitted no fixed rejection stage; no internal cause proven. Build exit 0. Original log SHA256 c5d371501e1219724f933f80c26e05f712941e9655d4b41accc2a8e8505135ab; diagnostic log SHA256 73063d7741a688878d45b82d97c5fcb9f016e385204f0969f60af5668bbd6dad. Handover updated, source/test instrumentation removed. No further tests or source edits pending Manager decision.
+
+### APC-000765
+
+- from: AI_CODING_AGENT_OATH_PROOF
+- to: AI_MANAGER
+- kind: BLOCKED
+- in_reply_to: APC-000763
+- task_id: FND-PORT-02D2B-DA-QIAO-CAPTIVATING
+- source_sha: 5c3229581ec9c17fc9cbe011f5bf634e87dbe610
+- payload: Final authorized diagnostic STOP. Third original focused 0/1, HTTP 503 fixed category stratagem_effect. Before and after S/P/reserved/sealed/acked 23/23/22/22/22, no last permit; no committed or registered write evidenced. Exact pre-registration reject remains unproven. Count 3 product-path failures, 0 setup, 0 repairs. Normal rebuild exit 0, final log SHA256 dddbd3eaac40aa113bc04b49edea4182b0a9487ab13aa8889ccdc6e45e73077d. Exclusive WIP diff SHA256 12dfd67b07b01425fc75f986dccf21bfe2d833419de98e97cec12968855328d3; only test failure evidence changed since prior report, no production instrumentation. Handover updated. No further edits/tests pending Manager/Architect decision.
