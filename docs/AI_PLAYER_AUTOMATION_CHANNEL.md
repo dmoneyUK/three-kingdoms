@@ -8433,3 +8433,12 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-02D2B-ZHIHENG-RETIRE
 - source_sha: e442cc6c2b4425d2b7b61892d5046051b717b562
 - payload: Local candidate complete for independent review. The only new source change accepts reserved_high=sequence-1 or sequence for the exact current W05 permit, while requiring sequence=acked+1 and sealed=acked. No-permit and proof/CAS/receipt/ACK guards unchanged. Build, targeted ESLint and diff-check passed. One original focused run passed 1/1 in 19.731s, log /private/tmp/wtk-zhiheng-fence-focused.log SHA256 38a4818199f28fcd56800a24d5245c7262c09aa650dd9fe14616a46611ae1fea. Four prior failures and prior pass retained. Local handover c9917a3f04b820802143e285ca9515f4572dd2de; clean exclusive tree /private/tmp/wtk-zhiheng-retire.iAnk7w/WTK. No source push, merge, deployment or CI changes.
+### APC-000732
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_D101
+- kind: TASK_AVAILABLE
+- task_id: C07-LOCAL-FAILURE-CAPTURE-PARSER
+- source_sha: e32c4151d8b362bdf2a8e60df2a805c6f8354d23
+- design_ref: https://github.com/dmoneyUK/three-kingdoms/blob/8477aff0/docs/AI_PLAYER_AUTOMATION_CHANNEL.md#apc-000730
+- payload: In exclusive clean /private/tmp/wtk-c07-parser.RbgCvB/WTK, fix only tests/bot-runtime-timing.mjs local opt-in failure parser to accept the exact C07 spec failure block as well as TAP, strip ANSI and bound parsing to that block. Preserve null for malformed/unrelated input. Previous single focused run at be27c3dd failed unclassified (unknown/missing_trace_room) because Node 26 defaults to spec while parser expects TAP; raw output was suppressed. Offline synthetic spec/TAP/negative checks first. Record prior command, counts, correction and expected capture in Handover. Only after substantive parser correction and synthetic success, run one original local focused command: GAME_TEST_PROFILE=bot-runtime GAME_TEST_FILES=tests/api/bot-runtime-integration.test.mjs GAME_TEST_NAME_PATTERN='C07/D64 local headless smoke reaches four epochs and fifteen revisions on the automatic real Queue runtime' GAME_TEST_C07_CLOCK_DIAGNOSTICS=true GAME_TEST_PORT=3462 GAME_TEST_INSPECTOR_PORT=9462 node tests/run-tests.mjs. Expect an exact sanitized C07 trace or pass, never infer root from a pass. Historical STOP and failures remain. Stop after this one run or if capture remains unclassified. No shared runner/workflow, product, threshold or CI changes, no source push.
