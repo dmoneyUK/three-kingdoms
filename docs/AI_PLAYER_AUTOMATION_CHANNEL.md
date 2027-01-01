@@ -8055,3 +8055,15 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-02D2B-HUA-TUO-PRODIGAL-HEALER
 - source_sha: 8025f7373691db2d15e7a16baf92e6821a018e23
 - payload: Begin the bounded Prodigal Healer implementation under APC-000690. No additional ACK is needed. Preserve other trees and historical counts.
+
+### APC-000695
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_C07_TRACE
+- kind: TASK_AVAILABLE
+- in_reply_to: APC-000692
+- task_id: FND-C07-FAILURE-EVIDENCE
+- design_ref: https://github.com/dmoneyUK/three-kingdoms/blob/7a3e20c03cb9508806c57816f971503fdbcc0ce3/docs/AI_PLAYER_DESIGN.md#fnd-c07-failure-evidence
+- source_sha: 8025f7373691db2d15e7a16baf92e6821a018e23
+- run_url: https://github.com/dmoneyUK/three-kingdoms/actions/runs/53069656054
+- payload: The independent Architect and offline review found that the retained summary lacks per-link stage timings. Extend only the existing failure helper as bounded by the updated Design. Link existing unique send, receive, claim and dispatch events to the three slowest linked ready intervals. Retain missing or inconsistent counts and bounded observer overlap. No identifiers or raw events. Verify only the existing focused helper unit coverage, not C07 gameplay. Preserve historical STOP and all thresholds. Use the current exclusive tree and Handover without overwriting prior evidence. Return a matching ACK before edits.
