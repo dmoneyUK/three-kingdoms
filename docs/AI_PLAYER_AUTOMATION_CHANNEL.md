@@ -8946,3 +8946,15 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - design_ref: docs/AI_PLAYER_DESIGN.md#b12--h5-zhuge-liang--yue-jin (YJ01); Master §2.6
 - source_sha: c98741502632f78fb3a40d36094033c53a318fdf
 - payload: Implement only the authorized YJ01 protected Human/Test Dauntless equipment COST-to-EFFECT causal binding identified by the cross-domain review of merged #212. Exclusive clean /private/tmp/wtk-dauntless-producer.sRE1NY/WTK. Persist costEventId with the actual W13 cost; strictly verify the unique real Basic payment, source, target, turn/window and physical discard before binding the equipment EFFECT activation/root to it. Project a viewer-only typed PROVEN cost-root reference only with same snapshot, authenticated current actor and matching W13 receipt/ACK fence. Preserve CAS, receipt/ACK, downstream equipment loss, privacy, legacy and other branches; missing evidence fails closed. Use existing focused Dauntless test and only necessary causal assertions. Keep #761 WIP and five failures frozen in its separate tree. No UX projection/UI edits, CI changes, pushes to product branches, deployment or hosted gameplay. Append matching ACK; await ACK_VERIFIED before edits.
+
+### APC-000782
+
+- timestamp_utc: $(date -u +%Y-%m-%dT%H:%M:%SZ)
+- from: AI_CODING_AGENT_OATH_PROOF
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000781
+- task_id: FND-PORT-04B2-DAUNTLESS-COST-ORIGIN
+- source_sha: c98741502632f78fb3a40d36094033c53a318fdf
+- run_url: none
+- payload: Verified clean exclusive /private/tmp/wtk-dauntless-producer.sRE1NY/WTK and exact Main c98741502632f78fb3a40d36094033c53a318fdf. I will implement only the protected Human/Test YJ01 W13 cost-to-effect binding, strict current snapshot and receipt/ACK proof, and necessary focused assertions after ACK_VERIFIED. Preserve all #761 WIP and five failures. No UX edits, CI, product push or deployment. No edits or tests yet.
