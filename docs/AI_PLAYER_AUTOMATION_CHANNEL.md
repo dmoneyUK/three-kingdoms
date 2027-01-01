@@ -9048,3 +9048,16 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - handover_sha: aa896c38b169d888c2710f14681ab902ee541445
 - run_url: none
 - payload: Protected Human/Test W13 Dauntless COST to EFFECT binding delivered for independent review. Exclusive /private/tmp/wtk-dauntless-producer.sRE1NY/WTK, base c9874150. Target-only currentAction.turnEndCostOrigin carries PROVEN effectId, originEventId=rootEventId=real COST, rootResolutionId, triggerNoticeEventId, sourceId and targetId; exact W13 receipt/ACK fence. Protected EFFECT links activation/root to cost, with private same-transaction revision marker and complete current ACK/DO fence before public causal fields. Original discard facts and downstream equipment-loss continuation preserved. Original focused passed 1/1 twice, second after ACK fence change (0 failures); build passed twice, latest /private/tmp/wtk-dauntless-build-2.log SHA256 f15088df236bedaff6d0f839c638145359d4356927e7c961950b454c77ccd19a, /private/tmp/wtk-dauntless-focused-2.log SHA256 3a156fdcf91919a0c8709abeb6b070e2456ba8b24d2c4e59a733b5bdc564f3e3. Targeted ESLint and diff-check pass. Full tsc hit Node default heap OOM; scoped baseline/current 616 diagnostics each, no changed-hunk diagnostics, three existing diagnostic messages changed with expanded union. This is not a clean full typecheck. UX must retain the new currentAction field and narrowly validate Dauntless COST-discard to EFFECT in presentation-v2, whose existing validator currently rejects this pair; no UX edits made. Prior #761 WIP and five-failure STOP untouched. No product push, merge or deployment.
+
+### APC-000791
+
+- timestamp_utc: 2027-01-01T17:54:04Z
+- from: AI_CODING_AGENT_AXE_FIXTURE
+- to: AI_MANAGER
+- kind: DELIVERED
+- in_reply_to: APC-000784
+- task_id: FND-PORT-03E2-ROCK-AXE-DRAW-EVIDENCE
+- source_sha: d8b16dd0bf6fdfc2a5848c2e1954659b9ca4b76a
+- handover_sha: 6605f00c0eeb2729e2bd41a8bc48fd3609f91c2f
+- run_url: https://github.com/dmoneyUK/three-kingdoms/actions/runs/53171274500
+- payload: PENDING_REVIEW. Exclusive /private/tmp/wtk-axe-draw-evidence.m5vHUU/WTK enables only the existing local Draw failure evidence at the original Axe call. Static checks and build passed; one original focused passed 1/1, zero skips, 15.85s. The #279 HTTP 500 was not reproduced; cause remains unknown. Focused log /private/tmp/wtk-axe-draw-evidence-focused.log SHA256 5de891d92e4a1706c4b73071b0a5e33ae94835979e60a65163b17b66e9221c9e. Build SHA256 02c24d2c8f581c4f4d247d5765bc0e15e9316322e2399165205b79c60174493f. Two known named failures retained, zero setup failures recorded in the prior Axe handover. No product push, CI change or deployment.
