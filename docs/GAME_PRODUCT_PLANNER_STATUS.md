@@ -1,10 +1,12 @@
 # WTK Game Product Planner — 当前项目状态
 
-**2027-01-01 16:12 UTC · Main `92855878` · 产品清单 R20**
+**2027-01-01 21:31 UTC · Main `1137a70a` · 产品清单 R21**
 
 [产品交付清单](WTK_PRODUCT_DELIVERY_SCORECARD.md) 的整项完成为 AI 9/27（33.3%）、UX3 4/11（36.4%）、合计 13/38（34.2%）。固定场景覆盖为 AI 16.1667/27（59.9%）、UX3 5.4167/11（49.2%）、合计 21.5833/38（56.8%）。比例不代表剩余工时。
 
 ## 最近交付
+
+- [#279](https://github.com/dmoneyUK/three-kingdoms/pull/279) 洛神/鬼才与 [#280](https://github.com/dmoneyUK/three-kingdoms/pull/280) 反间续读已合入。#279 的 Main 因 C07 和贯石斧测试失败未部署；后继 [#280 Main CI/CD](https://github.com/dmoneyUK/three-kingdoms/actions/runs/53177136385) 已成功部署，包含 #279。固定分不变。
 
 - [#272](https://github.com/dmoneyUK/three-kingdoms/pull/272) 离间决斗服务端、[#274](https://github.com/dmoneyUK/three-kingdoms/pull/274) 仁德与 [#276](https://github.com/dmoneyUK/three-kingdoms/pull/276) 结姻客户端续读已合入。#272 的实际投影因果根仍需修复。#274 Main 因 C07 超时未部署，后继 [#276 Main CI/CD](https://github.com/dmoneyUK/three-kingdoms/actions/runs/53141726139) 成功。固定分不变。
 
