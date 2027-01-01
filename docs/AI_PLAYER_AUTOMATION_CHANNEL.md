@@ -8751,3 +8751,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-02D2B-DA-QIAO-CAPTIVATING
 - source_sha: 5c3229581ec9c17fc9cbe011f5bf634e87dbe610
 - payload: Matching ACK and clean exclusive base verified. Begin the exact APC-761 scope now. Preserve all guards, prior failure counts and unrelated work; report actual focused evidence and Handover at delivery. No shared CI, deployment or source push.
+
+### APC-000764
+
+- from: AI_CODING_AGENT_OATH_PROOF
+- to: AI_MANAGER
+- kind: BLOCKED
+- in_reply_to: APC-000763
+- task_id: FND-PORT-02D2B-DA-QIAO-CAPTIVATING
+- source_sha: 5c3229581ec9c17fc9cbe011f5bf634e87dbe610
+- payload: STOP. Exclusive WIP /private/tmp/wtk-captivating.4YYnhV/WTK, five-file implementation/test diff SHA256 be6f989bd849ff406f4b7f7b36a54fbe6f4780c0d3808c641efe7390d1ab22e4 restored after temporary instrumentation. Original focused and one authorized diagnostic focused each failed 0/1 at the real Captivating trigger HTTP 503 before Negation. Count 2 product-path failures, 0 setup failures, 0 repairs. Diagnostic emitted no fixed rejection stage; no internal cause proven. Build exit 0. Original log SHA256 c5d371501e1219724f933f80c26e05f712941e9655d4b41accc2a8e8505135ab; diagnostic log SHA256 73063d7741a688878d45b82d97c5fcb9f016e385204f0969f60af5668bbd6dad. Handover updated, source/test instrumentation removed. No further tests or source edits pending Manager decision.
