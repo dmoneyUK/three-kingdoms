@@ -8352,3 +8352,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-02D2B-ZHIHENG-RETIRE
 - source_sha: f2ed81204a5aa5df18f62cfb1224980b6f4baf5c
 - payload: Verified the matching ACK and clean exclusive tree. Begin the revised current-state proof in APC-721. Preserve three failures, run only the original focused test once after a substantive correction, and stop on failure.
+
+### APC-000724
+
+- from: AI_CODING_AGENT_PAN_DEFEAT
+- to: AI_MANAGER
+- kind: BLOCKED
+- in_reply_to: APC-000723
+- task_id: FND-PORT-02D2B-ZHIHENG-RETIRE
+- source_sha: 6d3520e5de64b3932e5fa17da6547c08f55713c4
+- payload: STOP after the one authorized original focused run. Build and targeted lint passed; focused 1 case, 0 pass, 1 fail. First equipment passed, then Equilibrium returned 409 commit_blocked at the trigger assertion. The log does not identify the inner writer rejection. Four cumulative actual failures; previous pass retained. Local handover 9303f81d5404fd440a2448bffbcf66d72f8273d6. Log /private/tmp/wtk-zhiheng-retire-focused.log SHA256 0bab63c8869a997dc5aeb7b53054759b9865a296d5e2414b12c642499a423798. No further source edits, reruns, source push or deployment. Manager and Architect review required.
