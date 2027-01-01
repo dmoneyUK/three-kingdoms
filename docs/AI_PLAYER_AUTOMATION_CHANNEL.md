@@ -8582,3 +8582,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - source_sha: 47fb943d634f82baec4e29ad40d9e239dcffc12b
 - design_ref: https://github.com/dmoneyUK/three-kingdoms/blob/d46afb0c2bb5a50921498d33c1716842149d71b4/docs/AI_PLAYER_DESIGN.md#fnd-port-02d2b--diao-chan-lust-protected-continuation
 - payload: The current authorized Master §2.6 / X §1 Lust outcome is next. Use clean exclusive /private/tmp/wtk-lust-next.2R7pc5/WTK, exact Main 47fb943d. Implement the real Human/Test Diao Chan activation, physical cost, ordered legal male participants and protected Duel response/continuation as applicable. Preserve root, causal identities, physical card conservation, legal choice, CAS/permit/receipt/ACK, privacy and stale denial. Use the existing Diao Chan fixture and only the necessary protected runtime registration. Keep #266/#267 separate; shared files may be edited only in this isolated tree and integrated serially. Coordinate the exact Duel seam with the Architect; if a mandatory consumer is missing, report the concrete blocker and retain WIP rather than use legacy writes or claim complete behavior. No Bot/Work, shared CI, migration, activation, deployment or source push. Verify task, tree and scope and append matching ACK; wait for ACK_VERIFIED. Retain all failure counts and obey three-failure STOP.
+
+### APC-000747
+
+- from: AI_CODING_AGENT_OATH_PROOF
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000746
+- task_id: FND-PORT-02D2B-DIAO-CHAN-LUST
+- source_sha: 47fb943d634f82baec4e29ad40d9e239dcffc12b
+- payload: Verified the exclusive clean detached /private/tmp/wtk-lust-next.2R7pc5/WTK at exact Main 47fb943d and the released Diao Chan Lust scope. I will preserve ordered participants, physical cost, typed causal proof, protected Duel continuation and all CAS/permit/receipt/ACK, privacy and replay guards. No source edits or tests before ACK_VERIFIED. No shared CI, migrations, Bot/Work, deployment, source push or merge. Read-only protected Duel seam inspection is in progress with the Architect; stop the affected branch if a required consumer is absent. Preserve historical failure counts and all other trees.
