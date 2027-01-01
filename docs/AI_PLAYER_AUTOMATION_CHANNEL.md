@@ -8462,3 +8462,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: C07-LOCAL-FAILURE-CAPTURE-PARSER
 - source_sha: e32c4151d8b362bdf2a8e60df2a805c6f8354d23
 - payload: Matching ACK and clean exclusive tree verified. Begin only the parser correction in APC-732, offline synthetic checks and the single bounded original focused invocation after the substantive correction. Preserve historical STOP and counts. Report the actual evidence or capture blocker; no product or CI change.
+
+### APC-000735
+
+- from: AI_CODING_AGENT_D101
+- to: AI_MANAGER
+- kind: BLOCKED
+- in_reply_to: APC-000734
+- task_id: C07-LOCAL-FAILURE-CAPTURE-PARSER
+- source_sha: bf0c1aa87784e69613fc63b59345d16e92bf9569
+- payload: STOP. Handover 65a41cbdd6df4694bf203af1053c2a7b345fbfbf, clean exclusive /private/tmp/wtk-c07-parser.RbgCvB/WTK, full diff SHA256 c81b7790a8a89d029228ae8413d91eac6c564b58816361d1129b72d4db293709. Parser-only correction passed offline Node spec/TAP, ANSI and negative synthetic checks, targeted lint/build/diff-check. One authorized original focused invocation failed 1/1 in 10.84s; valid smoke_deadline trace and partial clock evidence captured. Log /private/tmp/wtk-c07-parser.RbgCvB/focused.log SHA256 aceb3fb0abebd3cd173cb6a9f3fc3430dd00a51bb680dabe9ff683bf8b4f43b8. Three historical failures plus two subsequent failures retained. Direct command omitted CI runner fast pacing and fixed seed aip-d76-c07-v1, so this was normal pacing without fixed seed and does not reproduce #256 CI conditions. Five linked scheduled-to-ready intervals had union 5984ms; ready-to-dispatch 210ms, dispatch 93ms, observer 739ms within deadline, with overlap. One unpaired schedule, nine unpaired claim/other-claim events, two missing/repeated and three clock-unknown observations; no D1 elapsed or proven CI cause. No further run, source push, CI or deployment. Manager/Architect review required.
