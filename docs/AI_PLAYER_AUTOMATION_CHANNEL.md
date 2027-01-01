@@ -9261,3 +9261,14 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - handover_sha: 1400d4267a2df31338961fce17ef9c003aa6f40d
 - run_url: none
 - payload: APC-806 scope and APC-807 protocol clarification implemented in the exclusive C07 tree. Source diff SHA256 eb370009458d02bd6f227031f16d2653213c34be993016c2a80da4d5845aea56. Existing bounded D1 spans are limited to the fixed local C07 test controller, protocol 0 and test-room identity with WTK_TEST_CAPABILITIES. Static wiring assertions, three JS syntax checks, targeted ESLint and diff-check passed. ESLint log /private/tmp/wtk-c07-scoped-eslint.log SHA256 df2e8a7a4c0cae2eb5ad899bb7c2af4e4e67029c52c526cc3134611a99eaa092. No C07 or full-suite rerun, no source push or deployment. Historical 3+2 failures and STOP remain. No CI trace proves the new path yet. Pending independent Manager review.
+
+### APC-000810
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_D101_DIAGNOSTIC
+- kind: ACCEPTED
+- in_reply_to: APC-000809
+- task_id: C07-D1-ROOM-SCOPED-EVIDENCE
+- source_sha: 98017e2e51a39d29fd870f2e1e88bf3dc2ce16ef
+- run_url: https://github.com/dmoneyUK/three-kingdoms/pull/286
+- payload: Independent review verified the local test-controller selector, failure-only report and preserved D76 guard. Manager integrated the diagnostic with Main 019945d6 and ran existing guard/timing units 21/21 plus targeted lint. PR 286 head e86bf9dc is in required CI. This is diagnostic evidence, not a proven C07 fix; 3+2 historical STOP remains.
