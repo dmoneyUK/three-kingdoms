@@ -1,7 +1,7 @@
 const TIMING_EVENT_NAME = "bot_runtime_timing";
 const MAX_TAIL_JSON_RECORD_CHARACTERS = 1_000_000;
 const ALLOWED_STAGES = new Set([
-  "work_schedule", "alarm_entry", "alarm_retry_entry", "queue_send_start", "queue_send_end", "queue_send_failed", "queue_send_unknown",
+  "work_schedule", "alarm_entry", "alarm_retry_entry", "queue_send_start", "queue_send_call", "queue_send_end", "queue_send_failed", "queue_send_unknown",
   "queue_receive", "claim", "dispatch_start", "dispatch_end", "hero_auth", "hero_auth_nested", "hero_auth_cache",
   "hero_selection_started", "hero_human_commit", "hero_route_reads", "hero_lease_renewal", "hero_decision",
   "hero_canonical_write", "begin_match", "work_consumed", "successor_schedule", "do_completion", "next_schedule",
@@ -126,6 +126,9 @@ export function parseBotRuntimeTimingLines(text) {
           "d1WriteStatements", "d1UnknownStatements"]) {
           if (Number.isSafeInteger(value[key])) event[key] = value[key];
         }
+        if (value.stage === "queue_send_call" && Number.isSafeInteger(value.sendCallStartedAtMs) && value.sendCallStartedAtMs >= 0) {
+          event.sendCallStartedAtMs = value.sendCallStartedAtMs;
+        }
         if (typeof value.heroSelection === "boolean") event.heroSelection = value.heroSelection;
         if (typeof value.roomId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value.roomId)) {
           event.roomId = value.roomId.toLowerCase();
@@ -192,7 +195,7 @@ export function summarizeLocalC07FailureTimings(events, trace) {
     return left.flatMap((a, index) => candidates[index].length === 1 && uses.get(candidates[index][0]) === 1
       ? [[a, candidates[index][0]]] : []);
   };
-  const sendStarts = stage("queue_send_start"), send = stage("queue_send_end");
+  const sendStarts = stage("queue_send_start"), sendCalls = stage("queue_send_call"), send = stage("queue_send_end");
   const receive = stage("queue_receive"), claims = stage("claim");
   const starts = stage("dispatch_start"), ends = stage("dispatch_end"), consumed = stage("work_consumed");
   const next = stage("next_schedule"), successors = stage("successor_schedule");
@@ -242,6 +245,8 @@ export function summarizeLocalC07FailureTimings(events, trace) {
   let invalidReady = 0, missingStages = 0, inconsistentStages = 0;
   let missingSendStart = 0, ambiguousSendStart = 0, inconsistentSendClock = 0;
   const sendStageSpans = { readyToSendStart: [], sendStartToSendEnd: [] };
+  let missingCallBoundary = 0, ambiguousCallBoundary = 0, inconsistentCallClock = 0;
+  const sendCallSpans = { attemptPossibleToCallStart: [], queueSendAwait: [] };
   const linkedStages = links.flatMap(([, schedule, dispatchStart]) => {
     const available = schedule.availableAtMs;
     if (!Number.isSafeInteger(available) || available < 0 || !Number.isSafeInteger(schedule.atMs)
@@ -283,6 +288,26 @@ export function summarizeLocalC07FailureTimings(events, trace) {
         sendStageSpans.sendStartToSendEnd.push([sentStart.atMs, sent.atMs]);
       }
     }
+    // The call event is emitted after the await. Match the exact attempt,
+    // never treating the earlier attempt-possible timestamp as RPC entry.
+    const attemptStarts = sendStarts.filter((event) => sameDecision(event, sent) && event.attempt === sent.attempt);
+    const calls = sendCalls.filter((event) => sameDecision(event, sent) && event.attempt === sent.attempt);
+    if (!Number.isSafeInteger(sent.attempt) || sent.attempt < 1 || attemptStarts.length === 0 || calls.length === 0) {
+      missingCallBoundary += 1;
+    } else if (attemptStarts.length !== 1 || calls.length !== 1) {
+      ambiguousCallBoundary += 1;
+    } else {
+      const possible = attemptStarts[0], call = calls[0], callStart = call.sendCallStartedAtMs;
+      if (possible.elapsedMs !== 0 || !Number.isSafeInteger(callStart) || !Number.isSafeInteger(call.elapsedMs)
+        || call.elapsedMs < 0 || !Number.isSafeInteger(call.atMs) || call.atMs !== sent.atMs
+        || callStart < possible.atMs || call.atMs - callStart !== call.elapsedMs
+        || sent.elapsedMs !== sent.atMs - possible.atMs) {
+        inconsistentCallClock += 1;
+      } else {
+        sendCallSpans.attemptPossibleToCallStart.push([possible.atMs, callStart]);
+        sendCallSpans.queueSendAwait.push([callStart, call.atMs]);
+      }
+    }
     const spans = { readyToSendEnd: [ready, sent.atMs], sendEndToReceive: [sent.atMs, received.atMs],
       receiveToClaimStart: [received.atMs, claimStart], claim: [claimStart, claim.atMs],
       claimEndToDispatch: [claim.atMs, dispatchStart.atMs] };
@@ -303,6 +328,13 @@ export function summarizeLocalC07FailureTimings(events, trace) {
       retainedObserverOverlapMs: Object.fromEntries(Object.entries(sendStageSpans).map(([name, spans]) =>
         [name, distribution(spans.map(([a, b]) => overlap(a, b)).filter((value) => value !== null))])),
       limits: "send_start_is_attempt_possible_not_rpc_entry; send_end_to_receive_includes_scheduling; clock_skew_unverified" },
+    sendCallStages: { complete: sendCallSpans.queueSendAwait.length, missingOrAmbiguousChain: missingStages,
+      missingCallBoundary, ambiguousCallBoundary, inconsistentCallClock,
+      durationMs: Object.fromEntries(Object.entries(sendCallSpans).map(([name, spans]) =>
+        [name, distribution(spans.map(([a, b]) => b - a))])),
+      retainedObserverOverlapMs: Object.fromEntries(Object.entries(sendCallSpans).map(([name, spans]) =>
+        [name, distribution(spans.map(([a, b]) => overlap(a, b)).filter((value) => value !== null))])),
+      limits: "local_test_only; actual_await_wall_time; missing_or_ambiguous_attempts_not_estimated" },
     entries: slowestLinkedStages.map((entry, index) => ({ rank: index + 1, ...entry })) };
   const d1Keys = ["d1RoundTrips", "d1ReadRoundTrips", "d1WriteRoundTrips", "d1BatchRoundTrips", "d1Statements"];
   const d1Delta = (a, b) => d1Keys.every((key) => Number.isSafeInteger(a[key])

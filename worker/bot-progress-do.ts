@@ -1047,12 +1047,13 @@ export class BotProgressAlarm {
   }
 
   private async emitRuntimeTiming(context: BotSchedulerDiagnosticContext, state: StoredBotProgress,
-    stage: BotRuntimeTimingStage, elapsedMs: number, attempt?: number, atMs = this.now()) {
+    stage: BotRuntimeTimingStage, elapsedMs: number, attempt?: number, atMs = this.now(), sendCallStartedAtMs?: number) {
     const decisionId = state.actionKey?.decisionId ?? state.ticketId;
     if (!decisionId) return;
     context.roomId = state.roomId;
     emitBotDiagnostic(context, { event: "bot_runtime_timing", roomCode: state.roomCode, decisionId, stage,
-      elapsedMs, atMs, ...(state.actionKey ? { dueAtMs: state.actionKey.dueAt } : {}),
+      elapsedMs, atMs, ...(sendCallStartedAtMs === undefined ? {} : { sendCallStartedAtMs }),
+      ...(state.actionKey ? { dueAtMs: state.actionKey.dueAt } : {}),
       ...(state.ticketId ? { ticketId: state.ticketId } : {}), generation: state.generation,
       attempt: attempt ?? Math.max(1, state.transportAttempts) });
     const issueProbe = state.actionKey?.issueProbe;
@@ -5280,6 +5281,7 @@ export class BotProgressAlarm {
     const attemptPossibleAt = snapshot.state.sendAttemptPossibleAt ?? this.now();
     let sendStartedAt = attemptPossibleAt;
     let sendEndedAt = sendStartedAt;
+    let sendCallStartedAt: number | null = null;
     try {
       const injectedFailures = this.env.WTK_TEST_CAPABILITIES === "1"
         ? await this.state.storage.get<number>(TEST_QUEUE_SEND_FAILURES_KEY) ?? 0
@@ -5305,11 +5307,19 @@ export class BotProgressAlarm {
       try { await this.emitRuntimeTiming(diagnostics, snapshot.state, "queue_send_start", 0,
         snapshot.state.transportAttempts, sendStartedAt); }
       catch { /* Delivery is independent of timing instrumentation. */ }
+      if (this.env.WTK_TEST_CAPABILITIES === "1") sendCallStartedAt = this.now();
       await this.env.BOT_CONTINUATIONS.send(snapshot.ticket);
       sendEndedAt = this.now();
     } catch (error) {
       sendEndedAt = this.now();
       sendOutcome = definiteQueueSendRejection(error) ? "rejected" : "unknown";
+    }
+    // The earlier start event marks when an attempt became possible. Record
+    // the actual Queue.send await only after it settles, including rejections.
+    if (this.env.WTK_TEST_CAPABILITIES === "1" && sendCallStartedAt !== null) {
+      try { await this.emitRuntimeTiming(diagnostics, snapshot.state, "queue_send_call", sendEndedAt - sendCallStartedAt,
+        attemptOrdinal, sendEndedAt, sendCallStartedAt); }
+      catch { /* Timing evidence cannot change the delivery decision. */ }
     }
     let updatedDelivery: StoredBotProgress | null = null;
     let receiptCurrentAttempt = false;
