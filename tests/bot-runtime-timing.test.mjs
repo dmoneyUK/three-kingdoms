@@ -23,6 +23,8 @@ test("C07 failure evidence links only unique ordered ticket stages for the three
       event("next_schedule", ready, decision, undefined, i + 1, { ...schedule, elapsedMs: 10 }),
       event("queue_send_start", ready + 4, decision, ticket, i + 2, { attempt: 1 }),
       ...(i === 1 ? [event("queue_send_start", ready + 5, decision, ticket, i + 2, { attempt: 2 })] : []),
+      event("queue_send_call", ready + 10, decision, ticket, i + 2,
+        { elapsedMs: 3, attempt: 1, sendCallStartedAtMs: ready + 7 }),
       event("queue_send_end", ready + 10, decision, ticket, i + 2, { elapsedMs: 6, attempt: 1 }),
       ...(i === 2 ? [event("queue_send_end", ready + 11, decision, ticket, i + 2, { elapsedMs: 7, attempt: 1 })] : []),
       ...(i === 3 ? [] : [event("queue_receive", ready + 30, ticket, ticket, i + 2)]),
@@ -57,6 +59,17 @@ test("C07 failure evidence links only unique ordered ticket stages for the three
   assert.equal(result.sendStages.durationMs.sendStartToSendEnd.p50Ms, 6);
   assert.equal(result.sendStages.retainedObserverOverlapMs.readyToSendStart.p50Ms, 2);
   assert.equal(result.sendStages.retainedObserverOverlapMs.sendStartToSendEnd.p50Ms, 4);
+  assert.equal(result.sendCallStages.complete, 2);
+  assert.equal(result.sendCallStages.durationMs.attemptPossibleToCallStart.p50Ms, 3);
+  assert.equal(result.sendCallStages.durationMs.queueSendAwait.p50Ms, 3);
+  const withoutCall = events.filter((event) => !(event.stage === "queue_send_call" && event.ticketId === "new-ticket-1"));
+  assert.equal(summarizeLocalC07FailureTimings(withoutCall, trace).linkedStageEvidence.sendCallStages.missingCallBoundary, 1);
+  const duplicateCall = events.find((event) => event.stage === "queue_send_call" && event.ticketId === "new-ticket-1");
+  assert.equal(summarizeLocalC07FailureTimings([...events, { ...duplicateCall, sendCallStartedAtMs: duplicateCall.sendCallStartedAtMs + 1,
+    elapsedMs: 2 }], trace).linkedStageEvidence.sendCallStages.ambiguousCallBoundary, 1);
+  const badCall = events.map((event) => event.stage === "queue_send_call" && event.ticketId === "new-ticket-1"
+    ? { ...event, elapsedMs: 2 } : event);
+  assert.equal(summarizeLocalC07FailureTimings(badCall, trace).linkedStageEvidence.sendCallStages.inconsistentCallClock, 1);
   const withoutStart = events.filter((event) => !(event.stage === "queue_send_start" && event.ticketId === "new-ticket-0"));
   assert.equal(summarizeLocalC07FailureTimings(withoutStart, trace).linkedStageEvidence.sendStages.missingSendStart, 1);
   const badElapsed = events.map((event) => event.stage === "queue_send_end" && event.ticketId === "new-ticket-0"
