@@ -7,7 +7,7 @@
 ## 最近交付
 
 - [#252](https://github.com/dmoneyUK/three-kingdoms/pull/252) 合入桃园结义/无懈可击付款来源的授权读取，Main CI/CD 成功。
-- [#256](https://github.com/dmoneyUK/three-kingdoms/pull/256) 合入潘凤斧自损未获救援后的败亡与下一活座；PR CI 通过，Main 的 [API 检查](https://github.com/dmoneyUK/three-kingdoms/actions/runs/53076099013) 既有流离用例失败，部署跳过。固定分不变。
+- [#256](https://github.com/dmoneyUK/three-kingdoms/pull/256) 合入潘凤斧自损未获救援后的败亡与下一活座；PR CI 通过，Main 的 [API 检查](https://github.com/dmoneyUK/three-kingdoms/actions/runs/53076099013) 既有流离断言失败及 C07/D64 自动推进超时，部署跳过。固定分不变。
 
 - [#251](https://github.com/dmoneyUK/three-kingdoms/pull/251) 合入潘凤斧非致死摸牌的授权私牌到达与恢复出牌，[Main CI/CD](https://github.com/dmoneyUK/three-kingdoms/actions/runs/53040387744) 成功。[#253](https://github.com/dmoneyUK/three-kingdoms/pull/253) 已补致濒死救援与恢复，其 Main CI 运行中。其他路径仍开放，固定分不变。
 

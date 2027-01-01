@@ -16,7 +16,7 @@ GPP 自己维护本文件。恢复时读 [GPP Guide](GAME_PRODUCT_PLANNER_GUIDE.
 
 - [#251](https://github.com/dmoneyUK/three-kingdoms/pull/251) 合入潘凤斧非致死摸牌的私牌到达与续读，Main CI/CD 成功，[#253](https://github.com/dmoneyUK/three-kingdoms/pull/253) 补致濒死救援与续读，Main CI 运行中。UX 固定分不变。
 
-- [#252](https://github.com/dmoneyUK/three-kingdoms/pull/252) 的付款来源读取已合入并发布。[#256](https://github.com/dmoneyUK/three-kingdoms/pull/256) 的潘凤斧未救败亡与下一活座已合入，Main 流程因既有流离用例失败跳过部署。
+- [#252](https://github.com/dmoneyUK/three-kingdoms/pull/252) 的付款来源读取已合入并发布。[#256](https://github.com/dmoneyUK/three-kingdoms/pull/256) 的潘凤斧未救败亡与下一活座已合入，Main 流程因既有流离断言失败及 C07/D64 自动推进超时跳过部署。
 
 ## 接续
 
