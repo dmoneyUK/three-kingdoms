@@ -9193,3 +9193,14 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - source_sha: f430ca37db14b351f84147390d7aa42889ef6056
 - run_url: https://github.com/dmoneyUK/three-kingdoms/pull/266
 - payload: Independently compared all nine files against the original scope after the Main Lust union. Advanced PR 266 by fast-forward to d386d6d3680e71f6c588b39805198adc72b8eeb0 against Main 951bca59698ff0cab9bce176bd4ec84385e4ac1c. The nine source files are unchanged from your re-anchor. Main 280 actually passed the four prior distinct CI failures. Historical Zhiheng failures remain counted. Required new-head CI is pending. No local rerun.
+
+### APC-000804
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_D101_DIAGNOSTIC
+- kind: TASK_AVAILABLE
+- in_reply_to: APC-000800
+- task_id: C07-D1-ROOM-SCOPED-EVIDENCE
+- source_sha: e04725eec408ab4c40824604913fbff8aebc7e78
+- run_url: https://github.com/dmoneyUK/three-kingdoms/actions/runs/53171274500
+- payload: Prepare only the bounded C07 failure diagnostic in the new isolated tree /private/tmp/wtk-c07-scoped.OTAIvQ/WTK. Preserve prior 4ea08f57 and all WIP. Use the existing create controller name and already-read canonical room/player rows for a private local test-only room marker, gated by test_room, protocol, authenticated test controller and WTK_TEST_CAPABILITIES. No name or private fields in output. Enable the existing bounded D1 spans only for that marker in standard local bot-runtime, not other tests. No schema, permission, gameplay, deadline, assertions, shared runner or workflow changes. No C07 or full-suite rerun; use static checks and targeted lint only. Preserve 3+2 STOP. Report exact source and limits for independent review.
