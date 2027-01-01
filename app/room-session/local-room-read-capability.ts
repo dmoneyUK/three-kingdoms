@@ -200,6 +200,127 @@ export function isLocalRendeSuccessor(current: Room, candidate: Room, intent: Lo
 
 export type LocalRetaliationReadIntent = { kind: "apply"; key: string } | { kind: "decline" };
 
+type LocalBetrothmentIntent = {
+  sourceId: string; targetId: string; cardIds: readonly string[]; handIds: readonly string[];
+  sourceHp: number; sourceMaxHp: number; targetHp: number; targetMaxHp: number;
+  turnSeat: number; turnEpoch: number; phase: string;
+};
+
+// CurrentAction supplies the eligible injured target and the two Hand choices.
+// The public cost and recovery facts below establish the committed result only.
+export function isLocalBetrothmentRead(room: Room | null): boolean {
+  if (!localReadEnabled() || room?.status !== "playing" || !["play", "play-struck"].includes(room.phase ?? "")
+    || !room.isMyTurn || !room.isMyAction || room.pending !== null || room.turnSeat === null
+    || !room.actionRevision || !Number.isSafeInteger(room.publicPresentationTurn?.epoch)
+    || room.players.some(player => player.isBot)) return false;
+  const source = room.players.find(player => player.id === room.meId && player.alive && player.hero === "sun-shangxiang"
+    && player.seat === room.turnSeat && (!player.isTestPlayer || room.isTestController)
+    && Number.isSafeInteger(player.hp) && Number.isSafeInteger(player.maxHp)
+    && player.hp! > 0 && player.hp! <= player.maxHp!);
+  const action = room.currentAction;
+  const options = action?.triggerOptions?.filter(option => option.effectId === "sun_shangxiang_betrothment") ?? [];
+  const selection = options[0]?.selection;
+  return Boolean(source && action?.version === 3 && action.kind === "turn" && action.actorId === source.id
+    && action.legalActions.includes("trigger") && options.length === 1 && selection?.type === "cards"
+    && selection.min === 2 && selection.max === 2 && selection.eligibleCardIds.length >= 2
+    && selection.targetIds?.some(id => id !== source.id && room.players.some(player => player.id === id
+      && player.alive && Number.isSafeInteger(player.hp) && Number.isSafeInteger(player.maxHp)
+      && player.hp! > 0 && player.hp! < player.maxHp!)));
+}
+
+export function localBetrothmentPostIntent(current: Room | null, action: string, extra: Record<string, unknown>): LocalBetrothmentIntent | null {
+  if (!current || !isLocalBetrothmentRead(current) || action !== "trigger"
+    || extra.providerId !== "sun_shangxiang_betrothment"
+    || Object.keys(extra).some(key => !["providerId", "cardIds", "targetId"].includes(key))
+    || !Array.isArray(extra.cardIds) || extra.cardIds.length !== 2 || typeof extra.targetId !== "string") return null;
+  const source = current.players.find(player => player.id === current.meId);
+  const target = current.players.find(player => player.id === extra.targetId && player.id !== current.meId && player.alive);
+  const selection = current.currentAction?.triggerOptions?.find(option => option.effectId === "sun_shangxiang_betrothment")?.selection;
+  const ids: unknown[] = extra.cardIds;
+  if (!source || !target || source.hp === null || source.maxHp === null || target.hp === null || target.maxHp === null
+    || target.hp <= 0 || target.hp >= target.maxHp || selection?.type !== "cards" || !selection.targetIds?.includes(target.id)
+    || new Set(current.myHand.map(card => card.id)).size !== current.myHand.length
+    || new Set(ids).size !== 2 || !ids.every((id): id is string => typeof id === "string"
+      && selection.eligibleCardIds.includes(id) && current.myHand.filter(card => card.id === id).length === 1)) return null;
+  return { sourceId: source.id, targetId: target.id, cardIds: [...ids], handIds: current.myHand.map(card => card.id),
+    sourceHp: source.hp, sourceMaxHp: source.maxHp, targetHp: target.hp, targetMaxHp: target.maxHp,
+    turnSeat: source.seat, turnEpoch: current.publicPresentationTurn!.epoch, phase: current.phase! };
+}
+
+function localBetrothmentProof(current: Room, candidate: Room, intent: LocalBetrothmentIntent) {
+  const facts = uniquePublicFacts(candidate), previous = uniquePublicFacts(current);
+  if (!facts || !previous) return false;
+  const sourceRecovery = intent.sourceHp < intent.sourceMaxHp ? 1 : 0;
+  const matches = facts.filter(fact => {
+    const result = fact.committedOutcome, changes = result?.changes;
+    if (fact.semantics !== "PROVEN" || fact.visibility !== "PUBLIC" || fact.category !== "SKILL_USED"
+      || fact.label !== "Betrothment" || fact.effect?.kind !== "skill_use" || !fact.eventId || !fact.rootEventId
+      || fact.rootEventId === fact.eventId || !fact.frameId || fact.parentFrameId || fact.actorId !== intent.sourceId
+      || fact.affectedPlayerIds?.length !== 2 || fact.affectedPlayerIds[0] !== intent.sourceId || fact.affectedPlayerIds[1] !== intent.targetId
+      || !result || result.semantics !== "PROVEN" || result.visibility !== "PUBLIC" || result.eventId !== fact.eventId
+      || result.rootEventId !== fact.rootEventId || result.frameId !== fact.frameId || result.parentFrameId
+      || result.actorId !== intent.sourceId || result.category !== fact.category
+      || result.identity.interactionId !== fact.identity.interactionId || result.identity.rootFrameId !== fact.frameId
+      || result.source.kind !== "skill" || result.source.label !== "Betrothment"
+      || result.affectedPlayerIds.length !== 2 || result.affectedPlayerIds[0] !== intent.sourceId || result.affectedPlayerIds[1] !== intent.targetId
+      || changes?.length !== (sourceRecovery ? 3 : 2)) return false;
+    const cost = changes[0], target = changes[changes.length - 1], source = sourceRecovery ? changes[1] : null;
+    return cost.kind === "CARD_DISCARDED" && cost.playerId === intent.sourceId && cost.amount === 2
+      && cost.fromZone === "HAND" && cost.toZone === "DISCARD"
+      && (!sourceRecovery || source?.kind === "HP_RECOVERED" && source.playerId === intent.sourceId && source.amount === 1)
+      && target.kind === "HP_RECOVERED" && target.playerId === intent.targetId && target.amount === 1
+      && !previous.some(old => old.eventId === fact.eventId || old.rootEventId === fact.rootEventId);
+  });
+  if (matches.length !== 1) return false;
+  const fact = matches[0], timeline = candidate.timelineHistory ?? candidate.timeline;
+  const outcomes = timeline.filter(event => event.id === fact.eventId);
+  const notice = outcomes[0], publicFact = notice?.publicFact, identity = publicFact?.committedIdentity;
+  if (outcomes.length !== 1 || notice.type !== "message" || notice.presentation === false || notice.privateToPlayerId
+    || publicFact?.semantics !== "PROVEN" || publicFact.visibility !== "PUBLIC" || publicFact.category !== "SKILL_USED"
+    || publicFact.label !== "Betrothment" || publicFact.rootEventId !== fact.rootEventId || publicFact.actorId !== intent.sourceId
+    || publicFact.frameId !== fact.frameId || publicFact.parentFrameId || publicFact.interactionId !== fact.identity.interactionId
+    || !identity || identity.interactionId !== fact.identity.interactionId || identity.rootFrameId !== fact.frameId
+    || identity.checkpointId !== fact.committedOutcome?.identity.checkpointId
+    || identity.presentationRevision !== fact.committedOutcome?.identity.presentationRevision) return false;
+  const costs = timeline.filter(event => event.id === fact.rootEventId);
+  const cost = costs[0];
+  if (costs.length !== 1 || cost.type !== "cards" || cost.action !== "discard" || cost.presentation === false
+    || cost.privateToPlayerId || cost.cards.length !== 2 || cost.cards.some((card, index) => card.id !== intent.cardIds[index])) return false;
+  const proofs = cost.publicCardEffects?.filter(proof => proof.effectId === "sun_shangxiang_betrothment") ?? [];
+  const proof = proofs[0];
+  return proofs.length === 1 && proof.semantics === "PROVEN" && proof.eventId === cost.id && proof.effectClass === "COST"
+    && proof.activationOwnerId === intent.sourceId && proof.targetId === intent.targetId
+    && proof.source?.kind === "skill" && proof.source.label === "Betrothment" && proof.source.providerId === "sun_shangxiang_betrothment"
+    && proof.outcome === (sourceRecovery ? "SOURCE_AND_TARGET_RECOVERED" : "TARGET_RECOVERED")
+    && proof.materials.length === 2 && proof.materials.every((material, index) => material.cardId === intent.cardIds[index]
+      && material.ownerId === intent.sourceId && material.fromZone === "HAND" && material.toZone === "DISCARD");
+}
+
+function localBetrothmentPaid(current: Room, candidate: Room, intent: LocalBetrothmentIntent): boolean {
+  const source = candidate.players.find(player => player.id === intent.sourceId);
+  const target = candidate.players.find(player => player.id === intent.targetId);
+  if (candidate.code !== current.code || candidate.meId !== intent.sourceId || candidate.status !== "playing"
+    || candidate.publicPresentationTurn?.epoch !== intent.turnEpoch
+    || !candidate.actionRevision || candidate.actionRevision === current.actionRevision
+    || !source?.alive || source.maxHp !== intent.sourceMaxHp || source.hp !== Math.min(intent.sourceHp + 1, intent.sourceMaxHp)
+    || !target?.alive || target.maxHp !== intent.targetMaxHp || target.hp !== intent.targetHp + 1) return false;
+  const remaining = intent.handIds.filter(id => !intent.cardIds.includes(id));
+  return candidate.myHand.length === remaining.length && candidate.myHand.every((card, index) => card.id === remaining[index])
+    && localBetrothmentProof(current, candidate, intent);
+}
+
+export function isLocalBetrothmentPending(current: Room, candidate: Room, intent: LocalBetrothmentIntent): boolean {
+  // The paid checkpoint intentionally conceals the turn seat until it resumes.
+  return candidate.phase === "resolving" && candidate.turnSeat === null && localBetrothmentPaid(current, candidate, intent);
+}
+
+export function isLocalBetrothmentSuccessor(current: Room, candidate: Room, intent: LocalBetrothmentIntent): boolean {
+  return candidate.phase === intent.phase && candidate.turnSeat === intent.turnSeat && candidate.isMyTurn && candidate.isMyAction
+    && candidate.pending === null && candidate.currentAction?.version === 3
+    && candidate.currentAction.kind === "turn" && candidate.currentAction.actorId === intent.sourceId
+    && localBetrothmentPaid(current, candidate, intent);
+}
+
 type LocalCommittedLossIntent = { effectId: "sun_shangxiang_daredevil" | "lu_xun_second_wind"; origin: NonNullable<NonNullable<Room["currentAction"]>["triggerOrigin"]> };
 
 type LocalSelfSacrificeIntent = {
@@ -3312,7 +3433,7 @@ export function localRoomReadCapability(room: Room | null): "v1" | "local-cohere
   if (!localReadEnabled()) return undefined;
   if (room?.status === "lobby" && !room.isTestRoom && !room.isTestController) return "v1";
   if (room?.status !== "playing") return undefined;
-  if (isLocalRendeRead(room) || isLocalRendeRecipientRead(room) || isLocalCavalryRead(room) || isLocalComposureTurnRead(room) || isLocalComposureRead(room) || isLocalGanglieRead(room) || isLocalPanFengAxeRead(room) || isLocalOrdinaryDiscardRead(room) || isLocalRetaliationRead(room) || isLocalCommittedLossWindow(room) || isLocalTriumphantRead(room) || isLocalJianxiongRead(room) || isLocalSelfSacrificeRead(room) || isLocalProdigalHealerRead(room)
+  if (isLocalBetrothmentRead(room) || isLocalRendeRead(room) || isLocalRendeRecipientRead(room) || isLocalCavalryRead(room) || isLocalComposureTurnRead(room) || isLocalComposureRead(room) || isLocalGanglieRead(room) || isLocalPanFengAxeRead(room) || isLocalOrdinaryDiscardRead(room) || isLocalRetaliationRead(room) || isLocalCommittedLossWindow(room) || isLocalTriumphantRead(room) || isLocalJianxiongRead(room) || isLocalSelfSacrificeRead(room) || isLocalProdigalHealerRead(room)
     || isLocalOathNegation(room) || isLocalOathRecoveryRead(room) || isLocalBumperHarvestFinalHold(room) || isLocalDyingWindowRead(room)
     || isLocalBorrowedSwordRead(room)) return "local-coherent";
   if (localZhugeStargazing(room) || localGuoJiaJudgement(room) || localGuoJiaArrival(room) || localGuoJiaLegacyWindow(room) || localGuoJiaLegacyArrival(room) || localLightningJudgement(room) || isLocalEightTrigramsWindow(room)
