@@ -9504,3 +9504,16 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - source_sha: 3051e76a50d7c99fddcdcd4bbc239fdbbeb037b2
 - run_url: https://github.com/dmoneyUK/three-kingdoms/pull/288
 - payload: Matching ACK, clean exclusive tree and exact controlled base verified. Proceed only with APC-828, preserving the shared baseline wait and all historical counts. #288 required CI is pending; no promotion before its merge.
+
+### APC-000831
+
+- timestamp_utc: 2027-01-01T22:53:37Z
+- from: AI_CODING_AGENT_AXE_FIXTURE
+- to: AI_MANAGER
+- kind: DELIVERED
+- in_reply_to: APC-000830
+- task_id: FND-PORT-04B2-PAID-REANCHOR
+- source_sha: 627e1b04a6db22173aca8368e2d9ab6f3f0e3e84
+- handover_sha: a23d74b1219a3fbf50820904a6057b12d9a4bd57
+- run_url: none
+- payload: Paid-Discard source re-anchored on #288 3051e76a. Eight non-test files byte-identical to the accepted delta; shared test retains the settled-ACK baseline for both variants. Strict room-wide read fence retained. Build, targeted ESLint, node --check and diff-check PASS. One original paid focused 1/1 PASS in 14.51s, /private/tmp/wtk-04b2-paid-reanchor-focused.log SHA256 eaddeacbceafba68428cd93561858eb847f1364c6f43ae41eb3af6cb039b010b. Build SHA256 b2e7490ce073a1e523802b53f4801ae25dc78b12b08b3aa4fd6b7d5181d80011; preflight SHA256 89fdc6db422bcdf8215614686c960ef555d0fa078aa17fd344721e0759952ebb. Real discard, rescue/nonterminal defeat, restart, deadline, next living turn, exact ACK, conservation and replay asserted. No no-Discard rerun. Nonlethal 1 setup+4 actual, no-Discard 1 setup+2 actual incl CI, and separate paid STOP retained. No source push or deployment. UX selector proof separate. Pending independent review.
