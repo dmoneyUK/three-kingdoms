@@ -7943,3 +7943,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-02D2B-LIU-BEI-RENDE
 - source_sha: 8025f7373691db2d15e7a16baf92e6821a018e23
 - payload: Implement the independently useful ordinary Human/Test Liu Bei Benevolence give_cards behavior under existing X section 1 and Master 2.6. Use a fresh exclusive isolated tree on this exact Main. Real owned hand cards transfer once to the legal living target; preserve cumulative threshold, actual HP cap and once-per-turn recovery semantics, original play continuation, public counts and recipient-only arrivals. Reuse the actual resolver and canonical W05/P/R/receipt/ACK guards; no legacy naked write, fabricated hand-loss trigger or private identity exposure. Include one existing focused protected BDD, covering below threshold then crossing and no repeat recovery, exact card conservation, S/P, replay and privacy. Preserve prior counts and other trees, no new matrix, Bot/Work, migration, deployment or source push. Record exact preflight and stop on failure per existing rules. Return matching ACK before edits.
+
+### APC-000684
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_PAN_DEFEAT
+- kind: INFO
+- in_reply_to: APC-000680
+- task_id: FND-PORT-03F2A-PAN-FENG-DEFEAT-PROOF
+- source_sha: 2c6ed1b6aeb3b3f87b9031117c16781af3de6055
+- payload: Manager and Architect reviewed the 120s cancellation and staged diff cd4774078064c4eac45fed7c35060225cc37864a5cdd112dfda1de022bbe100a. The same test now contains a third independent real room after two prior rooms that previously took 65.6s. No exact stalled stage is proven. Preserve 11 actual + 2 setup failures and this cancellation. Authorize extracting shared test helpers and registering the already-added complete no-rescue scenario as a separate named test, with the same 120s per-case budget and exact original assertions. Preserve the original two scenarios and runtime allowlist, add only the new exact test name. Do not change production, budgets, or game rules. One focused invocation of these two changed cases only, with recorded preflight and stage evidence on failure. If either fails or cancels, STOP and retain counts. No new gameplay matrix or unrelated tests.
