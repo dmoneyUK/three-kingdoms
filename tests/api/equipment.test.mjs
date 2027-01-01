@@ -3072,11 +3072,13 @@ registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Deflection pays real Equi
   assert.equal(discarded.every(c => protectedCardCount(game.roomId, c.id, "discard") === 1), true, "the exact excess is discarded");
   const draw = await requestOnce("draw", { code: game.code, token: game.tokensByPlayer.get(source.id) }, { drawEvidence: true });
   if (draw.status !== 200) {
-    const raw = draw.data?.localDrawExceptionEvidence;
+    const raw = draw.data?.localDrawExceptionEvidence ?? draw.data?.localDrawEvidence;
     const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
     const fixed = (v, values) => v == null ? null : values.includes(v) ? v : "other";
     const evidence = raw ? {
       stage: fixed(raw.stage, ["entry", "session", "draw_prepare", "draw_commit", "post_commit", "projection"]),
+      reason: fixed(raw.reason, ["namespace", "initial_snapshot", "initialize", "allocate", "before_write",
+        "apply_stale", "apply_blocked", "apply_outcome", "permit_tuple", "receipt", "reconcile", "cover_ack", "final_read", "planner", "exception"]),
       phase: fixed(raw.phase, ["heroes", "draw", "play", "play-struck", "discard", "response", "dying", "resolving"]),
       pendingKind: fixed(raw.pendingKind, ["response", "trigger", "dying", "shared_response_window", "negation_window", "canonical_paid_checkpoint", "turn_end_checkpoint"]),
       watermarks: raw.watermarks ? Object.fromEntries(["s", "p", "reserved", "sealed", "acked"].map(k => [k, count(raw.watermarks[k])])) : null,
