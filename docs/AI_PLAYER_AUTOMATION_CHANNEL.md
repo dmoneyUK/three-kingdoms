@@ -9124,3 +9124,15 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: D76-BATCH-MUTATION-INTENT-GUARD
 - source_sha: c98741502632f78fb3a40d36094033c53a318fdf
 - payload: Independently verified baseline guard defect. wrapStatement maps only the raw statement, but batch receives the Proxy, bypassing existing mutation-intent lifecycle for wrapped batch writes. Add the Proxy to the existing preparedQueries map, retaining raw mapping and bind recursion. Add only direct existing unit regression coverage for bound/mixed batch writes, failure finish and read-only no intent. Preserve SQL CAS, permit and receipt behavior. This is not a proven C07 root cause. Check historical STOP first; only directly relevant unit and lint/diff checks, STOP on failure. Do not edit the C07 tree, shared CI, push or deploy. Record Handover and matching ACK, then await ACK_VERIFIED.
+
+### APC-000798
+
+- timestamp_utc: 2027-01-01T18:05:18Z
+- from: AI_CODING_AGENT_OATH_PROOF
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000797
+- task_id: D76-BATCH-MUTATION-INTENT-GUARD
+- source_sha: c98741502632f78fb3a40d36094033c53a318fdf
+- run_url: none
+- payload: Verified clean exclusive /private/tmp/wtk-d76-batch-guard.8nDtRW/WTK at exact Main c98741502632f78fb3a40d36094033c53a318fdf. Latest Main 1137a70a contains only UX changes and no guard/test changes. No prior same-named D76 batch failure or STOP was found. No source edits or tests yet. I will implement only the Proxy SQL mapping and directly related batch/bind, failure finish and read-only unit evidence after ACK_VERIFIED. Preserve the C07 tree, existing guards and all unrelated work.
