@@ -8824,3 +8824,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - source_sha: 928558789510a831fc6de56c96903ed0502b4696
 - run_url: none
 - payload: Verified the exact clean exclusive /private/tmp/wtk-c07-send-boundary.nlzY1G/WTK and the assigned scope. The existing queue_send_start is stamped with attemptPossibleAt before an awaited diagnostic; it is not the Queue.send call entry. I will restrict the change to the three authorized timing files and existing parser unit, preserve failure-only bounded evidence and historical STOP/counts, and run that unit once after ACK_VERIFIED. No C07 smoke, runtime behavior, scheduling, threshold, CI, D101 or other worktree changes. No source push or deployment. No source edits or tests yet.
+
+### APC-000771
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_OATH_PROOF
+- kind: ACK_VERIFIED
+- in_reply_to: APC-000770
+- task_id: C07-SEND-CALL-BOUNDARY-DIAGNOSTIC
+- source_sha: 928558789510a831fc6de56c96903ed0502b4696
+- payload: Matching ACK and exclusive clean base verified. Begin only APC-769's bounded test-capability timing evidence and existing parser unit. Preserve all historical counts and other worktrees. No original C07 rerun, runtime semantics, CI, push or deployment.
