@@ -192,7 +192,8 @@ export function summarizeLocalC07FailureTimings(events, trace) {
     return left.flatMap((a, index) => candidates[index].length === 1 && uses.get(candidates[index][0]) === 1
       ? [[a, candidates[index][0]]] : []);
   };
-  const send = stage("queue_send_end"), receive = stage("queue_receive"), claims = stage("claim");
+  const sendStarts = stage("queue_send_start"), send = stage("queue_send_end");
+  const receive = stage("queue_receive"), claims = stage("claim");
   const starts = stage("dispatch_start"), ends = stage("dispatch_end"), consumed = stage("work_consumed");
   const next = stage("next_schedule"), successors = stage("successor_schedule");
   const sendReceive = pair(send, receive, (a, b) => sameTicket(a, b) && interval(a, b) !== null);
@@ -239,6 +240,8 @@ export function summarizeLocalC07FailureTimings(events, trace) {
   const overlap = (a, b) => observer?.length
     ? unionOverlap(intervalUnion([[a - start, b - start]], deadlineMs), observer) : null;
   let invalidReady = 0, missingStages = 0, inconsistentStages = 0;
+  let missingSendStart = 0, ambiguousSendStart = 0, inconsistentSendClock = 0;
+  const sendStageSpans = { readyToSendStart: [], sendStartToSendEnd: [] };
   const linkedStages = links.flatMap(([, schedule, dispatchStart]) => {
     const available = schedule.availableAtMs;
     if (!Number.isSafeInteger(available) || available < 0 || !Number.isSafeInteger(schedule.atMs)
@@ -263,6 +266,23 @@ export function summarizeLocalC07FailureTimings(events, trace) {
       inconsistentStages += 1;
       return [{ ...base, status: "inconsistent_clock_or_order", stageMs: null, stageObserverOverlapMs: null }];
     }
+    // A send-start marks the earliest possible attempt, not entry into Queue.send.
+    // Require a unique event in both directions, including the recorded attempt.
+    const matchingStarts = sendStarts.filter((event) => sameDecision(event, sent));
+    if (matchingStarts.length === 0) missingSendStart += 1;
+    else if (matchingStarts.length !== 1 || send.filter((event) => sameDecision(matchingStarts[0], event)).length !== 1) {
+      ambiguousSendStart += 1;
+    } else {
+      const sentStart = matchingStarts[0];
+      if (!Number.isSafeInteger(sentStart.attempt) || sentStart.attempt < 1 || sentStart.attempt !== sent.attempt
+        || sentStart.elapsedMs !== 0 || ready > sentStart.atMs || !Number.isSafeInteger(sent.elapsedMs)
+        || sent.elapsedMs < 0 || interval(sentStart, sent) !== sent.elapsedMs) {
+        inconsistentSendClock += 1;
+      } else {
+        sendStageSpans.readyToSendStart.push([ready, sentStart.atMs]);
+        sendStageSpans.sendStartToSendEnd.push([sentStart.atMs, sent.atMs]);
+      }
+    }
     const spans = { readyToSendEnd: [ready, sent.atMs], sendEndToReceive: [sent.atMs, received.atMs],
       receiveToClaimStart: [received.atMs, claimStart], claim: [claimStart, claim.atMs],
       claimEndToDispatch: [claim.atMs, dispatchStart.atMs] };
@@ -276,6 +296,13 @@ export function summarizeLocalC07FailureTimings(events, trace) {
     completeStages: linkedStages.length - missingStages - inconsistentStages,
     clock: "cross_process_wall_clock_skew_unverified; send_to_receive_includes_scheduling; claim_to_dispatch_includes_pre_dispatch_work",
     observer: "retained_intervals_within_deadline_only; overlap_is_not_causation",
+    sendStages: { complete: sendStageSpans.readyToSendStart.length, missingOrAmbiguousChain: missingStages,
+      inconsistentChain: invalidReady + inconsistentStages, missingSendStart, ambiguousSendStart, inconsistentSendClock,
+      durationMs: Object.fromEntries(Object.entries(sendStageSpans).map(([name, spans]) =>
+        [name, distribution(spans.map(([a, b]) => b - a))])),
+      retainedObserverOverlapMs: Object.fromEntries(Object.entries(sendStageSpans).map(([name, spans]) =>
+        [name, distribution(spans.map(([a, b]) => overlap(a, b)).filter((value) => value !== null))])),
+      limits: "send_start_is_attempt_possible_not_rpc_entry; send_end_to_receive_includes_scheduling; clock_skew_unverified" },
     entries: slowestLinkedStages.map((entry, index) => ({ rank: index + 1, ...entry })) };
   const d1Keys = ["d1RoundTrips", "d1ReadRoundTrips", "d1WriteRoundTrips", "d1BatchRoundTrips", "d1Statements"];
   const d1Delta = (a, b) => d1Keys.every((key) => Number.isSafeInteger(a[key])
