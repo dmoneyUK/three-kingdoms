@@ -596,6 +596,7 @@ function hasUncacheableProof(log: string | null): boolean {
     const entries: unknown = JSON.parse(log);
     return !Array.isArray(entries) || entries.some((entry) => typeof entry !== "string")
       || log.includes("canonicalPanFengDefeat")
+      || log.includes("canonicalOathSecondWindResult")
       || hasPrivateProofCandidate(entries);
   } catch {
     return true;
@@ -660,7 +661,8 @@ export async function readVersionedViewerProjection<
   let full = await readVersionedRoomFromMetadata(database, input, metadata);
   // This public proof needs the control and permit evidence from the same
   // fenced full batch. Re-read only a room that carries the candidate.
-  if (full.kind === "protected" && full.snapshot.room.log_json?.includes("canonicalPanFengDefeat")) {
+  if (full.kind === "protected" && (full.snapshot.room.log_json?.includes("canonicalPanFengDefeat")
+    || full.snapshot.room.log_json?.includes("canonicalOathSecondWindResult"))) {
     full = await readVersionedRoomFromMetadata(database, input, metadata, { canonicalEvidence: true });
   }
   if (full.kind !== "protected") return full;
