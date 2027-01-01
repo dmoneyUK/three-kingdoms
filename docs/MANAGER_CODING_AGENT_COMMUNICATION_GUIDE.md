@@ -76,7 +76,9 @@ The Manager reviews the actual immutable source and evidence, then appends eithe
 - A pause for a specific review or reflection applies to that work. A later explicit Owner instruction to resume supersedes it for already authorized work. It does not expand material authority. The Manager confirms the current instruction and starts the next eligible action without waiting for GPP to relay it again.
 - Do not invent activity when an external decision or access is genuinely missing. The current owner identifies the exact blocker and decision-maker, escalates through the existing route and keeps other eligible work moving. Once a receiving owner is acting, the other party may wait for that result without polling.
 
-## 7. Minimal message examples
+## 7. Minimal message example
+
+`TASK_AVAILABLE` names the immutable specification; `ACK` replies to its message ID; `DELIVERED` replies to the same task with exact source and evidence. Use the fields in §2. A delivery remains pending independent review.
 
 ```markdown
 ### MSG-000041
@@ -89,32 +91,10 @@ The Manager reviews the actual immutable source and evidence, then appends eithe
 - `in_reply_to`: `none`
 - `source_sha`: `none`
 - `evidence_ref`: `none`
-- `payload`: This task is authorized under the linked specification. Read it and the current handover, then acknowledge this message before reporting the first milestone.
-
-### MSG-000042
-- `timestamp_utc`: 2026-01-01T12:02:00Z
-- `from`: `CODING_AGENT`
-- `to`: `MANAGER`
-- `kind`: `ACK`
-- `task_id`: `TASK-123`
-- `spec_ref`: https://example.invalid/project/spec/immutable-revision
-- `in_reply_to`: `MSG-000041`
-- `source_sha`: `none`
-- `evidence_ref`: `none`
-- `payload`: Received the task and specification. I will follow the stated scope and report delivery or a concrete blocker through this ledger.
-
-### MSG-000043
-- `timestamp_utc`: 2026-01-01T14:30:00Z
-- `from`: `CODING_AGENT`
-- `to`: `MANAGER`
-- `kind`: `DELIVERED`
-- `task_id`: `TASK-123`
-- `spec_ref`: https://example.invalid/project/spec/immutable-revision
-- `in_reply_to`: `MSG-000041`
-- `source_sha`: `0123456789abcdef0123456789abcdef01234567`
-- `evidence_ref`: https://example.invalid/project/ci/run/456
-- `payload`: Delivered for independent review. Handover: https://example.invalid/project/handover/immutable-revision . Status: PENDING_REVIEW. The listed CI and deployment evidence is tied to the source SHA above.
+- `payload`: Read the authorized specification and current handover; acknowledge this message.
 ```
+
+[Full ACK and delivery examples](https://github.com/dmoneyUK/three-kingdoms/blob/7f77e99cd33c1cc7426a1df6d1a7f4d36664260c/docs/MANAGER_CODING_AGENT_COMMUNICATION_GUIDE.md#7-minimal-message-examples).
 
 ## 8. Bounded multi-agent pilot extension — candidate
 
