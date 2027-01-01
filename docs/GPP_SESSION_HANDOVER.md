@@ -1,6 +1,6 @@
 # WTK GPP 会话交接
 
-**2027-01-01 02:52 UTC · Main `6a0719cf` · 计分表 R17**
+**2027-01-01 11:10 UTC · Main `93cd4fcb` · 计分表 R18**
 
 GPP 自己维护本文件。恢复时读 [GPP Guide](GAME_PRODUCT_PLANNER_GUIDE.md)、[状态](GAME_PRODUCT_PLANNER_STATUS.md)、[产品计分表](WTK_PRODUCT_DELIVERY_SCORECARD.md) 和 [Master](WTK_MASTER_ROADMAP.md)。集成按 [R7](../INTEGRATION_PLAN.md)，领域文件由各 Manager 维护。
 
@@ -20,11 +20,14 @@ GPP 自己维护本文件。恢复时读 [GPP Guide](GAME_PRODUCT_PLANNER_GUIDE.
 
 - [#258](https://github.com/dmoneyUK/three-kingdoms/pull/258) 已合入 C07 失败票据阶段证据，根因未证实，Main CI 运行中。
 
-- [#264](https://github.com/dmoneyUK/three-kingdoms/pull/264) 已合入潘凤斧未救败亡后的授权续读，Main CI/CD 成功，包含 #256 代码；原 #256 CI 失败仍保留。#252 的私有到牌因果绑定待 AI 继续处理。固定分不变。
+- [#264](https://github.com/dmoneyUK/three-kingdoms/pull/264) 已合入潘凤斧未救败亡后的授权续读，Main CI/CD 成功，包含 #256 代码；原 #256 CI 失败仍保留。#252 后续私有到牌因果已由 #267 交付，UX 接续其客户端。固定分不变。
+
+- [#255](https://github.com/dmoneyUK/three-kingdoms/pull/255)、[#257](https://github.com/dmoneyUK/three-kingdoms/pull/257)、[#259](https://github.com/dmoneyUK/three-kingdoms/pull/259)、[#263](https://github.com/dmoneyUK/three-kingdoms/pull/263)、[#267](https://github.com/dmoneyUK/three-kingdoms/pull/267) 已合入，#267 的 Main CI/CD 成功且包含此前源码。#267 已向 UX 交接。
+- [#269](https://github.com/dmoneyUK/three-kingdoms/pull/269) 修正八卦阵测试夹具，Main CI 运行中；#268 未合入。#270 的 C07 诊断仍由 AI 跟进。
 
 ## 接续
 
-- AI Manager 与 Architect 按 #243 的失败证据继续定位 C07，独立推进已授权的回合边界工作。UX 已合入 #213、#247、#251 的限定续读，已合入潘凤斧致濒死救援的限定续读，继续其他已有服务端证明的客户端行为。
+- AI Manager 与 Architect 按 #258/#270 的失败证据继续定位 C07，独立推进已授权的回合边界工作。UX 已合入 #213、#247、#251 的限定续读，已合入潘凤斧致濒死救援的限定续读，继续其他已有服务端证明的客户端行为。
 - Owner 已指示恢复工作。已向两位 Manager 和 Architect 发送恢复指令，要求核实 Agent 实际开工并保留各自当前 Handover；额度监控原任务已恢复 ACTIVE。2027-01-01 五小时窗口重置后已再次通知两位 Manager 接续。发送成功不等于开工确认，后续由 Manager 按领域负责，GPP 只处理真实跨域问题。
 - AI Manager 处理 #256 的 Main CI 失败；UX Manager 已收到 #252/#256 的精确交接，核对后继续可独立接入的范围。
 - PR 检查与独立开发并行。GPP 在实际合并、授权或依赖变化时核对固定场景，分别核实 Main 发布、启用和设备验收。日常细节留在领域交接。
