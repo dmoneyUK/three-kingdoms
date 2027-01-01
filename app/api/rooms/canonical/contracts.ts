@@ -568,6 +568,15 @@ export type CanonicalSelfSacrificeInput = Omit<CanonicalFanjianOpenInput, "kind"
   hp: number;
 };
 
+export type CanonicalProdigalHealerInput = Omit<CanonicalFanjianOpenInput, "kind" | "phase"> & {
+  kind: "w05_prodigal_healer";
+  phase: "resolving";
+  cardId: string;
+  handJson: string;
+  discardJson: string;
+  hp: number;
+};
+
 export type CanonicalW08WindowClaimInput = {
   kind: "w08_window_claim";
   windowId: string;
@@ -790,6 +799,7 @@ export type CanonicalOperationInput =
   | CanonicalFanjianOpenInput
   | CanonicalRendeInput
   | CanonicalSelfSacrificeInput
+  | CanonicalProdigalHealerInput
   | CanonicalW08WindowClaimInput
   | CanonicalW09WindowSettleInput
   | CanonicalHarvestStepInput
