@@ -201,6 +201,102 @@ export function isLocalRendeSuccessor(current: Room, candidate: Room, intent: Lo
 
 export type LocalRetaliationReadIntent = { kind: "apply"; key: string } | { kind: "decline" };
 
+// The no-equipment Dauntless branch commits its public cost and damage under
+// the same root. The subsequent turn can retire the presentation snapshot, so
+// bind the persisted, viewer-projected timeline facts themselves.
+type LocalDauntlessIntent = {
+  sourceId: string; targetId: string; targetHp: number; card: Room["myHand"][number];
+  hand: Room["myHand"]; turnSeat: number; turnEpoch: number; priorIds: ReadonlySet<string>;
+};
+
+export function isLocalDauntlessRead(room: Room | null): boolean {
+  if (!localReadEnabled() || room?.status !== "playing" || room.phase !== "response" || !room.isMyAction
+    || room.pending?.kind !== "trigger" || room.turnSeat === null || !room.actionRevision
+    || !Number.isSafeInteger(room.publicPresentationTurn?.epoch)
+    || room.players.some(player => player.isBot)) return false;
+  const source = room.players.find(player => player.id === room.meId && player.alive && player.hero === "yue-jin"
+    && (!player.isTestPlayer || room.isTestController));
+  const ending = room.players.find(player => player.seat === room.turnSeat && player.alive
+    && (!player.isTestPlayer || room.isTestController));
+  const action = room.currentAction, options = action?.triggerOptions;
+  const selection = options?.[0]?.selection;
+  return Boolean(source && ending && source.id !== ending.id && Number.isSafeInteger(ending.hp)
+    && ending.hp! > 1 && Array.isArray(ending.equipmentCards) && ending.equipmentCards.length === 0
+    && action?.version === 3 && action.kind === "trigger" && action.actorId === source.id
+    && action.triggerEvent === "turn_end" && action.legalActions.includes("trigger")
+    && options?.length === 1 && options[0].effectId === "yue_jin_dauntless"
+    && selection?.type === "cards" && selection.min === 1 && selection.max === 1
+    && selection.eligibleCardIds.some(id => room.myHand.some(card => card.id === id && cardDefinition(card.kind).category === "basic")));
+}
+
+export function localDauntlessPostIntent(current: Room, action: string, extra: Record<string, unknown>): LocalDauntlessIntent | null {
+  if (!isLocalDauntlessRead(current) || action !== "trigger" || extra.providerId !== "yue_jin_dauntless"
+    || Object.keys(extra).some(key => !["providerId", "cardId", "cardIds"].includes(key))
+    || "cardId" in extra && "cardIds" in extra) return null;
+  const ids = Array.isArray(extra.cardIds) ? extra.cardIds : [extra.cardId];
+  const selection = current.currentAction?.triggerOptions?.[0]?.selection;
+  const source = current.players.find(player => player.id === current.meId);
+  const target = current.players.find(player => player.seat === current.turnSeat);
+  if (!source || !target || target.hp === null || current.turnSeat === null || selection?.type !== "cards"
+    || ids.length !== 1 || typeof ids[0] !== "string" || !selection.eligibleCardIds.includes(ids[0])
+    || new Set(current.myHand.map(card => card.id)).size !== current.myHand.length) return null;
+  const cards = current.myHand.filter(card => card.id === ids[0]);
+  if (cards.length !== 1 || cardDefinition(cards[0].kind).category !== "basic") return null;
+  return { sourceId: source.id, targetId: target.id, targetHp: target.hp, card: cards[0],
+    hand: [...current.myHand], turnSeat: current.turnSeat, turnEpoch: current.publicPresentationTurn!.epoch,
+    priorIds: new Set((current.timelineHistory ?? current.timeline).map(event => event.id)) };
+}
+
+function localDauntlessPaid(current: Room, candidate: Room, intent: LocalDauntlessIntent): boolean {
+  if (candidate.code !== current.code || candidate.meId !== intent.sourceId || candidate.status !== "playing"
+    || !candidate.actionRevision || candidate.actionRevision === current.actionRevision) return false;
+  const target = candidate.players.find(player => player.id === intent.targetId && player.alive);
+  const remaining = intent.hand.filter(card => card.id !== intent.card.id);
+  const sameCard = (a: Room["myHand"][number], b: Room["myHand"][number]) =>
+    a.id === b.id && a.kind === b.kind && a.suit === b.suit && a.rank === b.rank;
+  if (!target || target.hp !== intent.targetHp - 1 || !Array.isArray(target.equipmentCards) || target.equipmentCards.length
+    || candidate.myHand.length !== remaining.length || !candidate.myHand.every((card, index) => sameCard(card, remaining[index]))) return false;
+  const timeline = candidate.timelineHistory ?? candidate.timeline;
+  const costs = timeline.filter(event => event.type === "cards" && !intent.priorIds.has(event.id)
+    && event.presentation !== false && !event.privateToPlayerId && event.action === "discard"
+    && event.cards.length === 1 && sameCard(event.cards[0], intent.card)
+    && event.publicCardEffects?.some(proof => proof.semantics === "PROVEN" && proof.eventId === event.id
+      && proof.effectId === "yue_jin_dauntless" && proof.effectClass === "COST"
+      && proof.activationOwnerId === intent.sourceId && proof.targetId === intent.targetId
+      && proof.source?.kind === "skill" && proof.source.label === "Dauntless" && proof.source.providerId === "yue_jin_dauntless"
+      && proof.outcome === "ACTIVATION_COST" && Array.isArray(proof.materials) && proof.materials.length === 1
+      && proof.materials[0].cardId === intent.card.id && proof.materials[0].ownerId === intent.sourceId
+      && proof.materials[0].fromZone === "HAND" && proof.materials[0].toZone === "DISCARD"));
+  if (costs.length !== 1 || timeline.filter(event => event.id === costs[0].id).length !== 1) return false;
+  const damages = timeline.filter(event => {
+    const fact = event.publicFact, identity = fact?.committedIdentity, outcome = fact?.committedOutcome;
+    const change = Array.isArray(outcome?.changes) ? outcome.changes[0] : null;
+    return event.type === "message" && !intent.priorIds.has(event.id) && event.presentation !== false && !event.privateToPlayerId
+      && fact?.semantics === "PROVEN" && fact.visibility === "PUBLIC" && fact.category === "DAMAGE_APPLIED"
+      && fact.rootEventId === costs[0].id && fact.actorId === intent.sourceId && fact.affectedPlayerIds?.length === 1
+      && fact.affectedPlayerIds[0] === intent.targetId && fact.label === "Dauntless" && fact.amount === 1
+      && fact.effect?.kind === "damage_applied" && !fact.parentFrameId && Boolean(fact.frameId)
+      && Boolean(identity?.interactionId && identity.interactionId === fact.interactionId && identity.rootFrameId === fact.frameId
+        && identity.checkpointId && Number.isSafeInteger(identity.presentationRevision))
+      && outcome?.source?.kind === "skill" && outcome.source.label === "Dauntless" && Array.isArray(outcome.changes) && outcome.changes.length === 1
+      && change?.kind === "DAMAGE_APPLIED" && change.playerId === intent.targetId && change.amount === 1;
+  });
+  return damages.length === 1 && timeline.filter(event => event.id === damages[0].id).length === 1;
+}
+
+export function isLocalDauntlessPending(current: Room, candidate: Room, intent: LocalDauntlessIntent): boolean {
+  // A turn-end checkpoint retains the ending seat in the room projection.
+  return candidate.phase === "resolving" && candidate.turnSeat === intent.turnSeat
+    && candidate.publicPresentationTurn?.epoch === intent.turnEpoch && localDauntlessPaid(current, candidate, intent);
+}
+
+export function isLocalDauntlessSuccessor(current: Room, candidate: Room, intent: LocalDauntlessIntent): boolean {
+  const next = candidate.players.find(player => player.alive && player.seat === candidate.turnSeat);
+  return candidate.phase === "draw" && candidate.pending === null && candidate.currentAction?.kind === "turn"
+    && Boolean(next && next.id !== intent.targetId && candidate.currentAction.actorId === next.id)
+    && candidate.publicPresentationTurn?.epoch === intent.turnEpoch + 1 && localDauntlessPaid(current, candidate, intent);
+}
+
 type LocalBetrothmentIntent = {
   sourceId: string; targetId: string; cardIds: readonly string[]; handIds: readonly string[];
   sourceHp: number; sourceMaxHp: number; targetHp: number; targetMaxHp: number;
