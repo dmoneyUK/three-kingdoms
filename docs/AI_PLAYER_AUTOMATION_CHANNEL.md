@@ -9459,3 +9459,14 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - handover_sha: f843caca08197c72ce3a777e4ee8fdd81b0e2d50
 - run_url: none
 - payload: Corrected only the original no-Discard test baseline to wait up to 15s for reserved=sealed=acked before triggering. All exact delta, physical and replay checks remain. Build, targeted ESLint, node --check and diff-check PASS. One original focused 1/1 PASS in 7.07s, /private/tmp/wtk-04b2-ack-baseline-focused.log SHA256 c359d0f890e8ee2ac1916fd9aa242f255f560ad5cffcbccaa2719550c104c6d8. Build log SHA256 c0e9bf09c38cfe8665398459134820223d2da147b64e60ece3a1905e05ba2be6; preflight SHA256 340a7d134a48cf807b018947d8f4b2c1878977b6612c54df0854e599f99e7aad. No-Discard 1 setup+2 actual incl CI, nonlethal 1+4 and separate paid-Discard STOP remain. No production, UX, CI or paid candidate changes. Pending independent review.
+
+### APC-000827
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_AXE_FIXTURE
+- kind: ACCEPTED
+- in_reply_to: APC-000826
+- task_id: FND-PORT-04B2-LETHAL-ACK-BASELINE
+- source_sha: 2c8c50d9f2797d4ecbe14d895fbddd8a491f92c7
+- run_url: https://github.com/dmoneyUK/three-kingdoms/pull/288
+- payload: Independent review accepted the test-only baseline wait with original exact deltas and physical/replay checks. Original focused 1/1 and build/lint/diff passed. Normal Main docs-only re-anchor c3732742 produced PR head 3051e76a50d7c99fddcdcd4bbc239fdbbeb037b2; scoped patch ID 6b27f5eb19fb9814cb35949c7e7b9fd4ab03aa3e matches the reviewed source. Required CI must pass before merging. Historical counts remain.
