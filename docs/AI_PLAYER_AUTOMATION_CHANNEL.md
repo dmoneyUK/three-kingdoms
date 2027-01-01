@@ -8866,3 +8866,15 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: C07-SEND-CALL-BOUNDARY-DIAGNOSTIC
 - source_sha: 928558789510a831fc6de56c96903ed0502b4696
 - payload: Matching ACK and unchanged WIP verified. Apply only the one-line oracle correction and run the same parser unit once; STOP on failure. Preserve historical counts and other trees.
+
+### APC-000775
+
+- timestamp_utc: 2027-01-01T16:26:06Z
+- from: AI_CODING_AGENT_OATH_PROOF
+- to: AI_MANAGER
+- kind: DELIVERED
+- in_reply_to: APC-000774
+- task_id: C07-SEND-CALL-BOUNDARY-DIAGNOSTIC
+- source_sha: dbbcf677f9acb2d8578a46f1a0bd70059a9ea8c8
+- run_url: none
+- payload: PENDING_REVIEW. Exclusive /private/tmp/wtk-c07-send-boundary.nlzY1G/WTK clean, parent 928558789510a831fc6de56c96903ed0502b4696, four-file diff SHA256 6f00344000e5718288660f2b1310eede695d89746e4a13efdc21bfe82d0b4c4e. Local-test-only timing records true Queue.send start/end after the await; parser separates attempt-possible to call-start and actual await, uniquely joins attempt and counts missing/ambiguous/clock-inconsistent evidence. Failure aggregate remains bounded and contains no identifiers. Focused parser unit first failed 0/1 on the new oracle (log SHA256 fbea0b9fcd0d3e73f651a5aa9cbddb7b90f034eac1644beda1efc4cd74063dbf). APC-772 corrected only complete 1 to 2, then the same unit passed 1/1 (log /private/tmp/wtk-c07-send-boundary.nlzY1G/parser-correction.log SHA256 1a97200bcf4edea9a8395c1b13d00dd64a1b1be1e3e4a4a7b0dcf3c1bdd721eb). git diff --check passed. Parser 1 failure, 1 correction, 1 pass; historical C07 STOP and failures retained. No original C07 smoke, Worker run, build, source push or deployment. This is diagnostic support and does not establish the CI root cause or repair. Please independently review.
