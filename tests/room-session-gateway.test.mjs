@@ -4086,7 +4086,7 @@ test("local Dauntless binds the physical Basic cost and rooted damage to the nex
       isTestController: true, isTestRoom: true, pending: { kind: "trigger" }, publicPresentationTurn: { epoch: 3, startPublicSequence: null },
       presentationSnapshot: { publicEventFacts: [] }, timeline: [], myHand: [card, kept],
       players: [{ id: "player-1", name: "Yue", hero: "yue-jin", seat: 1, alive: true, hp: 3, maxHp: 4, isTestPlayer: true, equipmentCards: [] },
-        { id: "player-2", name: "Ending", seat: 0, alive: true, hp: 3, maxHp: 4, equipmentCards: [] },
+        { id: "player-2", name: "Ending", seat: 0, alive: true, hp: 3, maxHp: 4, isHost: true, equipmentCards: [] },
         { id: "player-3", name: "Next", seat: 2, alive: true, hp: 4, maxHp: 4, equipmentCards: [] }],
       currentAction: { version: 3, kind: "trigger", actorId: "player-1", triggerEvent: "turn_end", legalActions: ["trigger", "decline_trigger"],
         triggerOptions: [{ effectId: extra.providerId, label: "Dauntless", selection: { type: "cards", min: 1, max: 1, eligibleCardIds: ["cost"] } }] } });
@@ -4122,8 +4122,9 @@ test("local Dauntless binds the physical Basic cost and rooted damage to the nex
     assert.equal(isLocalDauntlessRead(equipped), false);
     assert.notEqual(localRoomReadCapability(equipped), "local-coherent");
     let scope = null;
-    const h = v1Harness({ readCapability: candidate => candidate === undefined && !h.store.getSnapshot()
-      && h.gateway.view.viewerId === "player-1" ? "v1" : localRoomReadCapability(candidate ?? h.store.getSnapshot()),
+    const h = v1Harness({ readCapability: candidate => candidate === undefined
+      && h.gateway.view.viewerId === "player-1" && h.store.getSnapshot()?.meId !== "player-1"
+      ? "local-coherent" : localRoomReadCapability(candidate ?? h.store.getSnapshot()),
       isLocalComposureClockReady: view => Boolean(view.instance),
       isLocalDauntlessPostIntent: (current, action, payload) => Boolean(current && localDauntlessPostIntent(current, action, payload)),
       canRefreshLocalDauntlessFromPost: (current, view, action, payload) => {
@@ -4141,7 +4142,7 @@ test("local Dauntless binds the physical Basic cost and rooted damage to the nex
     });
     const host = { ...raw, meId: "player-2", myHand: [], isMyAction: false,
       currentAction: { version: 3, kind: "none", actorId: null, legalActions: [] } };
-    h.queue(json(raw), json(host));
+    h.queue(json(host));
     assert.equal((await h.gateway.restoreSavedSession()).meId, "player-2");
     h.queue(v1Response({ value: raw }));
     const selected = await h.gateway.refresh({ viewerId: "player-1", forceFresh: true });
