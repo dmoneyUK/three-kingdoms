@@ -1426,11 +1426,6 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     let refreshedStaleTimer = false;
 
     try {
-      // The generic target picker submits targetIds. Fanjian's existing
-      // active-skill command consumes one targetId.
-      const fanjianOpen = capture.instance && input.room && this.readMode(input.room) === "local-coherent"
-        ? this.localFanjianPostIntent?.(input.room, this.view, action, extra) : null;
-      if (fanjianOpen?.kind === "open") commandExtra = { providerId: "zhou_yu_fanjian", targetId: fanjianOpen.targetId };
       const body = {
         action,
         name: input.name,

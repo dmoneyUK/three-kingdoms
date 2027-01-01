@@ -3746,10 +3746,9 @@ export function isLocalFanjianRead(room: Room | null): boolean {
 export function localFanjianPostIntent(room: Room | null, action: string, extra: Record<string, unknown>): LocalFanjianReadIntent | null {
   const offer = localFanjianOffer(room);
   if (offer && action === "trigger" && extra.providerId === "zhou_yu_fanjian"
-    && Object.keys(extra).every(key => key === "providerId" || key === "targetIds")
-    && Array.isArray(extra.targetIds) && extra.targetIds.length === 1
-    && typeof extra.targetIds[0] === "string" && offer.targetIds.includes(extra.targetIds[0])) {
-    return { kind: "open", targetId: extra.targetIds[0] };
+    && Object.keys(extra).every(key => key === "providerId" || key === "targetId")
+    && typeof extra.targetId === "string" && offer.targetIds.includes(extra.targetId)) {
+    return { kind: "open", targetId: extra.targetId };
   }
   const window = localFanjianWindow(room);
   if (!room || !window || room.meId !== window.target.id || !room.isMyAction) return null;

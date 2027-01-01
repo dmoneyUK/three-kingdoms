@@ -4887,6 +4887,12 @@ test("local Fanjian binds the public outcome and recipient-only physical arrival
       { providerId: "zhou_yu_fanjian_choice", choice: "♥", cardKeys: ["hand:0"] });
     assert.deepEqual(targetIntent, { kind: "choose", choice: "♥", cardKey: "hand:0" });
     assert.equal(isLocalFanjianRead(offer), true);
+    assert.deepEqual(localFanjianPostIntent(offer, "trigger", { providerId: "zhou_yu_fanjian", targetId: "target" }),
+      { kind: "open", targetId: "target" });
+    assert.equal(localFanjianPostIntent(offer, "trigger", { providerId: "zhou_yu_fanjian", targetId: "other" }), null);
+    assert.equal(localFanjianPostIntent(offer, "trigger", { providerId: "zhou_yu_fanjian", targetIds: ["target"] }), null);
+    assert.equal(localFanjianPostIntent(offer, "trigger", { providerId: "zhou_yu_fanjian", targetId: "target", targetIds: ["target"] }), null);
+    assert.equal(localFanjianPostIntent(offer, "trigger", { providerId: "zhou_yu_fanjian", targetId: "target", choice: "♥" }), null);
     assert.equal(isLocalFanjianRead(sourceWindow), true);
     assert.equal(isLocalFanjianRead(targetWindow), true);
     assert.equal(isLocalFanjianSuccessor(offer, sourceWindow, { kind: "open", targetId: "target" }), true);
@@ -4923,7 +4929,7 @@ test("local Fanjian binds the public outcome and recipient-only physical arrival
       return v1Response({ value: sourceWindow });
     });
     assert.equal(await h.gateway.command({ action: "trigger", name: "Zhou", code: "ABCDE", room: h.store.getSnapshot(),
-      extra: { providerId: "zhou_yu_fanjian", targetIds: ["target"] } }), true);
+      extra: { providerId: "zhou_yu_fanjian", targetId: "target" } }), true);
     assert.equal(h.store.getSnapshot().actionRevision, "window");
     assert.equal(h.requests.find(request => request.method === "POST").body.targetId, "target");
     assert.equal(h.requests.find(request => request.method === "POST").body.targetIds, undefined);
