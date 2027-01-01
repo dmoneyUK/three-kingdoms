@@ -201,15 +201,76 @@ export function isLocalRendeSuccessor(current: Room, candidate: Room, intent: Lo
 
 export type LocalRetaliationReadIntent = { kind: "apply"; key: string } | { kind: "decline" };
 
-// The no-equipment Dauntless branch commits its public cost and damage under
-// the same root. The subsequent turn can retire the presentation snapshot, so
-// bind the persisted, viewer-projected timeline facts themselves.
-type LocalDauntlessIntent = {
+// The subsequent turn can retire the presentation snapshot. Bind the persisted
+// viewer-projected facts and the exact physical cards instead.
+type LocalDauntlessDamageIntent = {
+  kind: "damage";
   sourceId: string; targetId: string; targetHp: number; card: Room["myHand"][number];
   hand: Room["myHand"]; turnSeat: number; turnEpoch: number; priorIds: ReadonlySet<string>;
 };
+type LocalDauntlessEquipmentIntent = {
+  kind: "equipment"; origin: NonNullable<NonNullable<Room["currentAction"]>["turnEndCostOrigin"]>;
+  targetHp: number; card: Room["myHand"][number]; equipment: Room["myHand"]; hand: Room["myHand"];
+  turnSeat: number; turnEpoch: number; priorIds: ReadonlySet<string>;
+};
+type LocalDauntlessIntent = LocalDauntlessDamageIntent | LocalDauntlessEquipmentIntent;
+
+function sameDauntlessCard(a: Room["myHand"][number], b: Room["myHand"][number]) {
+  return a.id === b.id && a.kind === b.kind && a.suit === b.suit && a.rank === b.rank;
+}
+
+function dauntlessEquipmentCost(room: Room, origin: LocalDauntlessEquipmentIntent["origin"]) {
+  const timeline = room.timelineHistory ?? room.timeline;
+  const costs = timeline.filter(event => event.id === origin.originEventId);
+  const notices = timeline.filter(event => event.id === origin.triggerNoticeEventId);
+  if (costs.length !== 1 || notices.length !== 1) return false;
+  const cost = costs[0], notice = notices[0];
+  if (cost.type !== "cards" || cost.action !== "discard" || cost.presentation === false || cost.privateToPlayerId
+    || cost.resolutionId !== origin.rootResolutionId || cost.cards.length !== 1
+    || cardDefinition(cost.cards[0].kind).category !== "basic" || cost.publicCardEffects?.length !== 1
+    || notice.type !== "message" || notice.presentation === false || notice.privateToPlayerId
+    || notice.resolutionId !== origin.rootResolutionId) return false;
+  const proof = cost.publicCardEffects[0], material = proof?.materials?.[0];
+  return proof?.semantics === "PROVEN" && proof.eventId === origin.originEventId
+    && proof.effectId === "yue_jin_dauntless" && proof.effectClass === "COST"
+    && proof.activationOwnerId === origin.sourceId && proof.targetId === origin.targetId
+    && proof.outcome === "ACTIVATION_COST" && proof.source?.kind === "skill"
+    && proof.source.providerId === "yue_jin_dauntless" && proof.source.label === "Dauntless"
+    && (!proof.rootEventId || proof.rootEventId === origin.rootEventId)
+    && (!proof.rootResolutionId || proof.rootResolutionId === origin.rootResolutionId)
+    && Array.isArray(proof.materials) && proof.materials.length === 1 && material?.cardId === cost.cards[0].id
+    && material.ownerId === origin.sourceId && material.fromZone === "HAND" && material.toZone === "DISCARD";
+}
+
+function localDauntlessEquipmentWindow(room: Room | null) {
+  if (!localReadEnabled() || room?.status !== "playing" || room.phase !== "response" || !room.isMyAction
+    || room.pending?.kind !== "trigger" || room.turnSeat === null || !room.actionRevision
+    || !Number.isSafeInteger(room.publicPresentationTurn?.epoch) || room.players.some(player => player.isBot)) return null;
+  const action = room.currentAction, origin = action?.turnEndCostOrigin, options = action?.triggerOptions;
+  const selection = options?.[0]?.selection;
+  if (!origin || origin.semantics !== "PROVEN" || origin.effectId !== "yue_jin_dauntless"
+    || origin.targetId !== room.meId || origin.sourceId === origin.targetId || origin.rootEventId !== origin.originEventId
+    || !origin.rootResolutionId || !origin.triggerNoticeEventId || action?.version !== 3 || action.kind !== "trigger"
+    || action.actorId !== room.meId || action.triggerEvent !== "turn_end" || !action.legalActions.includes("trigger")
+    || action.presentation?.readyAfterEventId !== origin.triggerNoticeEventId || options?.length !== 1
+    || options[0].effectId !== "yue_jin_dauntless"
+    || selection?.type !== "target_cards" || selection.targetId !== room.meId || selection.min !== 1 || selection.max !== 1) return null;
+  const source = room.players.find(player => player.id === origin.sourceId && player.alive && player.hero === "yue-jin"
+    && (!player.isTestPlayer || room.isTestController));
+  const target = room.players.find(player => player.id === origin.targetId && player.alive && player.seat === room.turnSeat
+    && (!player.isTestPlayer || room.isTestController));
+  if (!source || !target || !Number.isSafeInteger(target.hp) || target.hp! <= 0 || !Array.isArray(target.equipmentCards)
+    || !target.equipmentCards.length || new Set(target.equipmentCards.map(card => card.id)).size !== target.equipmentCards.length
+    || new Set(room.myHand.map(card => card.id)).size !== room.myHand.length
+    || room.myHand.some(card => target.equipmentCards.some(equipped => equipped.id === card.id))
+    || new Set(selection.eligibleKeys).size !== selection.eligibleKeys.length
+    || selection.eligibleKeys.length !== target.equipmentCards.length
+    || !target.equipmentCards.every(card => selection.eligibleKeys.includes(card.id)) || !dauntlessEquipmentCost(room, origin)) return null;
+  return { origin, source, target, selection };
+}
 
 export function isLocalDauntlessRead(room: Room | null): boolean {
+  if (localDauntlessEquipmentWindow(room)) return true;
   if (!localReadEnabled() || room?.status !== "playing" || room.phase !== "response" || !room.isMyAction
     || room.pending?.kind !== "trigger" || room.turnSeat === null || !room.actionRevision
     || !Number.isSafeInteger(room.publicPresentationTurn?.epoch)
@@ -230,6 +291,19 @@ export function isLocalDauntlessRead(room: Room | null): boolean {
 }
 
 export function localDauntlessPostIntent(current: Room, action: string, extra: Record<string, unknown>): LocalDauntlessIntent | null {
+  const equipment = localDauntlessEquipmentWindow(current);
+  if (equipment) {
+    if (action !== "trigger" || extra.providerId !== "yue_jin_dauntless"
+      || Object.keys(extra).some(key => !["providerId", "cardKeys"].includes(key))
+      || !Array.isArray(extra.cardKeys) || extra.cardKeys.length !== 1
+      || typeof extra.cardKeys[0] !== "string" || !equipment.selection.eligibleKeys.includes(extra.cardKeys[0])) return null;
+    const selectedId = extra.cardKeys[0];
+    const cards = equipment.target.equipmentCards.filter(card => card.id === selectedId);
+    if (cards.length !== 1) return null;
+    return { kind: "equipment", origin: equipment.origin, targetHp: equipment.target.hp!, card: cards[0],
+      equipment: [...equipment.target.equipmentCards], hand: [...current.myHand], turnSeat: current.turnSeat!,
+      turnEpoch: current.publicPresentationTurn!.epoch, priorIds: new Set((current.timelineHistory ?? current.timeline).map(event => event.id)) };
+  }
   if (!isLocalDauntlessRead(current) || action !== "trigger" || extra.providerId !== "yue_jin_dauntless"
     || Object.keys(extra).some(key => !["providerId", "cardId", "cardIds"].includes(key))
     || "cardId" in extra && "cardIds" in extra) return null;
@@ -242,12 +316,12 @@ export function localDauntlessPostIntent(current: Room, action: string, extra: R
     || new Set(current.myHand.map(card => card.id)).size !== current.myHand.length) return null;
   const cards = current.myHand.filter(card => card.id === ids[0]);
   if (cards.length !== 1 || cardDefinition(cards[0].kind).category !== "basic") return null;
-  return { sourceId: source.id, targetId: target.id, targetHp: target.hp, card: cards[0],
+  return { kind: "damage", sourceId: source.id, targetId: target.id, targetHp: target.hp, card: cards[0],
     hand: [...current.myHand], turnSeat: current.turnSeat, turnEpoch: current.publicPresentationTurn!.epoch,
     priorIds: new Set((current.timelineHistory ?? current.timeline).map(event => event.id)) };
 }
 
-function localDauntlessPaid(current: Room, candidate: Room, intent: LocalDauntlessIntent): boolean {
+function localDauntlessPaid(current: Room, candidate: Room, intent: LocalDauntlessDamageIntent): boolean {
   if (candidate.code !== current.code || candidate.meId !== intent.sourceId || candidate.status !== "playing"
     || !candidate.actionRevision || candidate.actionRevision === current.actionRevision) return false;
   const target = candidate.players.find(player => player.id === intent.targetId && player.alive);
@@ -284,17 +358,62 @@ function localDauntlessPaid(current: Room, candidate: Room, intent: LocalDauntle
   return damages.length === 1 && timeline.filter(event => event.id === damages[0].id).length === 1;
 }
 
+function localDauntlessEquipmentPaid(current: Room, candidate: Room, intent: LocalDauntlessEquipmentIntent, waiting = false): boolean {
+  if (candidate.code !== current.code || candidate.meId !== intent.origin.targetId || candidate.status !== "playing"
+    || !candidate.actionRevision || candidate.actionRevision === current.actionRevision
+    || candidate.players.some(player => player.isBot)
+    || !dauntlessEquipmentCost(candidate, intent.origin)) return false;
+  const target = candidate.players.find(player => player.id === intent.origin.targetId && player.alive && player.seat === intent.turnSeat);
+  const source = candidate.players.find(player => player.id === intent.origin.sourceId && player.alive && player.hero === "yue-jin");
+  const remaining = intent.equipment.filter(card => card.id !== intent.card.id);
+  if (!source || !target || target.hp !== intent.targetHp || !Array.isArray(target.equipmentCards)
+    || target.equipmentCards.length !== remaining.length
+    || !remaining.every(card => target.equipmentCards.filter(held => sameDauntlessCard(held, card)).length === 1)
+    || candidate.myHand.length !== intent.hand.length
+    || !candidate.myHand.every((card, index) => sameDauntlessCard(card, intent.hand[index]))) return false;
+  const timeline = candidate.timelineHistory ?? candidate.timeline;
+  const candidates = timeline.filter(event => !intent.priorIds.has(event.id) && Array.isArray(event.publicCardEffects) && event.publicCardEffects.some(proof =>
+    proof?.effectId === "yue_jin_dauntless" && proof.effectClass === "EFFECT"
+    && proof.activationOwnerId === intent.origin.sourceId && proof.targetId === intent.origin.targetId));
+  if (candidates.length !== 1) return false;
+  const effects = candidates.filter(event => {
+    if (event.type !== "cards" || intent.priorIds.has(event.id) || event.action !== "discard"
+      || event.presentation === false || event.privateToPlayerId
+      || event.cards.length !== 1 || !sameDauntlessCard(event.cards[0], intent.card)
+      || event.publicCardEffects?.length !== 1) return false;
+    const proof = event.publicCardEffects[0], material = proof?.materials?.[0];
+    // Before the W13 ACK the server deliberately removes these links. This
+    // shape can hold the old view during resolving, never publish a result.
+    const linked = event.resolutionId === intent.origin.rootResolutionId
+      && proof?.activationEventId === intent.origin.originEventId
+      && proof.rootEventId === intent.origin.rootEventId && proof.rootResolutionId === intent.origin.rootResolutionId;
+    const awaitingAck = waiting && event.resolutionId === undefined && proof?.activationEventId === undefined
+      && proof?.rootEventId === undefined && proof?.rootResolutionId === undefined;
+    return proof?.semantics === "PROVEN" && proof.eventId === event.id && proof.effectId === "yue_jin_dauntless"
+      && proof.effectClass === "EFFECT" && (linked || awaitingAck)
+      && proof.activationOwnerId === intent.origin.sourceId && proof.targetId === intent.origin.targetId
+      && proof.outcome === "DAMAGE_PREVENTED" && proof.source?.kind === "skill"
+      && proof.source.providerId === "yue_jin_dauntless" && proof.source.label === "Dauntless"
+      && Array.isArray(proof.materials) && proof.materials.length === 1 && material?.cardId === intent.card.id
+      && material.ownerId === intent.origin.targetId && material.fromZone === "EQUIPMENT" && material.toZone === "DISCARD";
+  });
+  return effects.length === 1 && timeline.filter(event => event.id === effects[0].id).length === 1;
+}
+
 export function isLocalDauntlessPending(current: Room, candidate: Room, intent: LocalDauntlessIntent): boolean {
   // A turn-end checkpoint retains the ending seat in the room projection.
   return candidate.phase === "resolving" && candidate.turnSeat === intent.turnSeat
-    && candidate.publicPresentationTurn?.epoch === intent.turnEpoch && localDauntlessPaid(current, candidate, intent);
+    && candidate.publicPresentationTurn?.epoch === intent.turnEpoch
+    && (intent.kind === "equipment" ? localDauntlessEquipmentPaid(current, candidate, intent, true) : localDauntlessPaid(current, candidate, intent));
 }
 
 export function isLocalDauntlessSuccessor(current: Room, candidate: Room, intent: LocalDauntlessIntent): boolean {
   const next = candidate.players.find(player => player.alive && player.seat === candidate.turnSeat);
   return candidate.phase === "draw" && candidate.pending === null && candidate.currentAction?.kind === "turn"
-    && Boolean(next && next.id !== intent.targetId && candidate.currentAction.actorId === next.id)
-    && candidate.publicPresentationTurn?.epoch === intent.turnEpoch + 1 && localDauntlessPaid(current, candidate, intent);
+    && Boolean(next && next.id !== (intent.kind === "equipment" ? intent.origin.targetId : intent.targetId)
+      && candidate.currentAction.actorId === next.id)
+    && candidate.publicPresentationTurn?.epoch === intent.turnEpoch + 1
+    && (intent.kind === "equipment" ? localDauntlessEquipmentPaid(current, candidate, intent) : localDauntlessPaid(current, candidate, intent));
 }
 
 type LocalBetrothmentIntent = {

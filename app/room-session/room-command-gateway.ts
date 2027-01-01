@@ -2,8 +2,33 @@ import { resyncStaleResponseTimer } from "../../game/game-screen-recovery";
 import { RoomGetError, RoomPollRecovery } from "../../game/room-poll-recovery";
 import { normalizeRoomData } from "../../game/room-safety.js";
 import { parsePublicPanFengDefeat } from "../../game/pan-feng-defeat";
+import type { TurnEndCostOrigin } from "../../game/pending";
 import { estimateRoomClock, sampleRoomClock, type RoomClockSnapshot } from "./room-clock";
 import { interpretRoomReadResponse, type AcceptedRoomReadBody, type RoomReadResponseContext, type RoomReadScope } from "./room-read-response";
+
+// The general room normalizer predates this viewer-only W13 proof. Preserve
+// only its declared fields, bound to the normalized action and its barrier.
+function readDauntlessCostOrigin(raw: unknown, action: {
+  version?: number; kind?: string; actorId?: string | null; triggerEvent?: string;
+  legalActions?: readonly string[]; presentation?: { readyAfterEventId?: string | null } | null;
+} | null, viewerId: string): TurnEndCostOrigin | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || !action) return null;
+  const origin = raw as Record<string, unknown>;
+  const keys = ["semantics", "effectId", "originEventId", "rootEventId", "rootResolutionId",
+    "triggerNoticeEventId", "sourceId", "targetId"];
+  const id = (value: unknown): value is string => typeof value === "string" && value.length > 0;
+  if (Object.keys(origin).length !== keys.length || !keys.every(key => Object.hasOwn(origin, key))
+    || origin.semantics !== "PROVEN" || origin.effectId !== "yue_jin_dauntless"
+    || !id(origin.originEventId) || origin.rootEventId !== origin.originEventId
+    || !id(origin.rootResolutionId) || !id(origin.triggerNoticeEventId)
+    || new Set([origin.originEventId, origin.rootResolutionId, origin.triggerNoticeEventId]).size !== 3
+    || !id(origin.sourceId) || !id(origin.targetId) || origin.sourceId === origin.targetId
+    || origin.targetId !== viewerId || action.version !== 3 || action.kind !== "trigger"
+    || action.actorId !== viewerId || action.triggerEvent !== "turn_end"
+    || !action.legalActions?.includes("trigger")
+    || action.presentation?.readyAfterEventId !== origin.triggerNoticeEventId) return null;
+  return origin as TurnEndCostOrigin;
+}
 
 export type RoomSessionView = Readonly<{
   roomCode: string;
@@ -369,8 +394,16 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.fetcher = options.fetcher ?? ((input, init) => globalThis.fetch(input, init));
     this.normalize = options.normalize ?? ((value, serverNowHeader) => {
       const room = normalizeRoomData(value, serverNowHeader);
-      if (!room || !("publicPanFengDefeat" in room)) return room as TRoom | null;
-      return { ...room, publicPanFengDefeat: parsePublicPanFengDefeat(room.publicPanFengDefeat) } as TRoom;
+      if (!room) return null;
+      const rawAction = value && typeof value === "object" && "currentAction" in value
+        ? value.currentAction : null;
+      const rawOrigin = rawAction && typeof rawAction === "object" && "turnEndCostOrigin" in rawAction
+        ? rawAction.turnEndCostOrigin : null;
+      const origin = readDauntlessCostOrigin(rawOrigin, room.currentAction, room.meId);
+      return { ...room,
+        ...("publicPanFengDefeat" in room ? { publicPanFengDefeat: parsePublicPanFengDefeat(room.publicPanFengDefeat) } : {}),
+        ...(origin && room.currentAction ? { currentAction: { ...room.currentAction, turnEndCostOrigin: origin } } : {}),
+      } as TRoom;
     });
     this.callbacks = options.callbacks ?? {};
     this.storage = options.storage ?? (() => typeof window === "undefined" ? null : window.localStorage);
