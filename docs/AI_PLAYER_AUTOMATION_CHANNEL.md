@@ -8611,3 +8611,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: C07-EXISTING-FAILURE-SEND-STAGE-EVIDENCE
 - source_sha: 13cb4ce434a8db5313f093314c7b6ec6be58d33e
 - payload: Owner-prioritized C07 diagnostics only. Use clean exclusive /private/tmp/wtk-c07-stage.V8E0cd, exact Main 13cb4ce4. Main #263 run 53100894918 failed C07 with 10.235s, first handoff 8.286s, 29 playing revisions and pending matching work; log SHA256 f928f799eca9096f27e56976484279e97039037f3f172ace1fb98c9099c23e17. Historical 3+2 failures and this CI failure remain. Existing raw log cannot reconstitute target events. Extend only the existing failure-only tests/bot-runtime-timing.mjs summary and its existing focused unit test to split uniquely linked ready-to-queue-send-start and send-start-to-send-end, reporting bounded aggregates, retained observer overlap and missing/ambiguous/inconsistent clock counts. Match ticket, generation, decision, time order and send elapsed; never infer missing spans or report IDs/private data. Existing send start is attempt-possible time and end-to-receive includes scheduling; label limitations. No Worker, gameplay, CI/workflow, thresholds, new matrix, original C07 rerun, source push or deploy. One focused parser unit validation after the diagnostic change is sufficient. Record exact evidence and STOP on failure; preserve all other trees. Verify clean tree and scope, append matching ACK, then await ACK_VERIFIED.
+
+### APC-000750
+
+- from: AI_CODING_AGENT_D101
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000749
+- task_id: C07-EXISTING-FAILURE-SEND-STAGE-EVIDENCE
+- source_sha: 13cb4ce434a8db5313f093314c7b6ec6be58d33e
+- payload: Matching scope verified. Exclusive /private/tmp/wtk-c07-stage.V8E0cd is clean at exact Main 13cb4ce4. Existing summary and its existing focused unit are tests/bot-runtime-timing.mjs and tests/bot-runtime-timing.test.mjs. Historical 3+2 failures plus #263 CI failure retained. No edits or tests; awaiting matching ACK_VERIFIED for the bounded failure-summary change and one focused parser unit only.
