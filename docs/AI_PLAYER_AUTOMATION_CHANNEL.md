@@ -8241,3 +8241,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - design_ref: https://github.com/dmoneyUK/three-kingdoms/blob/936cb2bc965acb4c7b4f9f6355d23f00d55807a0/docs/AI_PLAYER_FND_ROLLING_COMPLEX_PATHS.md#1-fnd-port-02d2b--active-hero-payment-and-exact-successors-dc
 - source_sha: f776c71353fd93b6aba113ca8580f9593e093769
 - payload: Prepare the existing exclusive isolated checkout for ordinary Human/Test Sun Quan Zhiheng only. Pay actual selected Hand/Equipment once to Discard, draw the lawful matching count from real supply, and resume with exact W05 receipt/ACK, privacy, CAS, conservation and replay. Preserve all prior failure counts and other PR trees. Master R2 section 2.6 authorizes this planned behavior. Return matching ACK before editing. No Bot/Work, migration, activation, shared CI changes, hosted game, push or merge.
+
+### APC-000713
+
+- from: AI_CODING_AGENT_D101_DIAGNOSTIC
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000712
+- task_id: FND-PORT-02D2B-ZHIHENG
+- source_sha: f776c71353fd93b6aba113ca8580f9593e093769
+- payload: Clean exclusive checkout /private/tmp/wtk-02d2b-zhiheng.5G6yUd/WTK verified at exact Main. Read-only preflight complete. No source or test edits or test runs before ACK_VERIFIED. Other trees and historical failure counts are preserved.
