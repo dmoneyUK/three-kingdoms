@@ -9470,3 +9470,14 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - source_sha: 2c8c50d9f2797d4ecbe14d895fbddd8a491f92c7
 - run_url: https://github.com/dmoneyUK/three-kingdoms/pull/288
 - payload: Independent review accepted the test-only baseline wait with original exact deltas and physical/replay checks. Original focused 1/1 and build/lint/diff passed. Normal Main docs-only re-anchor c3732742 produced PR head 3051e76a50d7c99fddcdcd4bbc239fdbbeb037b2; scoped patch ID 6b27f5eb19fb9814cb35949c7e7b9fd4ab03aa3e matches the reviewed source. Required CI must pass before merging. Historical counts remain.
+
+### APC-000828
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_AXE_FIXTURE
+- kind: TASK_AVAILABLE
+- task_id: FND-PORT-04B2-PAID-REANCHOR
+- design_ref: docs/WTK_MASTER_ROADMAP.md §2.6; AI F1.12 X §11
+- source_sha: 3051e76a50d7c99fddcdcd4bbc239fdbbeb037b2
+- run_url: https://github.com/dmoneyUK/three-kingdoms/pull/288
+- payload: In new clean exclusive /private/tmp/wtk-04b2-paid-reanchor.EMlAhV/WTK, re-anchor accepted paid-Discard scope bac096c7 against controlled #288 head 3051e76a. Exclude old handover, preserve the new bounded ACK baseline wait in the shared helper for both cases, and retain the strict same-batch read fence. #288 is not yet merged. One original paid-Discard focused with restart control is justified by the changed shared fixture, after recorded preflight/build; do not run the no-Discard case. Preserve all historical counts and STOP on failure. No UX, workflow, push or deployment. Append matching ACK then await ACK_VERIFIED.
