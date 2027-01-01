@@ -3678,6 +3678,46 @@ registerProtectedRuntimeTest("FND-PORT-03F2C protected Oath and Negation suspend
     assert.equal(restored.windowId, window.windowId, "the exact suspended window resumes");
     assert.equal(restored.continuation.rootEventId, window.continuation.rootEventId);
     assert.equal(restored.continuation.negated, window.continuation.negated);
+    const ownerAfter = await state(game.code, game.tokensByPlayer.get(lu.id), false, lu.id);
+    const observerAfter = await state(game.code, game.tokensByPlayer.get(next.id), false, next.id);
+    const result = ownerAfter.data.privateOathSecondWindResult;
+    assert.ok(result, "the acknowledged Second Wind choice exposes its private causal link to its owner");
+    assert.deepEqual({
+      semantics: result.semantics, viewerId: result.viewerId, paymentEventId: result.paymentEventId,
+      rootEventId: result.rootEventId, rootResolutionId: result.rootResolutionId,
+      interactionId: result.interactionId, frameId: result.frameId,
+      triggerNoticeEventId: result.triggerNoticeEventId, windowId: result.windowId,
+      openedAt: result.openedAt, deadline: result.deadline, turnSeat: result.turnSeat,
+      turnEpoch: result.turnEpoch, outcome: result.outcome,
+    }, {
+      semantics: "PROVEN", viewerId: lu.id, paymentEventId: paidEvents[0].id,
+      rootEventId: restored.continuation.rootEventId, rootResolutionId: restored.continuation.rootResolutionId,
+      interactionId: restored.continuation.causal.interactionId, frameId: restored.continuation.causal.frameId,
+      triggerNoticeEventId: trigger.readyAfterEventId, windowId: restored.windowId,
+      openedAt: restored.openedAt, deadline: restored.deadline,
+      turnSeat: Number(query(`SELECT turn_seat FROM rooms WHERE id=${quote(game.roomId)}`)),
+      turnEpoch: Number(query(`SELECT turn_epoch FROM rooms WHERE id=${quote(game.roomId)}`)),
+      outcome: mode === "Oath" ? "draw" : "decline",
+    }, "the private result binds the actual payment, notice and restored window");
+    assert.equal(result.deadline - result.openedAt, 8000);
+    const records = room(game.roomId, "log_json").flatMap(line => {
+      const prefix = ["@card:", "@event:"].find(p => line.startsWith(p));
+      return prefix ? [JSON.parse(line.slice(prefix.length))] : [];
+    });
+    assert.equal(records.filter(event => event.id === result.resultEventId).length, 1, "one actual choice notice");
+    if (mode === "Oath") {
+      const transfer = records.find(event => event.id === result.transferEventId);
+      assert.equal(transfer?.privateToPlayerId, lu.id);
+      assert.equal(transfer?.card?.id, top.id);
+      assert.deepEqual([transfer?.privateHandTransfer?.rootEventId, transfer?.privateHandTransfer?.rootResolutionId,
+        transfer?.privateHandTransfer?.interactionId, transfer?.privateHandTransfer?.frameId],
+      [result.rootEventId, result.rootResolutionId, result.interactionId, result.frameId], "the private arrival binds the same root");
+    } else assert.equal(result.transferEventId, undefined, "decline does not claim a private arrival");
+    assert.equal(observerAfter.data.privateOathSecondWindResult, undefined, "the result is private to the owner");
+    for (const view of [ownerAfter, observerAfter]) {
+      assert.ok(!JSON.stringify(view.data.timeline).includes("canonicalOathSecondWindResult"),
+        "the server-only receipt is never projected in the timeline");
+    }
     assert.equal(hand(lu.id).length, mode === "Oath" ? 1 : 0);
     if (mode === "Oath") assert.equal(hand(lu.id)[0].id, top.id, "Second Wind draws the real top card");
     assert.equal(protectedCardCount(game.roomId, last[0].id, "discard"), 1);
@@ -3688,6 +3728,8 @@ registerProtectedRuntimeTest("FND-PORT-03F2C protected Oath and Negation suspend
     await passWindow(game, restored, rows);
     await waitPending(game, pending => pending === null, "the restored Oath window");
     const final = await settled(game);
+    const ownerFinal = await state(game.code, game.tokensByPlayer.get(lu.id), false, lu.id);
+    assert.equal(ownerFinal.data.privateOathSecondWindResult, undefined, "a finished window no longer exposes the result");
     assert.ok(final.every((n, i) => n >= after[i]), "the original window settles through acknowledged writes");
     const finalInventory = JSON.parse(query(`SELECT json_group_array(card_id) FROM (
       SELECT json_extract(c.value,'$.id') AS card_id FROM rooms r, json_each(r.deck_json) c WHERE r.id=${quote(game.roomId)}
