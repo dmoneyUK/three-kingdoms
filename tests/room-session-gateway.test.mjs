@@ -4107,6 +4107,7 @@ test("local Dauntless binds the physical Basic cost and rooted damage to the nex
     const before = normalizeRoomData(raw), pending = normalizeRoomData(paid), successor = normalizeRoomData(done);
     const intent = localDauntlessPostIntent(before, "trigger", extra);
     assert.equal(isLocalDauntlessRead(before), true);
+    assert.equal(localRoomReadCapability(before), "local-coherent");
     assert.equal(isLocalDauntlessRead({ ...before, isTestRoom: false }), true);
     assert.ok(intent);
     assert.equal(localDauntlessPostIntent(before, "trigger", { ...extra, cardIds: ["cost"] }), null);
@@ -4116,8 +4117,10 @@ test("local Dauntless binds the physical Basic cost and rooted damage to the nex
     assert.equal(isLocalDauntlessSuccessor(before, { ...successor, myHand: [card] }, intent), false);
     assert.equal(isLocalDauntlessSuccessor(before, { ...successor, timelineHistory: [cost,
       { ...damage, publicFact: { ...damage.publicFact, rootEventId: "other" } }] }, intent), false);
-    assert.equal(isLocalDauntlessRead({ ...before, players: before.players.map(player =>
-      player.id === "player-2" ? { ...player, equipmentCards: [card] } : player) }), false);
+    const equipped = { ...before, players: before.players.map(player =>
+      player.id === "player-2" ? { ...player, equipmentCards: [card] } : player) };
+    assert.equal(isLocalDauntlessRead(equipped), false);
+    assert.notEqual(localRoomReadCapability(equipped), "local-coherent");
     let scope = null;
     const h = v1Harness({ readCapability: candidate => candidate === undefined && !h.store.getSnapshot()
       && h.gateway.view.viewerId === "player-1" ? "v1" : localRoomReadCapability(candidate ?? h.store.getSnapshot()),
