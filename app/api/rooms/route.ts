@@ -5767,11 +5767,11 @@ export function buildCanonicalFanjianOpen(snapshot: CanonicalSnapshot, actorId: 
 }
 
 /** The ordinary Triumphant path requires the actual, unconverted public Attack. */
-function canonicalTriumphantRoot(log: string[], continuation: {
+function canonicalPhysicalAttackRoot(log: string[], continuation: {
   rootEventId?: string; causal?: CausalContext; damageCards?: Card[]; physicalSuit?: Card["suit"];
-}, source: PlayerRow, target: PlayerRow) {
+}, source: PlayerRow, target: PlayerRow, requireRed = true) {
   const card = continuation.damageCards?.length === 1 ? continuation.damageCards[0] : null;
-  if (!card || card.kind !== "Attack" || !["♥", "♦"].includes(card.suit)
+  if (!card || card.kind !== "Attack" || requireRed && !["♥", "♦"].includes(card.suit)
     || continuation.physicalSuit !== card.suit || !publicIdentityFromCommittedRoot(log, continuation.rootEventId, continuation.causal)) return false;
   const roots = gameTimeline(log).filter(event => event.id === continuation.rootEventId);
   const root = roots.length === 1 ? roots[0] : null;
@@ -5852,7 +5852,7 @@ export function buildCanonicalPrivateChoice(snapshot: CanonicalSnapshot, step: C
     if (!source || c.resumePlayerId !== source.id || !["guo-jia", "simayi"].includes(actor.hero ?? "") && !triumphant) return null;
     if (card.kind !== "Attack" || discard.filter(item => item.id === card.id && sameOrderedCards([item], [card])).length !== 1)
       return null;
-    if (triumphant && !canonicalTriumphantRoot(log, c, source, actor)) return null;
+    if (triumphant && !canonicalPhysicalAttackRoot(log, c, source, actor)) return null;
     if (damageTriggerOptions(source, actor).length) return null;
     const amount = resolveDamageModifiers({ sourceId: source.id, sourceHero: source.hero, cause: "attack", baseAmount: 1,
       turnState: parse<KingSkillState>(room.skill_state_json, {}) });
@@ -6088,6 +6088,54 @@ export function buildCanonicalPrivateChoice(snapshot: CanonicalSnapshot, step: C
     if (phase === "response" && !nextPending || phase !== "response" && nextPending
       || !["play", "play-struck", "discard", "draw", "response"].includes(phase)) return null;
     envelope = nextPending ? room.causal_envelope_json : null;
+  } else if (step === "jianxiong_apply" || step === "jianxiong_decline") {
+    const trigger = asTriggerPending(pending);
+    if (!trigger || trigger.event !== "damage_suffered" || trigger.continuation.kind !== "damage_suffered_event") return null;
+    const c = trigger.continuation;
+    const source = players.find(p => p.id === c.sourceId && p.alive === 1 && p.seat === room.turn_seat);
+    const card = c.damageCards?.length === 1 ? c.damageCards[0] : null;
+    if (!source || actor.hero !== "cao-cao" || c.targetId !== actor.id || source.id === actor.id || c.resumePlayerId !== source.id
+      || c.origin !== "card" || c.damageCause !== "attack" || c.amount !== 1 || (c.damagePointIndex ?? 0) !== 0
+      || (c.damagePointCount ?? 1) !== 1 || c.stage !== "reaction" || c.resumeGroup || c.resumeDamageSuffered
+      || c.resumeTurnEnd || c.secondaryEffectId || !["play", "play-struck"].includes(c.resumePhase)
+      || !card || c.sequenceStartCardId !== card.id || !c.causal || !canonicalPhysicalAttackRoot(log, c, source, actor, false)) return null;
+    const damageFacts = gameTimeline(log).filter(event => {
+      const fact = record(event.publicFact), affected = fact?.affectedPlayerIds;
+      return event.presentation !== false && typeof event.privateToPlayerId !== "string" && fact?.category === "DAMAGE_APPLIED"
+        && fact.rootEventId === c.rootEventId && fact.actorId === source.id && fact.amount === 1
+        && fact.interactionId === c.causal?.interactionId && fact.frameId === c.causal?.frameId
+        && Array.isArray(affected) && affected.length === 1 && affected[0] === actor.id;
+    });
+    const gain = takeDamageCardsForGain([card.id], discard, c, players, deck);
+    if (damageFacts.length !== 1 || !gain || !sameOrderedCards(gain.cards, [card]) || !discard.some(item => item.id === card.id)) return null;
+    const context = triggerContextFor(trigger, players, { ...room, last_activity_at: null });
+    const options = triggerOptionsFor(trigger, players, { ...room, last_activity_at: null });
+    if (!context || options.length !== 1 || options[0]?.effectId !== "cao_cao_jianxiong") return null;
+    let updated = players;
+    if (step === "jianxiong_apply") {
+      const execution = resolveTriggeredEffect("cao_cao_jianxiong", context, {});
+      if (execution?.outcome.kind !== "gain_damage_cards" || execution.outcome.targetId !== actor.id
+        || !sameOrderedCards(gain.cards, [card]) || execution.outcome.cardIds.length !== 1 || execution.outcome.cardIds[0] !== card.id) return null;
+      const fact = withCommittedPublicTriggerOutcome(publicTriggerFactFor(trigger, players, "cao_cao_jianxiong",
+        execution.outcome, parseCausalEnvelope(room.causal_envelope_json), { ...room, last_activity_at: null }), {
+        outcomeLabel: "obtained one damage card", changes: [{ kind: "CARD_GAINED", playerId: actor.id, amount: 1, fromZone: "DISCARD", toZone: "HAND" }],
+      });
+      if (!fact?.committedIdentity || !fact.committedOutcome) return null;
+      log = addTriggeredEffectNotice(log, actor.name, "Treachery", fact, eventId()).log;
+      log = addPrivateHandArrivalEvent(log, actor, card, { sourceZone: "damage_cards", sourcePlayerId: source.id,
+        ...(c.rootEventId ? { rootEventId: c.rootEventId } : {}), ...(c.resolutionId ? { rootResolutionId: c.resolutionId } : {}),
+        interactionId: c.causal.interactionId, frameId: c.causal.frameId }, { eventId: eventId(), committedAt: now });
+      note(`${actor.name} obtains one damage card with Treachery.`);
+      nextDiscard = gain.discard;
+      const handJson = JSON.stringify([...parse<Card[]>(actor.hand_json, []), card]);
+      changes.push({ playerId: actor.id, handJson, hp: actor.hp });
+      updated = players.map(p => p.id === actor.id ? { ...p, hand_json: handJson } : p);
+    } else note(`${actor.name} declines Treachery; play resumes.`);
+    const resumed = afterCanonicalPaidDamage({ ...room, last_activity_at: null },
+      { ...c, resolvedEffectIds: [...new Set([...(c.resolvedEffectIds ?? []), "cao_cao_jianxiong"])] },
+      updated, nextDeck, nextDiscard, log, eventId);
+    if (!resumed || resumed.pending || resumed.phase !== c.resumePhase) return null;
+    phase = resumed.phase; log = resumed.log; envelope = resumed.keepCausal ? room.causal_envelope_json : null;
   } else if (step === "triumphant_recover" || step === "triumphant_draw" || step === "triumphant_decline") {
     const trigger = asTriggerPending(pending);
     if (!trigger || trigger.event !== "damage_suffered" || trigger.continuation.kind !== "damage_suffered_event") return null;
@@ -6098,7 +6146,7 @@ export function buildCanonicalPrivateChoice(snapshot: CanonicalSnapshot, step: C
       || c.origin !== "card" || c.damageCause !== "attack" || c.amount !== 1 || (c.damagePointIndex ?? 0) !== 0
       || (c.damagePointCount ?? 1) !== 1 || c.stage !== "reaction" || c.resumeGroup || c.resumeDamageSuffered
       || c.resumeTurnEnd || c.secondaryEffectId || !["play", "play-struck"].includes(c.resumePhase)
-      || !canonicalTriumphantRoot(log, c, source, target)
+      || !canonicalPhysicalAttackRoot(log, c, source, target)
       || discard.filter(card => card.id === c.damageCards?.[0]?.id && sameOrderedCards([card], c.damageCards ?? [])).length !== 1) return null;
     const damageFacts = gameTimeline(log).filter(event => {
       const fact = record(event.publicFact);
@@ -9069,13 +9117,16 @@ export function buildCanonicalDying(snapshot: CanonicalSnapshot, command: DyingC
     const recoverable = damageCards.filter(card => discard.filter(c => c.id === card.id).length === 1).map(card => card.id);
     const postOptions = damageSufferedTriggerOptions(source, { ...target, hp }, amount, undefined, [], damageCards, [], "attack",
       attack.physicalSuit, skill, true, recoverable);
+    const jianxiong = !borrowed && !redirected && damageCards.length === 1 && !isDying(hp) && target.hero === "cao-cao"
+      && attack.sequenceStartCardId === card.id && canonicalPhysicalAttackRoot(log, attack, source, target, false)
+      && postOptions.length === 1 && postOptions[0]?.effectId === "cao_cao_jianxiong";
     const ganglie = !borrowed && damageCards.length === 1 && !isDying(hp) && target.hero === "xiahou-dun"
       && postOptions.length === 1 && postOptions[0]?.effectId === "xiahou_dun_ganglie";
     const panFeng = !borrowed && !redirected && damageCards.length === 1 && !isDying(hp)
       && source.hero === "pan-feng" && source.hp !== null && Number.isSafeInteger(source.hp) && source.hp > 0
       && postOptions.length === 1 && postOptions[0]?.effectId === "pan_feng_axe_of_insanity";
     if (panFeng && !attack.causal) return null;
-    if (amount !== 1 || damageTriggerOptions(source, target).length || postOptions.length && !ganglie && !panFeng) return null;
+    if (amount !== 1 || damageTriggerOptions(source, target).length || postOptions.length && !ganglie && !panFeng && !jianxiong) return null;
     const fact = publicFactFor(attack.causal, "DAMAGE_APPLIED", { rootEventId: root.rootEventId, actorId: source.id,
       affectedPlayerIds: [target.id], label: "Attack", amount, outcomeLabel: "lost 1 HP to damage",
       effect: { kind: "damage_applied" }, committedOutcome: { source: { kind: "damage", label: "Attack", cardKind: "Attack" },
@@ -9153,7 +9204,7 @@ export function buildCanonicalDying(snapshot: CanonicalSnapshot, command: DyingC
         }
       }
       if (!openedDying) { phase = attack.resumePhase!; pendingJson = null; causalJson = null; }
-    } else if (ganglie && attack.causal) {
+    } else if ((ganglie || jianxiong) && attack.causal) {
       const updated = rows.map(player => player.id === target.id ? { ...player, hp } : player);
       const damage: DamageSufferedTriggerContinuation = { kind: "damage_suffered_event", sourceId: source.id,
         targetId: target.id, amount, damagePointIndex: 0, damagePointCount: amount, resumePhase: attack.resumePhase!,
@@ -9169,7 +9220,7 @@ export function buildCanonicalDying(snapshot: CanonicalSnapshot, command: DyingC
       phase = "response"; pendingJson = serializePending(next.pending); log = next.log; causalJson = JSON.stringify(nextEnvelope);
       const projected = { ...snapshot, players: updated, room: { ...room, phase, pending_json: pendingJson,
         log_json: JSON.stringify(log), causal_envelope_json: causalJson } };
-      if (!readCanonicalGanglieTarget(projected)) return null;
+      if (ganglie && !readCanonicalGanglieTarget(projected)) return null;
     } else if (!isDying(hp)) { phase = attack.resumePhase!; pendingJson = null; causalJson = null; }
     else {
       const updated = rows.map(p => p.id === target.id ? { ...p, hp } : p);
@@ -17127,12 +17178,21 @@ async function readBotControllerSnapshotFromRows(
 const LOCAL_CANONICAL_CREATE_ROUTE_CONTEXT = Object.freeze({ kind: "local-canonical-create" });
 const LOCAL_CANONICAL_CREATE_TIMES = new WeakMap<object, number | null>([[LOCAL_CANONICAL_CREATE_ROUTE_CONTEXT, null]]);
 
-/** Read-only, bounded evidence for an explicitly opted-in local test failure. */
-async function localCanonicalDrawEvidence(request: Request, roomId: string, reason: CanonicalDrawRejection | "planner") {
+function allowsLocalCanonicalDrawEvidence(request: Request) {
   const url = new URL(request.url);
-  if ((env as typeof env & { WTK_TEST_CAPABILITIES?: string }).WTK_TEST_CAPABILITIES !== "1"
-    || url.protocol !== "http:" || !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
-    || request.headers.get("x-wtk-test-canonical-draw-evidence") !== "1") return null;
+  return (env as typeof env & { WTK_TEST_CAPABILITIES?: string }).WTK_TEST_CAPABILITIES === "1"
+    && url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+    && request.headers.get("x-wtk-test-canonical-draw-evidence") === "1";
+}
+
+type LocalDrawTrace = {
+  stage: "entry" | "session" | "draw_prepare" | "draw_commit" | "post_commit" | "projection";
+  roomId: string | null;
+};
+
+/** Read-only, bounded evidence for an explicitly opted-in local test failure. */
+async function localCanonicalDrawEvidence(request: Request, roomId: string, reason: CanonicalDrawRejection | "planner" | "exception") {
+  if (!allowsLocalCanonicalDrawEvidence(request)) return null;
   try {
     const row = await env.DB.prepare(`SELECT scheduling_revision AS s, projection_revision AS p,
       reserved_high AS reserved, sealed_through AS sealed, acked_through AS acked,
@@ -17156,7 +17216,24 @@ async function localCanonicalDrawEvidence(request: Request, roomId: string, reas
   }
 }
 
-async function postRoomCore(request: Request, routeContext?: unknown) {
+async function localCanonicalDrawExceptionEvidence(request: Request, trace: LocalDrawTrace) {
+  const evidence = trace.roomId ? await localCanonicalDrawEvidence(request, trace.roomId, "exception") : null;
+  let phase: string | null = null, pendingKind: string | null = null;
+  if (trace.roomId) {
+    try {
+      const row = await env.DB.prepare(`SELECT phase, json_extract(pending_json, '$.kind') AS pending_kind
+        FROM rooms WHERE id = ? AND test_room = 1 AND write_protocol = 1`).bind(trace.roomId)
+        .first<{ phase: string | null; pending_kind: string | null }>();
+      const phases = ["heroes", "draw", "play", "play-struck", "discard", "response", "dying", "resolving"];
+      const kinds = ["response", "trigger", "dying", "shared_response_window", "negation_window", "canonical_paid_checkpoint", "turn_end_checkpoint"];
+      phase = row?.phase == null ? null : phases.includes(row.phase) ? row.phase : "other";
+      pendingKind = row?.pending_kind == null ? null : kinds.includes(row.pending_kind) ? row.pending_kind : "other";
+    } catch { /* The diagnostic read must never replace the original failure. */ }
+  }
+  return { stage: trace.stage, phase, pendingKind, watermarks: evidence?.watermarks ?? null, lastPermit: evidence?.lastPermit ?? null };
+}
+
+async function postRoomCore(request: Request, routeContext?: unknown, drawTrace?: LocalDrawTrace) {
   const localCreateTime = routeContext && typeof routeContext === "object"
     ? LOCAL_CANONICAL_CREATE_TIMES.get(routeContext) : undefined;
   const localProtectedCreate = allowsLocalProtectedLobbyTest(
@@ -17308,6 +17385,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     return json({ token: playerToken, room: await roomState(code, playerToken) }, 201);
   }
 
+  if (drawTrace) drawTrace.stage = "session";
   let tokenHash = "";
   let sessionPlayers: PlayerRow[] = [];
   if (shouldLookupAuthenticatedSession(Boolean(internalBot))) {
@@ -17315,6 +17393,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     const authenticated = await db.prepare("SELECT * FROM players WHERE room_id = ? AND token_hash = ? ORDER BY seat").bind(room.id, tokenHash).all<PlayerRow>();
     sessionPlayers = authenticated.results ?? [];
   }
+  if (drawTrace && sessionPlayers.length && room.test_room === 1 && room.write_protocol === 1) drawTrace.roomId = room.id;
   let allPlayers = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
   let allRoomPlayers: PlayerRow[] = allPlayers.results ?? [];
   if (internalBot) {
@@ -20900,6 +20979,14 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         action === "apply_trigger" ? "stargazing_open" : "stargazing_decline");
     }
     if (liveRoom?.write_protocol === 1 && trigger && trigger.actorId === me.id
+      && continuation?.kind === "damage_suffered_event" && me.hero === "cao-cao"
+      && (action === "apply_trigger" || action === "decline_trigger_effect")
+      && triggerOptionsFor(trigger, allRoomPlayers, liveRoom).some(option => option.effectId === "cao_cao_jianxiong")) {
+      if (internalBot || action === "apply_trigger" && triggerExecution?.effectId !== "cao_cao_jianxiong")
+        return json({ error: "That damage choice is unavailable." }, 409);
+      return commitPrivateChoice(liveRoom, me, token, isTestController, action === "apply_trigger" ? "jianxiong_apply" : "jianxiong_decline");
+    }
+    if (liveRoom?.write_protocol === 1 && trigger && trigger.actorId === me.id
       && continuation?.kind === "damage_suffered_event" && continuation.sourceId === me.id
       && (action === "apply_trigger" || action === "decline_trigger_effect")
       && triggerOptionsFor(trigger, allRoomPlayers, liveRoom).some(option => option.effectId === "hua_xiong_triumphant")) {
@@ -22510,6 +22597,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     const deck = parse<Card[]>(liveRoom.deck_json, []); const discard = parse<Card[]>(liveRoom.discard_json, []); let log = parse<string[]>(liveRoom.log_json, []); let hand = parse<Card[]>(me.hand_json, []); const handBeforeAction = [...hand]; let drawnCards: Card[] = [];
 
     if (action === "draw") {
+      if (drawTrace) drawTrace.stage = "draw_prepare";
       const protectedRoom = liveRoom.write_protocol === 1;
       const drawCheckpoint = internalBot
         ? resumableBotActionCheckpoint(liveRoom, parseBotActionCheckpoint(liveRoom.pending_json), allRoomPlayers)
@@ -22548,6 +22636,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         return json({ room: await roomState(code, token), ...(delayedDrawn?.length ? { drawnCards: delayedDrawn } : {}) });
       }
       const normalDrawFailure: { status: 409 | 503; reason: CanonicalDrawRejection | "planner" } = { status: 503, reason: "planner" };
+      if (drawTrace) drawTrace.stage = "draw_commit";
       const settled = await beginDrawPhaseDecision(drawRoom, me, drawPhase, deck, discard, log, 0, [], players,
         protectedRoom ? internalBot : undefined, protectedRoom ? (status, reason) => {
           normalDrawFailure.status = status; normalDrawFailure.reason = reason;
@@ -22558,6 +22647,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
           ...(evidence ? { localDrawEvidence: evidence } : {}) }, normalDrawFailure.status);
       }
       drawnCards = settled ?? [];
+      if (drawTrace) drawTrace.stage = "post_commit";
       if (protectedRoom && botContext) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       if (drawCheckpoint) recordCanonicalBotCommit(botContext, room.id, "checkpoint", { kind: "checkpoint", id: drawCheckpoint.id });
     } else if (action === "serpent_spear_attack") {
@@ -22966,8 +23056,8 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         if (!(halberdAttack && targets.length > 1)) discard.push(card);
         // The ordinary card event and its causal root must share an identity
         // before a Triumphant continuation can prove the physical Attack.
-        const triumphantRootId = protectedPlay && protectedSinglePhysical && target.hero === "huaxiong"
-          && (card.suit === "♥" || card.suit === "♦") ? crypto.randomUUID() : undefined;
+        const triumphantRootId = protectedPlay && protectedSinglePhysical && (target.hero === "cao-cao"
+          || target.hero === "huaxiong" && (card.suit === "♥" || card.suit === "♦")) ? crypto.randomUUID() : undefined;
         const triumphantDeclaration = triumphantRootId
           ? attackDeclaration(me, target, "card", [card], phaseAfterAttack(me), card, undefined, triumphantRootId) : null;
         const triumphantFact = triumphantDeclaration && triumphantRootId ? publicFactFor(triumphantDeclaration.value.causal,
@@ -23087,6 +23177,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     }
     await maybeOpenHandLossTrigger(room.id, me.id, handBeforeAction);
     if (action === "play_card") return playCardRoomResponse(code, token, uxTraceId, botContext);
+    if (drawTrace) drawTrace.stage = "projection";
     return json({ room: await roomState(code, token), ...(drawnCards.length ? { drawnCards } : {}) });
   }
 
@@ -23587,18 +23678,24 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request, routeContext?: unknown) {
+  let drawTrace: LocalDrawTrace | undefined;
   try {
     const submittedAction = await request.clone().json().then((body) =>
       body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>).action : undefined,
     ).catch(() => undefined);
+    if (submittedAction === "draw" && allowsLocalCanonicalDrawEvidence(request)) drawTrace = { stage: "entry", roomId: null };
     if (submittedAction === "download_server_diagnostics") return await postRoomCore(request, routeContext);
     const identity = await authenticatedBotRoomIdentity(request, routeContext);
     const namespace = (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
     const recovery = namespace ? createBotProgressRecovery(namespace) : null;
-    return await withBotMutationGuard(identity, recovery, () => postRoomCore(request, routeContext));
+    return await withBotMutationGuard(identity, recovery, () => postRoomCore(request, routeContext, drawTrace));
   } catch (error) {
     if (error instanceof CanonicalStratagemRootFailure) return json({ error: "The Stratagem effect could not be safely confirmed." }, error.status);
     if (error instanceof BotMutationPrepareError) return json({ error: "Bot progression could not be durably prepared. Retry the action." }, 503);
+    if (drawTrace) {
+      const evidence = await localCanonicalDrawExceptionEvidence(request, drawTrace).catch(() => ({ stage: drawTrace!.stage }));
+      return json({ error: "Internal server error.", localDrawExceptionEvidence: evidence }, 500);
+    }
     throw error;
   }
 }

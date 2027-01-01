@@ -1460,8 +1460,9 @@ function protectedDiagnostic(label, response) {
   return `${label}: http=${Number.isInteger(response?.status) ? response.status : "unavailable"}${typeof response?.data?.error === "string" ? ` error=${response.data.error}` : ""}`;
 }
 
-async function requestOnce(action, values) {
-  const response = await fetch(`${baseUrl}/api/rooms`, { method: "POST", headers: { "content-type": "application/json" },
+async function requestOnce(action, values, { drawEvidence = false } = {}) {
+  const response = await fetch(`${baseUrl}/api/rooms`, { method: "POST", headers: { "content-type": "application/json",
+    ...(drawEvidence ? { "x-wtk-test-canonical-draw-evidence": "1" } : {}) },
     body: JSON.stringify({ action, ...values }) });
   const text = await response.text();
   let data = null;
@@ -3069,7 +3070,24 @@ registerProtectedRuntimeTest("FND-PORT-03E2 PROTECTED: Deflection pays real Equi
   const afterEnd = protectedCounters(game.roomId).split(":").map(Number);
   assert.deepEqual(afterEnd.map((n, i) => n - beforeEnd[i]), [5, 5, 5, 5, 5], "the real Discard handoff commits and ACKs once per step");
   assert.equal(discarded.every(c => protectedCardCount(game.roomId, c.id, "discard") === 1), true, "the exact excess is discarded");
-  await enterProtectedPlayPhase(game, source.id);
+  const draw = await requestOnce("draw", { code: game.code, token: game.tokensByPlayer.get(source.id) }, { drawEvidence: true });
+  if (draw.status !== 200) {
+    const raw = draw.data?.localDrawExceptionEvidence ?? draw.data?.localDrawEvidence;
+    const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
+    const fixed = (v, values) => v == null ? null : values.includes(v) ? v : "other";
+    const evidence = raw ? {
+      stage: fixed(raw.stage, ["entry", "session", "draw_prepare", "draw_commit", "post_commit", "projection"]),
+      reason: fixed(raw.reason, ["namespace", "initial_snapshot", "initialize", "allocate", "before_write",
+        "apply_stale", "apply_blocked", "apply_outcome", "permit_tuple", "receipt", "reconcile", "cover_ack", "final_read", "planner", "exception"]),
+      phase: fixed(raw.phase, ["heroes", "draw", "play", "play-struck", "discard", "response", "dying", "resolving"]),
+      pendingKind: fixed(raw.pendingKind, ["response", "trigger", "dying", "shared_response_window", "negation_window", "canonical_paid_checkpoint", "turn_end_checkpoint"]),
+      watermarks: raw.watermarks ? Object.fromEntries(["s", "p", "reserved", "sealed", "acked"].map(k => [k, count(raw.watermarks[k])])) : null,
+      lastPermit: raw.lastPermit ? { sequence: count(raw.lastPermit.sequence),
+        kind: fixed(raw.lastPermit.kind, ["f1.w04.transition", "f1.w05.play", "f1.w13.discard_commit", "f1.w13.handoff_wait", "f1.w13.handoff_due", "f1.w13.handoff_advance", "other"]),
+        state: fixed(raw.lastPermit.state, ["registered", "committed", "no_effect", "sealed_uncommitted", "other"]) } : null,
+    } : null;
+    assert.fail(`protected Draw Phase: http=${draw.status} evidence=${JSON.stringify(evidence)}`);
+  }
   const attack = hand(source.id).find(c => c.kind === "Attack");
   assert.ok(attack, "the next actor owns a real Attack");
   const targetHp = hp(target.id), replacementHp = hp(replacement.id);
