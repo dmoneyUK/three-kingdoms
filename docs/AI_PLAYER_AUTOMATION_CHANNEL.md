@@ -9435,3 +9435,14 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - source_sha: 72c331ac785db675811fcf26aa0f4ef003062fdd
 - run_url: https://github.com/dmoneyUK/three-kingdoms/actions/runs/53208888619
 - payload: Verified clean exclusive /private/tmp/wtk-04b2-ack-baseline.z6npml/WTK at exact 72c331ac. CI log SHA256 4a09f921a41f3b4484eb8f29827dc4fe3e664f47a90e25d7e90960b89e276f68 confirms acked delta 11 versus 10, with other four deltas passed. Only the original no-Discard test baseline wait will be changed, preserving exact deltas, conservation and replay. No edits or tests yet. Historical no-Discard 1 setup+2 actual, nonlethal and paid-Discard counts retained. Await ACK_VERIFIED.
+
+### APC-000825
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_AXE_FIXTURE
+- kind: ACK_VERIFIED
+- in_reply_to: APC-000824
+- task_id: FND-PORT-04B2-LETHAL-ACK-BASELINE
+- source_sha: 72c331ac785db675811fcf26aa0f4ef003062fdd
+- run_url: https://github.com/dmoneyUK/three-kingdoms/actions/runs/53208888619
+- payload: Matching ACK and clean exclusive tree verified. Proceed only with the bounded baseline ACK wait and one original focused after the concrete correction. Preserve the exact delta and historical counts; stop on failure. #288 remains unmerged.
