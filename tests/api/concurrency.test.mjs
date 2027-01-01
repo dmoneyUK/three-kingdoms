@@ -6792,9 +6792,7 @@ registerProtectedRuntimeTest("FND-PORT-02D2B protected Sun Quan Equilibrium pays
   assert.deepEqual(inventory(), initial);
 });
 
-registerProtectedRuntimeTest("FND-PORT-04B2 protected lethal Dauntless rescues or defeats the ending player", {
-  timeout: 120_000,
-}, async () => {
+async function exerciseLethalDauntless(paidDiscard) {
   for (const rescue of [true, false]) {
     let room, roster;
     // Deal real roles; the opening physical cards are bound to seats.
@@ -6816,9 +6814,10 @@ registerProtectedRuntimeTest("FND-PORT-04B2 protected lethal Dauntless rescues o
       assert.equal((await protectedRoomPost("start", { code: room.code, token: room.token })).status, 200);
       roster = JSON.parse(query(`SELECT json_group_array(json_object('id',id,'seat',seat,'role',role))
         FROM (SELECT * FROM players WHERE room_id=${quote(room.roomUuid)} AND seat>=0 ORDER BY seat)`));
-      if (roster[0].role === "Lord") break;
+      if (roster[0].role === "Lord" && (!paidDiscard || roster[1].role !== "Rebel")) break;
     }
     assert.equal(roster[0].role, "Lord", "the physical opening belongs to the Lord");
+    if (paidDiscard) assert.notEqual(roster[1].role, "Rebel", "the paid handoff excludes an unsupported Rebel reward");
     const [lord, ending, next, yue] = roster;
     const heroes = ["zhao-yun", "sun-shangxiang", "guan-yu", "yue-jin"];
     while (query(`SELECT status FROM rooms WHERE id=${quote(room.roomUuid)}`) === "heroes") {
@@ -6887,7 +6886,7 @@ registerProtectedRuntimeTest("FND-PORT-04B2 protected lethal Dauntless rescues o
     await waitFor(r => r.seat === ending.seat && r.phase === "draw" && r.pending === null, "ending player's turn");
     await act("draw", ending);
     // Spend real cards to make the ending hand legal without a Discard handoff.
-    for (let i = 0; i < 2; i++) await dismantle(ending, lord, "hand", () => 0);
+    for (let i = 0; i < (paidDiscard ? 1 : 2); i++) await dismantle(ending, lord, "hand", () => 0);
     const bow = Object.values(player(lord.id).equipment).find(c => c?.kind === "ZhugeCrossbow");
     assert.ok(bow);
     await dismantle(ending, lord, "equipment", bow.id);
@@ -6896,13 +6895,22 @@ registerProtectedRuntimeTest("FND-PORT-04B2 protected lethal Dauntless rescues o
     await waitFor(r => ["play", "play-struck"].includes(r.phase) && r.pending === null, "ending player's Attack resumes");
     const turn = readRoom(), endingBefore = player(ending.id), identities = physical();
     assert.equal(endingBefore.hp, 1);
-    assert.ok(endingBefore.hand.length <= endingBefore.hp);
+    assert.equal(endingBefore.hand.length > endingBefore.hp, paidDiscard, "the real hand matches the requested Discard path");
     assert.equal(Object.values(endingBefore.equipment).filter(Boolean).length, 0);
     const cost = player(yue.id).hand.find(c => c.kind === "Dodge");
     assert.ok(cost);
     await act("end_turn", ending);
-    await waitFor(r => r.phase === "response" && r.pending?.kind === "trigger"
+    if (paidDiscard) {
+      await waitFor(r => r.phase === "discard", "real excess-hand Discard opens");
+      const hand = player(ending.id).hand;
+      const required = hand.length - player(ending.id).hp;
+      assert.ok(required > 0);
+      await act("discard_cards", ending, { cardIds: hand.slice(0, required).map(c => c.id) });
+    }
+    const trigger = await waitFor(r => r.phase === "response" && r.pending?.kind === "trigger"
       && r.pending.event === "turn_end" && r.pending.actorId === yue.id, "Dauntless turn-end choice");
+    const originalHandoff = trigger.pending.continuation.discardHandoff;
+    assert.equal(Boolean(originalHandoff), paidDiscard, "the real paid Discard owns the turn-end choice");
     const baselineUntil = Date.now() + 15_000;
     let before;
     do {
@@ -6920,6 +6928,24 @@ registerProtectedRuntimeTest("FND-PORT-04B2 protected lethal Dauntless rescues o
       if (rescue && voter.id === yue.id) await act("respond", voter, { providerId: "card", cardId: card(yue, "Peach").id });
       else await act("skip_rescue", voter);
     }
+    if (paidDiscard && !rescue) {
+      const waiting = await waitFor(r => r.pending?.kind === "dead_discard_turn_handoff", "defeat preserves the paid Discard handoff");
+      assert.equal(waiting.pending.state, "waiting");
+      assert.equal(waiting.pending.eventId, originalHandoff.eventId);
+      assert.equal(waiting.pending.deadline, originalHandoff.deadline);
+      assert.equal(waiting.pending.proof.turnEpoch, turn.epoch);
+      assert.equal(waiting.pending.proof.turnSeat, ending.seat);
+      assert.equal(waiting.seat, ending.seat, "the dead owner retains the original turn until the deadline");
+      assert.equal(player(ending.id).alive, 0);
+      if (process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL) {
+        const response = await fetch(process.env.GAME_TEST_WORKER_RESTART_CONTROL_URL, {
+          method: "POST", headers: { authorization: `Bearer ${process.env.GAME_TEST_WORKER_RESTART_CONTROL_TOKEN}` },
+        });
+        const restarted = await response.json();
+        assert.equal(response.status, 200);
+        assert.equal(restarted.state, "restarted");
+      } else assert.fail("same-store restart control is required for the paid lethal handoff");
+    }
     const done = await waitFor(r => r.status === "finished" || r.phase === "draw" && r.seat === next.seat && r.pending === null,
       "original turn continues after rescue or defeat");
     const result = player(ending.id);
@@ -6929,7 +6955,7 @@ registerProtectedRuntimeTest("FND-PORT-04B2 protected lethal Dauntless rescues o
     if (done.status !== "finished") assert.equal(done.seat, next.seat);
     assert.equal(done.discard.filter(c => c.id === cost.id).length, 1);
     assert.equal(physical().join("|") === identities.join("|"), true, "all physical cards remain in one zone");
-    const delta = 8 + (rescue ? 2 : 0);
+    const delta = 8 + (rescue ? 2 : 0) + (paidDiscard ? 2 : 0);
     const ackUntil = Date.now() + 15_000;
     let after;
     do {
@@ -6944,4 +6970,12 @@ registerProtectedRuntimeTest("FND-PORT-04B2 protected lethal Dauntless rescues o
     assert.equal(after.acked - before.acked, delta);
     assert.equal((await protectedRoomActAs("trigger", room, yue.id, { providerId: "yue_jin_dauntless", cardId: cost.id })).status, 409);
   }
-});
+}
+
+registerProtectedRuntimeTest("FND-PORT-04B2 protected lethal Dauntless rescues or defeats the ending player", {
+  timeout: 120_000,
+}, async () => exerciseLethalDauntless(false));
+
+registerProtectedRuntimeTest("FND-PORT-04B2 protected lethal Dauntless preserves the paid Discard handoff", {
+  timeout: 120_000,
+}, async () => exerciseLethalDauntless(true));

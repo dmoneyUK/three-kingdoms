@@ -561,7 +561,9 @@ function parseCanonicalW04Transition(value: Record<string, unknown>): Extract<Ca
   const handoff = value.handoff as Record<string, unknown> | undefined;
   const handoffSteps = ["discard_open", "discard_commit", "handoff_wait", "handoff_due", "handoff_advance"];
   if (handoffSteps.includes(String(value.transition))) {
-    if (!handoff || !exactRecord(handoff, ["seed", "now", "cardIds"])
+    const deadOwner = handoff?.deadOwner === true;
+    if (!handoff || !exactRecord(handoff, deadOwner ? ["seed", "now", "cardIds", "deadOwner"] : ["seed", "now", "cardIds"])
+      || deadOwner && !["handoff_due", "handoff_advance"].includes(String(value.transition))
       || typeof handoff.seed !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(handoff.seed)
       || !safeCounter(handoff.now) || !Array.isArray(handoff.cardIds) || handoff.cardIds.length > 108
       || handoff.cardIds.some(id => typeof id !== "string" || !/^[0-9a-f-]{36}$/i.test(id))
@@ -653,7 +655,8 @@ function parseCanonicalW04Transition(value: Record<string, unknown>): Extract<Ca
       workLeaseToken: fence.workLeaseToken, roomLeaseToken: fence.roomLeaseToken, now: fence.now as number };
   }
 
-  return { ...(handoff ? { handoff: { seed: handoff.seed as string, now: handoff.now as number, cardIds: handoff.cardIds as string[] } } : {}), kind: "w04_transition", transition: value.transition as Extract<CanonicalOperationInput, { kind: "w04_transition" }>["transition"],
+  return { ...(handoff ? { handoff: { seed: handoff.seed as string, now: handoff.now as number, cardIds: handoff.cardIds as string[],
+    ...(handoff.deadOwner === true ? { deadOwner: true as const } : {}) } } : {}), kind: "w04_transition", transition: value.transition as Extract<CanonicalOperationInput, { kind: "w04_transition" }>["transition"],
     actorId: value.actorId, tokenHash: value.tokenHash, expectedTurnSeat: value.expectedTurnSeat as number | null,
     expectedTurnEpoch: value.expectedTurnEpoch as number, expectedPhase: value.expectedPhase as string | null,
     expectedPendingJson: value.expectedPendingJson as string | null, expectedDeckJson: value.expectedDeckJson as string | null,

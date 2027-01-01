@@ -298,7 +298,7 @@ export type CanonicalW04TransitionInput = {
   kind: "w04_transition";
   transition: "draw_open" | "draw_settle" | "draw_replacement" | "turn_start" | "turn_end"
     | "discard_open" | "discard_commit" | "handoff_wait" | "handoff_due" | "handoff_advance";
-  handoff?: { seed: string; now: number; cardIds: string[] };
+  handoff?: { seed: string; now: number; cardIds: string[]; deadOwner?: true };
   actorId: string;
   tokenHash: string;
   expectedTurnSeat: number | null;
