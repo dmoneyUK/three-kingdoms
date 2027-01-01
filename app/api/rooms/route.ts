@@ -65,7 +65,7 @@ import { executeCanonicalHeroStart, executeCanonicalHeroChoice, executeCanonical
 import { executeCanonicalDrawTransition, type CanonicalDrawRejection } from "./canonical/draw";
 import { executeCanonicalPlayTransition } from "./canonical/play";
 import { readCanonicalRecovery, readCanonicalRecoveryChoice, planCanonicalRecoveryTraversal, canonicalRecoveryAuthority, suspendCanonicalRecovery } from "./canonical/operations/recovery";
-import { readCanonicalOathWindow, readCanonicalOathHandLoss } from "./canonical/operations/oath";
+import { readCanonicalOathWindow, readCanonicalOathHandLoss, readCanonicalOathPaymentOrigin } from "./canonical/operations/oath";
 import { readCanonicalKirin } from "./canonical/operations/attack-reactions";
 import { isCanonicalPaidReactionWait, selectCanonicalRetaliationCard } from "./canonical/operations/paid-reactions";
 import { readCanonicalFrostSword, selectCanonicalFrostSwordCards, FROST_SWORD_PROVIDER } from "./canonical/operations/frost-sword";
@@ -14936,11 +14936,41 @@ async function roomState(
     onBatch: (statementCount: number) => recordGetRoomRead(readContext, "snapshot", statementCount) };
   let snapshot = await loadRoomReadSnapshot<RoomRow, PlayerRow>(env.DB, readInput);
   if (!snapshot) return null;
-  if (snapshot.room.write_protocol === 1 && snapshot.room.log_json?.includes("canonicalBorrowedSwordFollowUp")) {
+  const pendingForOrigin = record(parse<unknown>(snapshot.room.pending_json, null));
+  const lossForOrigin = record(pendingForOrigin?.continuation);
+  const suspendedForOrigin = record(lossForOrigin?.resumePending);
+  const readingHandLossOrigin = snapshot.room.write_protocol === 1 && snapshot.room.status === "playing"
+    && snapshot.room.phase === "response" && pendingForOrigin?.kind === "trigger"
+    && pendingForOrigin.event === "hand_lost" && lossForOrigin?.kind === "hand_loss_event"
+    && suspendedForOrigin?.kind === "negation_window" && Boolean(credentialHash);
+  if (snapshot.room.write_protocol === 1 && (snapshot.room.log_json?.includes("canonicalBorrowedSwordFollowUp")
+    || readingHandLossOrigin)) {
     snapshot = await loadRoomReadSnapshot<RoomRow, PlayerRow>(env.DB, {
       ...readInput, expectedRoomId: snapshot.room.id, canonicalEvidence: true,
     });
     if (!snapshot) return null;
+  }
+  // A pinned reread replaces the first snapshot, including its private rows.
+  // Resolve the same viewer authority used by buildRoomProjection from that
+  // fresh batch before requesting any origin proof.
+  let canonicalTriggerOrigin: TriggerOrigin | undefined;
+  if (readingHandLossOrigin) {
+    const { room: freshRoom, players: allPlayers } = snapshot;
+    const controllerOnly = Boolean(freshRoom.test_room
+      && isTestControllerPlayer(allPlayers.find(player => player.id === freshRoom.host_player_id)));
+    const projectionPlayers = controllerOnly ? seatedPlayers(allPlayers) : allPlayers;
+    const pending = parsePersistedPending(freshRoom.pending_json);
+    const viewer = resolveRoomStateViewer({ allPlayers, projectionPlayers, credentialHash,
+      hostPlayerId: freshRoom.host_player_id, controllerOnly, requestedViewerId,
+      projectedActionPlayerId: actionPlayerIdForPending(freshRoom, pending, projectionPlayers) });
+    if (!viewer.sessionPlayers.length || requestedViewerId
+      && !viewer.sessionPlayers.some(player => player.id === requestedViewerId)) return null;
+    if (viewer.me && viewer.me.seat >= 0 && !isTestControllerPlayer(viewer.me)) {
+      const origin = await readVerifiedTriggerOrigin(snapshot, viewer.me.id);
+      // Ordinary GET exposes only the newly supported Oath/Negation proof.
+      // Existing simple loss proofs remain confined to their coherent view.
+      if (origin?.originKind === "oath_payment") canonicalTriggerOrigin = origin;
+    }
   }
   const room = snapshot.room;
   const allPlayers = snapshot.players;
@@ -14956,7 +14986,7 @@ async function roomState(
     for (const work of botWork.results ?? []) latestBotWorkStatus.set(work.bot_id, work.status);
   }
   const serverNow = Date.now();
-  return buildRoomProjection(snapshot, { credentialHash, requestedViewerId, latestBotWorkStatus }, serverNow, includeAttackDodgeDiagnostics);
+  return buildRoomProjection(snapshot, { credentialHash, requestedViewerId, latestBotWorkStatus, canonicalTriggerOrigin }, serverNow, includeAttackDodgeDiagnostics);
 }
 
 async function buildRoomProjection(
@@ -22922,6 +22952,29 @@ function roomReadFailure(status: 403 | 404 | 503) {
   return json({ error }, status, { "Cache-Control": "private, no-store" });
 }
 
+/** Read-only proof shared by ordinary and coherent projections. The caller
+ * resolves the authenticated private viewer from this same room snapshot. */
+async function readVerifiedTriggerOrigin(snapshot: RoomReadSnapshot<RoomRow, PlayerRow>,
+  viewerId: string): Promise<TriggerOrigin | undefined> {
+  const { room, players, canonicalEvidence: evidence } = snapshot;
+  const namespace = (env as typeof env & { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
+  if (!evidence || !namespace || room.write_protocol !== 1 || room.status !== "playing"
+    || room.phase !== "response" || room.turn_seat === null || evidence.control.room_uuid !== room.id
+    || evidence.control.reserved_high !== evidence.control.sealed_through
+    || evidence.control.sealed_through !== evidence.control.acked_through) return undefined;
+  const originSnapshot = { room: room as RoomRow & { shared_response_commit_id: string | null }, players, ...evidence };
+  const simpleOrigin = readCanonicalLossOriginEvidence(originSnapshot);
+  const oath = simpleOrigin ? null : readCanonicalOathPaymentOrigin(originSnapshot);
+  const origin = simpleOrigin ?? oath?.origin;
+  if (!origin || origin.affectedPlayerId !== viewerId) return undefined;
+  const owned = await hasCanonicalTriggerOriginOwner(namespace, { roomId: room.id, roomCode: room.code }, {
+    schedulingRevision: evidence.control.scheduling_revision, projectionRevision: evidence.control.projection_revision,
+    ackedThrough: evidence.control.acked_through,
+    ...(oath ? { oathPayment: { originEventId: oath.origin.originEventId, operationKind: oath.operationKind } } : {}),
+  });
+  return owned ? origin : undefined;
+}
+
 async function buildProtectedRoomProjection(
   read: ProtectedProjectionRead, selector: RoomActionSelector, context: ControlledRoomReadContext, serverNow: number,
   includeAttackDodgeDiagnostics = false,
@@ -22981,14 +23034,7 @@ async function buildProtectedRoomProjection(
     && read.fence.roomUuid === room.id && read.fence.projectionRevision === evidence.control.projection_revision
     && evidence.control.reserved_high === evidence.control.sealed_through
     && evidence.control.sealed_through === evidence.control.acked_through) {
-    const origin = readCanonicalLossOriginEvidence({
-      room: room as RoomRow & { shared_response_commit_id: string | null }, players, ...evidence,
-    });
-    if (origin?.affectedPlayerId === effectiveViewerId && await hasCanonicalTriggerOriginOwner(namespace,
-      { roomId: room.id, roomCode: room.code }, { schedulingRevision: evidence.control.scheduling_revision,
-        projectionRevision: evidence.control.projection_revision, ackedThrough: evidence.control.acked_through })) {
-      canonicalTriggerOrigin = origin;
-    }
+    canonicalTriggerOrigin = await readVerifiedTriggerOrigin(snapshot, effectiveViewerId);
   }
   return buildRoomProjection(snapshot, {
     credentialHash: context.credentialHash,

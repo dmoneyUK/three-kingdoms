@@ -3629,12 +3629,26 @@ registerProtectedRuntimeTest("FND-PORT-03F2C protected Oath and Negation suspend
       assert.notEqual(window.windowId, original.windowId, "the winning Negation opens a new window");
       assert.equal(window.continuation.latestNegationCardId, last[0].id);
     } else assert.equal(window.continuation.rootCardId, last[0].id);
+    // The committed loss is projected only after its permit is fully acknowledged.
+    const before = await settled(game);
     const owner = await state(game.code, game.tokensByPlayer.get(lu.id), false, lu.id);
     const observer = await state(game.code, game.tokensByPlayer.get(next.id), false, next.id);
+    const paidEvents = room(game.roomId, "log_json").flatMap(line => {
+      const prefix = ["@card:", "@event:"].find(p => line.startsWith(p));
+      if (!prefix) return [];
+      const event = JSON.parse(line.slice(prefix.length));
+      return event.action === "play" && event.card?.id === last[0].id ? [event] : [];
+    });
+    assert.equal(paidEvents.length, 1, "one actual public payment");
+    assert.deepEqual(owner.data.currentAction?.triggerOrigin, {
+      semantics: "PROVEN", originKind: "oath_payment", originEventId: paidEvents[0].id,
+      triggerNoticeEventId: trigger.readyAfterEventId, event: "hand_lost", affectedPlayerId: lu.id,
+      lossZone: "hand", count: 1,
+    }, "only the owner receives the acknowledged payment origin");
+    assert.equal(observer.data.currentAction?.triggerOrigin, undefined, "other viewers cannot read the trigger origin");
     assert.equal(owner.data.currentAction?.triggerEvent, "hand_lost");
     assert.ok(owner.data.currentAction?.triggerOptions?.some(option => option.effectId === "lu_xun_second_wind"));
     assert.ok(!observer.data.currentAction?.triggerOptions?.some(option => option.effectId === "lu_xun_second_wind"));
-    const before = await settled(game);
     const top = room(game.roomId, "deck_json")[0];
     assert.ok(top, "the real deck contains the next card");
     if (mode === "Oath") ok(await send(game, lu, "trigger", { providerId: "lu_xun_second_wind" }), "apply Second Wind");

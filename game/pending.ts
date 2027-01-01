@@ -382,9 +382,21 @@ export type CanonicalLossOrigin = {
 };
 
 /** The private viewer receives only the public causal identity of their own trigger. */
-export type TriggerOrigin = Omit<CanonicalLossOrigin, "rootEventId" | "rootResolutionId"> & {
-  semantics: "PROVEN";
-};
+export type TriggerOrigin =
+  | (Omit<CanonicalLossOrigin, "rootEventId" | "rootResolutionId"> & {
+    semantics: "PROVEN";
+    originKind?: never;
+  })
+  | {
+    semantics: "PROVEN";
+    originKind: "oath_payment";
+    originEventId: string;
+    triggerNoticeEventId: string;
+    event: "hand_lost";
+    affectedPlayerId: string;
+    lossZone: "hand";
+    count: 1;
+  };
 
 /** A capability reaction to an already-established domain event. */
 export type TriggerPending = CausalFields & {

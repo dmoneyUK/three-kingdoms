@@ -13,7 +13,10 @@ const READ_CONTROL_EVIDENCE_SQL = `SELECT r.id AS room_uuid,r.write_protocol AS 
  c.reserved_high,c.sealed_through,c.acked_through,
  CASE WHEN EXISTS(SELECT 1 FROM canonical_tx_step x WHERE x.room_uuid=r.id) THEN 1 ELSE 0 END AS invalid_scope,
  CASE WHEN EXISTS(SELECT 1 FROM bot_work w WHERE w.room_id=r.id) THEN 1 ELSE 0 END AS has_work,
- CASE WHEN EXISTS(SELECT 1 FROM bot_room_scheduler s WHERE s.room_id=r.id) THEN 1 ELSE 0 END AS has_scheduler
+ CASE WHEN EXISTS(SELECT 1 FROM bot_room_scheduler s WHERE s.room_id=r.id) THEN 1 ELSE 0 END AS has_scheduler,
+ CASE WHEN EXISTS(SELECT 1 FROM negation_window_submissions n WHERE n.room_id=r.id)
+   OR EXISTS(SELECT 1 FROM shared_response_window_submissions s WHERE s.room_id=r.id)
+   THEN 1 ELSE 0 END AS has_submissions
 FROM rooms r LEFT JOIN canonical_room_control c ON c.room_uuid=r.id
 WHERE r.code=? AND (? IS NULL OR r.id=?);`;
 
@@ -22,6 +25,7 @@ export type CanonicalReadEvidence = {
   hasWork: boolean;
   hasScheduler: boolean;
   hasScratch: boolean;
+  hasSubmissions: boolean;
 };
 
 export function canonicalReadEvidence(rows: readonly ReadControlRow[], roomUuid: string): CanonicalReadEvidence | null {
@@ -29,7 +33,8 @@ export function canonicalReadEvidence(rows: readonly ReadControlRow[], roomUuid:
   const row = rows[0] as ReadControlRow & Record<string, unknown>;
   if (row.room_uuid !== roomUuid || row.canonical_room_uuid !== roomUuid || row.room_protocol !== 1
     || row.control_protocol !== 1 || row.lifecycle !== "active" || row.invalid_scope !== 0
-    || row.has_work !== 0 || row.has_scheduler !== 0) return null;
+    || row.has_work !== 0 || row.has_scheduler !== 0
+    || (row.has_submissions !== 0 && row.has_submissions !== 1)) return null;
   const control: CanonicalControlRow = {
     room_uuid: roomUuid, protocol: row.control_protocol, lifecycle: row.lifecycle,
     scheduler_initialized: row.scheduler_initialized as number, scheduling_revision: row.scheduling_revision as number,
@@ -37,7 +42,7 @@ export function canonicalReadEvidence(rows: readonly ReadControlRow[], roomUuid:
     sealed_through: row.sealed_through as number, acked_through: row.acked_through as number,
   };
   if (!isCanonicalControl(control) || control.scheduler_initialized !== 1) return null;
-  return { control, hasWork: false, hasScheduler: false, hasScratch: false };
+  return { control, hasWork: false, hasScheduler: false, hasScratch: false, hasSubmissions: row.has_submissions === 1 };
 }
 
 /** Prepare the shared P-only control read for composition into an existing D1 batch. */
