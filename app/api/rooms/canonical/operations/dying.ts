@@ -80,7 +80,7 @@ function provenFanjianDamage(snapshot: Pick<CanonicalSnapshot, "room" | "players
 
 /** A self HP loss is not damage. The original Attack and the committed skill
  * outcome must both belong to this exact dying frame before it can resume. */
-function panFengLossPending(snapshot: Pick<CanonicalSnapshot, "room" | "players">, pending: DyingPending, shared: boolean) {
+export function panFengLossPending(snapshot: Pick<CanonicalSnapshot, "room" | "players">, pending: DyingPending, shared: boolean) {
   const { room, players } = snapshot;
   const owner = players.find(p => p.id === pending.targetId);
   if (!owner || owner.hero !== "pan-feng" || owner.alive !== 1 || owner.seat !== room.turn_seat

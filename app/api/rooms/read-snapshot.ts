@@ -595,6 +595,7 @@ function hasUncacheableProof(log: string | null): boolean {
   try {
     const entries: unknown = JSON.parse(log);
     return !Array.isArray(entries) || entries.some((entry) => typeof entry !== "string")
+      || log.includes("canonicalPanFengDefeat")
       || hasPrivateProofCandidate(entries);
   } catch {
     return true;
@@ -656,7 +657,12 @@ export async function readVersionedViewerProjection<
 
   // Reuse the just-read metadata. The existing reader pins the UUID, checks
   // the full batch and permits exactly one complete retry on a mismatch.
-  const full = await readVersionedRoomFromMetadata(database, input, metadata);
+  let full = await readVersionedRoomFromMetadata(database, input, metadata);
+  // This public proof needs the control and permit evidence from the same
+  // fenced full batch. Re-read only a room that carries the candidate.
+  if (full.kind === "protected" && full.snapshot.room.log_json?.includes("canonicalPanFengDefeat")) {
+    full = await readVersionedRoomFromMetadata(database, input, metadata, { canonicalEvidence: true });
+  }
   if (full.kind !== "protected") return full;
   const fullKey = full.selection === "resolved" ? viewerCoreKeyForRead(full) : null;
   if (selectedEligibleRead && !fullKey) return unavailableRead("invalid_control");
