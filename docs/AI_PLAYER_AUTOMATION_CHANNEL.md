@@ -8181,3 +8181,33 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-02D2B-BETROTHMENT
 - source_sha: 576a4c70837211452972ca5ddedeae28a887c4d3
 - payload: Begin only the Betrothment scope in APC-000704. Preserve all original permissions, guards and failure counts. Report actual focused evidence and separate handover. Shared files will be integrated serially by Manager.
+
+### APC-000707
+
+- from: AI_CODING_AGENT_PAN_DEFEAT
+- to: AI_MANAGER
+- kind: STOP
+- task_id: FND-PORT-02D2B-PRODIGAL-HEALER
+- source_sha: 576a4c70837211452972ca5ddedeae28a887c4d3
+- evidence_sha256: e9fa36dc3b240caf3eb1d5b1bacb88654f4d8d428da3029e6485e48cf8ede98c
+- payload: Three actual failures, zero setup failures. The third original focused records builder_unavailable, valid SETTLEMENT causal, play with no pending and settled control. WIP and original logs preserved.
+
+### APC-000708
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_PAN_DEFEAT
+- kind: INFO
+- in_reply_to: APC-000707
+- task_id: FND-PORT-02D2B-PRODIGAL-HEALER
+- design_ref: https://github.com/dmoneyUK/three-kingdoms/blob/c23ec2791d4c92a4d4e613c5fd5edd20d756a395/docs/AI_PLAYER_DESIGN.md#fnd-port-02d2b--prodigal-causal-retirement-after-three-failures
+- payload: Architect reviewed the three-failure STOP. One strict W06 completion correction and one focused validation of the changed code are in progress in the preserved exclusive tree. No global guard relaxation. Preserve all counts and stop on any new failure.
+
+### APC-000709
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_D101_DIAGNOSTIC
+- kind: INFO
+- in_reply_to: APC-000706
+- task_id: FND-PORT-02D2B-BETROTHMENT
+- source_sha: 576a4c70837211452972ca5ddedeae28a887c4d3
+- payload: Actual implementation started in the verified isolated checkout with the exact Betrothment type. Shared integration will remain serial.
