@@ -21,8 +21,10 @@ test("C07 failure evidence links only unique ordered ticket stages for the three
       event("work_consumed", ready - 20, oldDecision, oldTicket, i + 1),
       event("successor_schedule", ready + 1, oldDecision, oldTicket, i + 1, { ...schedule, elapsedMs: 11 }),
       event("next_schedule", ready, decision, undefined, i + 1, { ...schedule, elapsedMs: 10 }),
-      event("queue_send_end", ready + 10, decision, ticket, i + 2),
-      ...(i === 2 ? [event("queue_send_end", ready + 11, decision, ticket, i + 2)] : []),
+      event("queue_send_start", ready + 4, decision, ticket, i + 2, { attempt: 1 }),
+      ...(i === 1 ? [event("queue_send_start", ready + 5, decision, ticket, i + 2, { attempt: 2 })] : []),
+      event("queue_send_end", ready + 10, decision, ticket, i + 2, { elapsedMs: 6, attempt: 1 }),
+      ...(i === 2 ? [event("queue_send_end", ready + 11, decision, ticket, i + 2, { elapsedMs: 7, attempt: 1 })] : []),
       ...(i === 3 ? [] : [event("queue_receive", ready + 30, ticket, ticket, i + 2)]),
       event("claim", ready + (i === 4 ? 25 : 55), ticket, ticket, i + 2, { elapsedMs: 10 }),
       event("dispatch_start", ready + delay, decision, ticket, i + 2),
@@ -30,7 +32,8 @@ test("C07 failure evidence links only unique ordered ticket stages for the three
   });
   const trace = { roomId, lastProgressAt: 19_000, lastProgressAgeMs: 1_000, elapsedMs: 10_000,
     localDeadlineEvidence: { deadlineOffsetMs: 10_000,
-      observerSpanEvidence: { entries: [{ startOffsetMs: 2_050, endOffsetMs: 2_150 }] } } };
+      observerSpanEvidence: { entries: [{ startOffsetMs: 1_002, endOffsetMs: 1_008 },
+        { startOffsetMs: 2_050, endOffsetMs: 2_150 }] } } };
   const result = summarizeLocalC07FailureTimings(events, trace).linkedStageEvidence;
   assert.equal(result.predecessorSuccessorLinks, 5);
   assert.equal(result.completeStages, 2);
@@ -44,6 +47,21 @@ test("C07 failure evidence links only unique ordered ticket stages for the three
   assert.equal(result.entries[2].retainedObserverOverlapMs, 100);
   assert.equal(result.entries[2].stageObserverOverlapMs.claim, 5);
   assert.equal(result.entries[2].stageObserverOverlapMs.claimEndToDispatch, 95);
+  assert.equal(result.sendStages.complete, 1);
+  assert.equal(result.sendStages.missingOrAmbiguousChain, 2);
+  assert.equal(result.sendStages.inconsistentChain, 1);
+  assert.equal(result.sendStages.ambiguousSendStart, 1);
+  assert.equal(result.sendStages.missingSendStart, 0);
+  assert.equal(result.sendStages.inconsistentSendClock, 0);
+  assert.equal(result.sendStages.durationMs.readyToSendStart.p50Ms, 3);
+  assert.equal(result.sendStages.durationMs.sendStartToSendEnd.p50Ms, 6);
+  assert.equal(result.sendStages.retainedObserverOverlapMs.readyToSendStart.p50Ms, 2);
+  assert.equal(result.sendStages.retainedObserverOverlapMs.sendStartToSendEnd.p50Ms, 4);
+  const withoutStart = events.filter((event) => !(event.stage === "queue_send_start" && event.ticketId === "new-ticket-0"));
+  assert.equal(summarizeLocalC07FailureTimings(withoutStart, trace).linkedStageEvidence.sendStages.missingSendStart, 1);
+  const badElapsed = events.map((event) => event.stage === "queue_send_end" && event.ticketId === "new-ticket-0"
+    ? { ...event, elapsedMs: 5 } : event);
+  assert.equal(summarizeLocalC07FailureTimings(badElapsed, trace).linkedStageEvidence.sendStages.inconsistentSendClock, 1);
   assert.equal(JSON.stringify(result).includes("ticket-"), false);
   assert.equal(JSON.stringify(result).includes(roomId), false);
 });
