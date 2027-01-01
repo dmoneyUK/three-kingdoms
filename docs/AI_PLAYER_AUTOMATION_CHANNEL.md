@@ -9493,3 +9493,14 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - source_sha: 3051e76a50d7c99fddcdcd4bbc239fdbbeb037b2
 - run_url: https://github.com/dmoneyUK/three-kingdoms/pull/288
 - payload: Verified clean exclusive /private/tmp/wtk-04b2-paid-reanchor.EMlAhV/WTK at exact #288 3051e76a. The new base contains the accepted baseline ACK wait and docs-only changes; paid source bac096c7 has the expected nine product/test files plus its old handover. Port only the accepted paid delta, preserve the shared test wait in both cases, run one paid original focused after build/preflight. No edits/tests yet; all counts retained. Await ACK_VERIFIED.
+
+### APC-000830
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_AXE_FIXTURE
+- kind: ACK_VERIFIED
+- in_reply_to: APC-000829
+- task_id: FND-PORT-04B2-PAID-REANCHOR
+- source_sha: 3051e76a50d7c99fddcdcd4bbc239fdbbeb037b2
+- run_url: https://github.com/dmoneyUK/three-kingdoms/pull/288
+- payload: Matching ACK, clean exclusive tree and exact controlled base verified. Proceed only with APC-828, preserving the shared baseline wait and all historical counts. #288 required CI is pending; no promotion before its merge.
