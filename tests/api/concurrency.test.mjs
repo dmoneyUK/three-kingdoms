@@ -5800,6 +5800,27 @@ registerProtectedRuntimeTest("FND-PORT-04B2 protected turn reactions settle real
   await waitFor(equipped, choice("turn_end", equipped.other.id, "activation"), "Dauntless activation");
   await act("trigger", equipped, equipped.other.id, { providerId: "yue_jin_dauntless", cardId: cost.id });
   await waitFor(equipped, choice("turn_end", equipped.lord.id, "equipment"), "mandatory Equipment choice");
+  // The cost is visible only to the target after the exact W13 ACK.
+  const ackDeadline = Date.now() + 15_000;
+  let costControl;
+  do {
+    costControl = privateChoiceControl(equipped);
+    if (costControl.reserved === costControl.sealed && costControl.sealed === costControl.acked) break;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  } while (Date.now() < ackDeadline);
+  assert.equal(costControl.reserved, costControl.sealed);
+  assert.equal(costControl.sealed, costControl.acked);
+  const targetView = (await state(equipped.code, equipped.token, false, equipped.lord.id)).data;
+  const costOrigin = targetView.currentAction.turnEndCostOrigin;
+  const costEvent = targetView.timeline.find(e => e.id === costOrigin?.originEventId);
+  assert.ok(costOrigin && costEvent, "the target receives the acknowledged physical cost origin");
+  assert.deepEqual(costOrigin, { semantics: "PROVEN", effectId: "yue_jin_dauntless",
+    originEventId: costEvent.id, rootEventId: costEvent.id, rootResolutionId: costEvent.resolutionId,
+    triggerNoticeEventId: targetView.currentAction.presentation.readyAfterEventId,
+    sourceId: equipped.other.id, targetId: equipped.lord.id });
+  assert.equal(costEvent.publicCardEffects.find(f => f.effectId === "yue_jin_dauntless")?.materials[0]?.cardId, cost.id);
+  assert.equal((await state(equipped.code, equipped.token, false, equipped.other.id)).data.currentAction.turnEndCostOrigin, undefined,
+    "the paying source does not receive the target's private choice proof");
   assert.equal((await protectedRoomActAs("decline_trigger", equipped, equipped.lord.id)).status, 409);
   await act("trigger", equipped, equipped.lord.id, { providerId: "yue_jin_dauntless", cardKeys: [weapon.id] });
   const equippedDone = await next(equipped, equippedTurn.epoch);
@@ -5807,6 +5828,25 @@ registerProtectedRuntimeTest("FND-PORT-04B2 protected turn reactions settle real
   for (const id of [cost.id, weapon.id]) assert.equal(equippedDone.discard.filter(c => c.id === id).length, 1);
   assert.equal(Object.values(readPlayer(equipped.lord.id).equipment).some(c => c?.id === weapon.id), false);
   await assertSettled(equipped, equippedBefore, 5);
+  const completedView = (await state(equipped.code, equipped.token, false, equipped.lord.id)).data;
+  const effect = completedView.timeline.flatMap(event => event.publicCardEffects ?? [])
+    .find(proof => proof.effectId === "yue_jin_dauntless" && proof.effectClass === "EFFECT");
+  assert.ok(effect, "the actual Equipment discard has a committed Dauntless effect");
+  assert.equal(effect.activationEventId, costOrigin.originEventId);
+  assert.equal(effect.rootEventId, costOrigin.rootEventId);
+  assert.equal(effect.rootResolutionId, costOrigin.rootResolutionId);
+  assert.equal(effect.activationOwnerId, costOrigin.sourceId);
+  assert.equal(effect.targetId, costOrigin.targetId);
+  assert.equal(effect.materials[0]?.cardId, weapon.id);
+  assert.ok(completedView.timeline.every(event => event.canonicalDauntlessEffect === undefined),
+    "the server-only W13 receipt marker is never projected");
+  assert.equal(costEvent.publicCardEffects.find(proof => proof.effectId === "yue_jin_dauntless").rootEventId, undefined,
+    "the private cost-root reference is not published in the public cost fact");
+  assert.equal(completedView.currentAction.turnEndCostOrigin, undefined);
+  const beforeReplay = privateChoiceControl(equipped);
+  assert.equal((await protectedRoomActAs("trigger", equipped, equipped.lord.id,
+    { providerId: "yue_jin_dauntless", cardKeys: [weapon.id] })).status, 409);
+  assert.deepEqual(privateChoiceControl(equipped), beforeReplay, "the spent choice cannot commit twice");
 
   // Without Equipment, the same physical Basic cost deals one real damage.
   const bare = await openPrivateChoiceGame("zhao-yun", "yue-jin", hands("Peach"));

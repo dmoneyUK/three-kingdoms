@@ -269,6 +269,9 @@ export type TurnEndTriggerContinuation = {
   stage: "activation" | "equipment";
   sourceId?: string;
   targetId?: string;
+  /** Actual protected Dauntless payment and its original turn/window fence. */
+  costEventId?: string;
+  costBinding?: { roomUuid: string; turnEpoch: number; turnSeat: number; resolutionId: string; noticeEventId: string };
   resolvedEffectIds?: string[];
   /** Only a normally committed end-turn Discard owns this finite public handoff. */
   discardHandoff?: { eventId: string; actorId: string; cardCount: number; deadline: number };
@@ -382,6 +385,18 @@ export type CanonicalLossOrigin = {
 };
 
 /** The private viewer receives only the public causal identity of their own trigger. */
+/** Viewer-only proof of the committed Dauntless payment opening this choice. */
+export type TurnEndCostOrigin = {
+  semantics: "PROVEN";
+  effectId: "yue_jin_dauntless";
+  originEventId: string;
+  rootEventId: string;
+  rootResolutionId: string;
+  triggerNoticeEventId: string;
+  sourceId: string;
+  targetId: string;
+};
+
 export type TriggerOrigin =
   | (Omit<CanonicalLossOrigin, "rootEventId" | "rootResolutionId"> & {
     semantics: "PROVEN";
