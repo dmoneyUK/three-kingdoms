@@ -8291,3 +8291,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: C07-D64-CLOCK-BOUNDS
 - source_sha: f776c71353fd93b6aba113ca8580f9593e093769
 - payload: Matching durable ACK, exact clean exclusive checkout and task scope verified. Begin only the bounded diagnostic in APC-000715. Preserve the historical STOP and all required gates.
+
+### APC-000718
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_PAN_DEFEAT
+- kind: TASK_AVAILABLE
+- task_id: FND-PORT-02D2B-ZHIHENG-RETIRE
+- source_sha: f2ed81204a5aa5df18f62cfb1224980b6f4baf5c
+- design_ref: https://github.com/dmoneyUK/three-kingdoms/blob/87ee39e8/docs/AI_PLAYER_MANAGER_HANDOVER.md
+- payload: Resume the stopped Zhiheng review correction in a new exclusive checkout. Architect limits the proof to an already completed first equipment in an empty slot. Validate exact actor/turn, one settled equipment root and public event, unique physical slot, no pending/Work/scheduler, and all acknowledged revisions. Prove the preceding committed W05 receipt in the same transactional fence and validate equipment writer event/envelope/physical consistency. Never assume effect_id equals event_id. If existing data cannot establish the proof, stop with the precise gap. Preserve two original failures and the third Manager failure. One original focused validation only after a concrete correction, then STOP on failure. No schema, CI, activation, push or merge. Matching ACK before edits.
