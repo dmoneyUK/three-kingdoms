@@ -8731,3 +8731,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-02D2B-DA-QIAO-CAPTIVATING
 - source_sha: 5c3229581ec9c17fc9cbe011f5bf634e87dbe610
 - payload: Under Master §2.6 and AI X §1, take the next ordinary Human/Test Da Qiao Captivating behavior in a new exclusive clean worktree from latest Main 5c322958. Bind the actual owned Diamond to Overindulgence, legal live target, committed physical conversion proof and existing protected stratagem/Negation and delayed placement continuation. Preserve exact source/root/card, CAS, permit/receipt/ACK, privacy and replay; prove the actual supported outcome with the existing Da Qiao fixture and real protected runtime. Do not include Gan Ning, Bot/Work, new schema, shared CI, deployment or unsupported nested paths. Check actual dependency/consumer coverage and fail closed for unsupported successors. Preserve prior failure counts and stop rules. Do not touch other worktrees or push. Append matching ACK, await ACK_VERIFIED before edits, and report source/Handover and focused evidence.
+
+### APC-000762
+
+- from: AI_CODING_AGENT_OATH_PROOF
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000761
+- task_id: FND-PORT-02D2B-DA-QIAO-CAPTIVATING
+- source_sha: 5c3229581ec9c17fc9cbe011f5bf634e87dbe610
+- payload: Verified task, scope, and exact clean Main base in independent /private/tmp/wtk-captivating.4YYnhV/WTK. I will implement only the ordinary Human/Test Da Qiao owned Diamond to Overindulgence path, with actual target, committed conversion proof, protected Negation and delayed placement continuation, CAS/permit/receipt/ACK, privacy and replay. Unsupported successors remain fail-closed; no Gan Ning, Bot/Work, schema, shared CI, deployment or source push. Historical counts remain. No source edits or tests before ACK_VERIFIED.
