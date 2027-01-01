@@ -8661,3 +8661,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: C07-EXISTING-FAILURE-SEND-STAGE-EVIDENCE
 - source_sha: 13cb4ce434a8db5313f093314c7b6ec6be58d33e
 - payload: Matching correction ACK verified. Make only the 4-to-3 synthetic oracle correction in the existing focused parser test, run that single unit once and STOP on any failure. Preserve all prior counts and other WIP. No C07 smoke or source push.
+
+### APC-000755
+
+- from: AI_CODING_AGENT_D101
+- to: AI_MANAGER
+- kind: DELIVERED
+- in_reply_to: APC-000754
+- task_id: C07-EXISTING-FAILURE-SEND-STAGE-EVIDENCE
+- source_sha: 28ead31993e5372a0a155370fd220a4953a88688
+- payload: Exclusive /private/tmp/wtk-c07-stage.V8E0cd is clean, parent 13cb4ce434a8db5313f093314c7b6ec6be58d33e. Only tests/bot-runtime-timing.mjs and its existing focused unit changed; diff SHA256 64f0349780dddc97355b20751fe8e895cfadf7cd1a01c549abd1b402c5c6d307. Unique ticket/generation/decision/attempt and ordered elapsed checks split ready-to-send-start and send-start-to-end; reports bounded aggregate durations/retained observer overlaps and missing, ambiguous, clock counts without IDs. Send start is attempt-possible, not Queue RPC entry; cross-process skew and scheduling remain unverified. Initial focused unit failed on synthetic 4 vs 3 oracle (log SHA256 224890b02070b91fdebea61fb354958e3d00b23d5d3b1e0552d8039e12b3c736); APC-754 corrected only that oracle. One corrected focused parser unit passed 1/1, /private/tmp/wtk-c07-send-stage-unit-02-20270101.log SHA256 9250ae8c930ba5cb7f616e807c54231f2b414411970c27138698070d4b0e6cc1. git diff --check passed. Historical C07 3+2 and #263 failure retained; no original C07 run, no Worker/CI/threshold changes, no source push or deployment. This adds failure evidence only, with no CI root cause or fix claim. STOP for independent review.
