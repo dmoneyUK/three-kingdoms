@@ -1,6 +1,6 @@
 import type { Room } from "./room-contracts";
 import { isProvenBorrowedSwordAttackFollowUp } from "./borrowed-sword-follow-up";
-import type { LocalAxeReadIntent, LocalBorrowedSwordReadIntent, LocalComposureReadIntent, LocalDeflectionReadIntent, LocalGanglieReadIntent, LocalTargetPublicReadIntent, RoomSessionView } from "./room-command-gateway";
+import type { LocalAxeReadIntent, LocalBorrowedSwordReadIntent, LocalComposureReadIntent, LocalDeflectionReadIntent, LocalGanglieReadIntent, LocalLuoshenReadIntent, LocalTargetPublicReadIntent, RoomSessionView } from "./room-command-gateway";
 import { PRIVATE_HAND_REVEAL_DURATION_MS } from "../../game/private-hand.js";
 import { privateProofWindowContains } from "../../game/room-safety.js";
 import { cardDefinition } from "../../game/cards";
@@ -3429,11 +3429,261 @@ export function isLocalOrdinaryDiscardRead(room: Room | null): boolean {
     && action.actorId === viewer.id && action.legalActions.includes("discard_cards"));
 }
 
+// Luoshen uses the shared Judgement projection. The private receipt is only
+// available to Zhen Ji; Guicai's owner can prove only the public replacement.
+function localLuoshenOwner(room: Room | null) {
+  if (!localReadEnabled() || room?.status !== "playing" || !room.actionRevision
+    || !Number.isSafeInteger(room.publicPresentationTurn?.epoch)
+    || room.players.some(p => p.isBot || p.isTestPlayer && !(room.isTestRoom && room.isTestController))) return null;
+  const owners = room.players.filter(p => p.alive && p.hero === "zhen-ji" && p.seat === room.turnSeat);
+  return owners.length === 1 ? owners[0] : null;
+}
+
+function localLuoshenFacts(room: Room, ownerId: string) {
+  const events = room.timelineHistory ?? room.timeline;
+  return (room.presentationSnapshot?.publicJudgementPresentations ?? []).filter(fact => {
+    if (fact.semantics !== "PROVEN" || fact.visibility !== "PUBLIC" || fact.purpose !== "luoshen"
+      || fact.continuationKind !== "luoshen" || fact.targetId !== ownerId || fact.judgingPlayerId !== ownerId
+      || !fact.originatingAction || !fact.resolutionId || fact.originatingAction.resolutionId !== fact.resolutionId
+      || !fact.causal?.interactionId || !fact.causal.frameId || fact.causal.parentFrameId) return false;
+    const roots = events.filter(e => e.id === fact.originatingAction!.eventId);
+    const reveals = events.filter(e => e.id === fact.eventId);
+    const root = roots[0], reveal = reveals[0];
+    return roots.length === 1 && root.type === "message" && root.presentation !== false && !root.privateToPlayerId
+      && root.actorId === ownerId && root.resolutionId === fact.resolutionId
+      && root.message === room.players.find(p => p.id === ownerId)?.name + " uses Godess of Luo River."
+      && reveals.length === 1 && reveal.type === "card" && reveal.action === "reveal" && reveal.judgement === true
+      && reveal.presentation !== false && !reveal.privateToPlayerId && reveal.resolutionId === fact.resolutionId
+      && reveal.card.id === fact.effectiveCard.id && reveal.card.kind === fact.effectiveCard.kind
+      && reveal.card.suit === fact.effectiveCard.suit && reveal.card.rank === fact.effectiveCard.rank;
+  });
+}
+
+function localLuoshenArrival(room: Room, fact: ReturnType<typeof localLuoshenFacts>[number]) {
+  if (room.meId !== fact.targetId || fact.status !== "FINAL" || fact.judgementStatus !== "satisfied"
+    || !Number.isSafeInteger(room.serverNow)) return false;
+  const arrivals = (room.timelineHistory ?? room.timeline).filter(event => {
+    const proof = event.type === "card" ? event.privateHandTransfer : undefined;
+    return event.type === "card" && event.action === "gain" && event.presentation === false
+      && event.privateToPlayerId === room.meId && proof?.semantics === "PRIVATE_PROVEN"
+      && proof.transferId === event.id && proof.recipientId === room.meId && proof.sourcePlayerId === room.meId
+      && proof.sourceZone === "judgement" && proof.destinationZone === "hand" && proof.cardId === fact.effectiveCard.id
+      && proof.rootEventId === fact.eventId && proof.rootResolutionId === fact.resolutionId
+      && proof.interactionId === fact.causal?.interactionId && proof.frameId === fact.causal?.frameId
+      && Number.isSafeInteger(proof.committedAt) && proof.committedAt >= 0
+      && proof.committedAt <= room.serverNow!
+      && Number.isSafeInteger(proof.revealUntil) && proof.revealUntil - proof.committedAt === PRIVATE_HAND_REVEAL_DURATION_MS
+      && event.card.id === fact.effectiveCard.id && event.card.kind === fact.effectiveCard.kind
+      && event.card.suit === fact.effectiveCard.suit && event.card.rank === fact.effectiveCard.rank;
+  });
+  return arrivals.length === 1 && room.myHand.filter(card => card.id === fact.effectiveCard.id
+    && card.kind === fact.effectiveCard.kind && card.suit === fact.effectiveCard.suit && card.rank === fact.effectiveCard.rank).length === 1;
+}
+
+function localLuoshenWindow(room: Room | null) {
+  const owner = localLuoshenOwner(room);
+  if (!room || !owner || room.phase !== "response" || room.pending?.kind !== "trigger") return null;
+  const action = room.currentAction, snapshot = room.presentationSnapshot, scene = snapshot?.interaction;
+  if (action?.version !== 3 || action.kind !== "trigger" || !action.presentation?.readyAfterEventId
+    || !Number.isSafeInteger(action.deadline) || action.deadline < 0) return null;
+  const events = room.timelineHistory ?? room.timeline;
+  if (room.meId === owner.id && room.isMyTurn && room.isMyAction && action.actorId === owner.id
+    && action.triggerEvent === "turn_start" && action.legalActions.includes("trigger")
+    && action.legalActions.includes("decline_trigger") && action.declineAction === "decline_trigger"
+    && action.triggerOptions?.length === 1 && action.triggerOptions[0].effectId === "zhen_ji_luoshen"
+    && action.triggerOptions[0].selection === null && action.triggerOptions[0].allowDecline !== false) {
+    const notices = events.filter(e => e.id === action.presentation?.readyAfterEventId && e.type === "message"
+      && e.presentation !== false && !e.privateToPlayerId);
+    if (notices.length !== 1 || notices[0].type !== "message") return null;
+    const notice = notices[0];
+    if (notice.message === owner.name + " may use Godess of Luo River.") return { kind: "prompt" as const, owner, previous: null };
+    if (notice.message !== owner.name + " may use Godess of Luo River again." || !notice.resolutionId
+      || scene?.semantics !== "PROVEN" || scene.stage !== "JUDGEMENT" || scene.sourceId !== owner.id
+      || scene.activeFrameId !== scene.rootFrameId || scene.parentFrameId !== null) return null;
+    const finals = localLuoshenFacts(room, owner.id).filter(f => f.status === "FINAL" && f.judgementStatus === "satisfied"
+      && f.resolutionId === notice.resolutionId && f.causal?.interactionId === scene.interactionId
+      && f.causal.frameId === scene.rootFrameId && localLuoshenArrival(room, f));
+    return finals.length === 1 ? { kind: "prompt" as const, owner, previous: finals[0] } : null;
+  }
+  if (!scene || scene.semantics !== "PROVEN" || scene.stage !== "JUDGEMENT" || scene.sourceId !== owner.id
+    || scene.activeSourceId !== owner.id || scene.activeTargetIds.length !== 1 || scene.activeTargetIds[0] !== owner.id
+    || !scene.rootFrameId || scene.activeFrameId !== scene.rootFrameId || scene.parentFrameId !== null
+    || !scene.decisionActorId || scene.activeResolverId !== scene.decisionActorId
+    || !room.players.some(p => p.id === scene.decisionActorId && p.alive && p.hero === "simayi")
+    || action.actorId !== scene.decisionActorId || action.triggerEvent !== "judgement_revealed") return null;
+  const facts = localLuoshenFacts(room, owner.id).filter(f => f.phase === "ORIGINAL" && f.status === "PROVISIONAL"
+    && f.eventId === action.presentation?.readyAfterEventId && f.resolutionId === action.presentation.resolutionId
+    && f.causal?.interactionId === scene.interactionId && f.causal.frameId === scene.rootFrameId);
+  if (facts.length !== 1) return null;
+  const ownChoice = room.meId === scene.decisionActorId && room.isMyAction && action.legalActions.includes("trigger")
+    && action.legalActions.includes("decline_trigger") && action.triggerOptions?.length === 1
+    && action.triggerOptions[0].effectId === "sima_yi_guicai" && action.triggerOptions[0].selection?.type === "cards"
+    && action.triggerOptions[0].selection.min === 1 && action.triggerOptions[0].selection.max === 1;
+  return room.meId === owner.id || ownChoice
+    ? { kind: "judgement" as const, owner, fact: facts[0], ownChoice } : null;
+}
+
+function localLuoshenDraw(room: Room | null) {
+  const owner = localLuoshenOwner(room), action = room?.currentAction;
+  if (!room || !owner || room.meId !== owner.id || room.phase !== "draw" || room.pending !== null
+    || !room.isMyTurn || !room.isMyAction || action?.version !== 3 || action.kind !== "turn"
+    || action.actorId !== owner.id || !action.legalActions.includes("draw")) return null;
+  const failed = localLuoshenFacts(room, owner.id).filter(f => f.status === "FINAL" && f.judgementStatus === "unsatisfied");
+  const declines = room.timeline.filter(e => e.type === "message" && e.presentation !== false && !e.privateToPlayerId
+    && e.actorId === owner.id && Boolean(e.resolutionId)
+    && e.message === owner.name + " declines Godess of Luo River; normal turn processing begins.");
+  return failed.length + declines.length === 1 ? owner : null;
+}
+
+export function isLocalLuoshenRead(room: Room | null): boolean {
+  return Boolean(localLuoshenWindow(room) || localLuoshenDraw(room));
+}
+
+export function localLuoshenPostIntent(room: Room | null, action: string, extra: Record<string, unknown>): LocalLuoshenReadIntent | null {
+  if (action === "draw" && !Object.keys(extra).length && localLuoshenDraw(room)) return { kind: "draw" };
+  const window = localLuoshenWindow(room);
+  if (!window || !room || !room.isMyAction) return null;
+  if (action === "start_response_timer" && !Object.keys(extra).length && room.currentAction?.deadline === 0) return { kind: "arm" };
+  if (window.kind === "prompt") {
+    if (action === "trigger" && extra.providerId === "zhen_ji_luoshen" && Object.keys(extra).length === 1) return { kind: "open" };
+    return action === "decline_trigger" && !Object.keys(extra).length ? { kind: "decline" } : null;
+  }
+  if (!window.ownChoice) return null;
+  if (action === "decline_trigger" && !Object.keys(extra).length) return { kind: "keep" };
+  const selection = room.currentAction?.triggerOptions?.[0]?.selection;
+  const cardId = typeof extra.cardId === "string" && extra.cardIds === undefined ? extra.cardId
+    : extra.cardId === undefined && Array.isArray(extra.cardIds) && extra.cardIds.length === 1
+      && typeof extra.cardIds[0] === "string" ? extra.cardIds[0] : null;
+  return action === "trigger" && extra.providerId === "sima_yi_guicai" && Object.keys(extra).length === 2
+    && cardId && selection?.type === "cards" && selection.eligibleCardIds.includes(cardId)
+    && room.myHand.filter(card => card.id === cardId).length === 1 ? { kind: "replace", cardId } : null;
+}
+
+export function isLocalLuoshenPending(current: Room | null, candidate: Room): boolean {
+  return Boolean(current && localLuoshenWindow(current) && candidate.code === current.code && candidate.meId === current.meId
+    && candidate.status === "playing" && candidate.publicPresentationTurn?.epoch === current.publicPresentationTurn?.epoch
+    && candidate.phase === "resolving" && candidate.pending === null && candidate.currentAction?.kind === "none"
+    && candidate.currentAction.actorId === null && candidate.currentAction.legalActions.length === 0
+    && !candidate.isMyAction && Boolean(candidate.actionRevision));
+}
+
+/** A response body is only a hint. Publish the matching public Judgement and
+ * owner-only arrival from the same clocked viewer read, never from the POST. */
+export function isLocalLuoshenSuccessor(current: Room | null, candidate: Room, intent?: LocalLuoshenReadIntent): boolean {
+  const before = localLuoshenWindow(current);
+  if (!current || !localLuoshenOwner(candidate) || candidate.code !== current.code || candidate.meId !== current.meId
+    || candidate.publicPresentationTurn?.epoch !== current.publicPresentationTurn?.epoch || candidate.turnSeat !== current.turnSeat
+    || !candidate.actionRevision) return false;
+  const drawing = localLuoshenDraw(current);
+  if (drawing) {
+    if (intent?.kind !== "draw" || candidate.actionRevision === current.actionRevision || !Number.isSafeInteger(candidate.serverNow)
+      || !["play", "play-struck"].includes(candidate.phase ?? "") || candidate.pending !== null
+      || !candidate.isMyTurn || !candidate.isMyAction || candidate.currentAction?.kind !== "turn"
+      || candidate.currentAction.actorId !== drawing.id) return false;
+    const facts = uniquePublicFacts(candidate)?.filter(f => f.semantics === "PROVEN" && f.visibility === "PUBLIC"
+      && f.category === "EFFECT_APPLIED" && f.actorId === drawing.id && f.rootEventId === f.eventId
+      && f.affectedPlayerIds.length === 1 && f.affectedPlayerIds[0] === drawing.id && f.effect?.kind === "draw_phase"
+      && f.committedOutcome?.semantics === "PROVEN" && f.committedOutcome.visibility === "PUBLIC"
+      && f.committedOutcome.eventId === f.eventId && f.committedOutcome.rootEventId === f.eventId
+      && f.committedOutcome.source.kind === "phase" && f.committedOutcome.source.label === "Draw Phase"
+      && f.committedOutcome.changes.length === 1 && f.committedOutcome.changes[0].kind === "CARD_DRAWN"
+      && f.committedOutcome.changes[0].playerId === drawing.id && f.committedOutcome.changes[0].fromZone === "DECK"
+      && f.committedOutcome.changes[0].toZone === "HAND" && [1, 2].includes(f.committedOutcome.changes[0].amount)
+      && (candidate.timelineHistory ?? candidate.timeline).filter(e => e.id === f.eventId && e.type === "message"
+        && e.presentation !== false && !e.privateToPlayerId && e.actorId === drawing.id
+        && e.publicFact?.category === "EFFECT_APPLIED").length === 1) ?? [];
+    if (facts.length !== 1) return false;
+    const fact = facts[0], oldIds = new Set((current.timelineHistory ?? current.timeline).map(e => e.id));
+    if (oldIds.has(fact.eventId)) return false;
+    const arrivals = (candidate.timelineHistory ?? candidate.timeline).filter(e => e.type === "card" && e.action === "draw"
+      && e.presentation === false && e.privateToPlayerId === drawing.id && e.privateHandTransfer?.semantics === "PRIVATE_PROVEN"
+      && e.privateHandTransfer.transferId === e.id && e.privateHandTransfer.cardId === e.card.id
+      && e.privateHandTransfer.recipientId === drawing.id && e.privateHandTransfer.sourceZone === "deck"
+      && e.privateHandTransfer.destinationZone === "hand" && e.privateHandTransfer.rootEventId === fact.eventId
+      && Number.isSafeInteger(e.privateHandTransfer.committedAt) && e.privateHandTransfer.committedAt >= 0
+      && e.privateHandTransfer.committedAt <= candidate.serverNow! && Number.isSafeInteger(e.privateHandTransfer.revealUntil)
+      && e.privateHandTransfer.revealUntil - e.privateHandTransfer.committedAt === PRIVATE_HAND_REVEAL_DURATION_MS);
+    const ids = new Set(arrivals.flatMap(e => e.type === "card" ? [e.card.id] : []));
+    const count = fact.committedOutcome!.changes[0].amount;
+    return arrivals.length === count && ids.size === count && candidate.myHand.length === current.myHand.length + count
+      && new Set(candidate.myHand.map(c => c.id)).size === candidate.myHand.length
+      && current.myHand.every(c => candidate.myHand.filter(n => n.id === c.id && n.kind === c.kind && n.suit === c.suit && n.rank === c.rank).length === 1)
+      && arrivals.every(e => e.type === "card" && candidate.myHand.filter(c => c.id === e.card.id && c.kind === e.card.kind
+        && c.suit === e.card.suit && c.rank === e.card.rank).length === 1 && !current.myHand.some(c => c.id === e.card.id));
+  }
+  if (!before) return false;
+  if (intent?.kind === "arm") {
+    const after = localLuoshenWindow(candidate);
+    return Boolean(after?.kind === before.kind && current.currentAction?.deadline === 0 && candidate.currentAction
+      && candidate.currentAction.deadline > 0 && candidate.actionRevision === current.actionRevision
+      && candidate.currentAction.presentation?.readyAfterEventId === current.currentAction?.presentation?.readyAfterEventId
+      && candidate.currentAction.presentation?.resolutionId === current.currentAction?.presentation?.resolutionId);
+  }
+  if (candidate.actionRevision === current.actionRevision) return false;
+  const sameCard = (a: Room["myHand"][number], b: Room["myHand"][number]) =>
+    a.id === b.id && a.kind === b.kind && a.suit === b.suit && a.rank === b.rank;
+  const sameHand = (removed?: string, added?: { id: string; kind: string; suit: string; rank: string }) =>
+    candidate.myHand.length === current.myHand.length - (removed ? 1 : 0) + (added ? 1 : 0)
+    && new Set(candidate.myHand.map(card => card.id)).size === candidate.myHand.length
+    && current.myHand.filter(card => card.id !== removed).every(card => candidate.myHand.filter(next => sameCard(card, next)).length === 1)
+    && (!added || candidate.myHand.filter(card => card.id === added.id && card.kind === added.kind
+      && card.suit === added.suit && card.rank === added.rank).length === 1);
+  if (before.kind === "prompt" && intent?.kind === "decline") {
+    const oldIds = new Set((current.timelineHistory ?? current.timeline).map(e => e.id));
+    const notices = (candidate.timelineHistory ?? candidate.timeline).filter(e => !oldIds.has(e.id) && e.type === "message"
+      && e.presentation !== false && !e.privateToPlayerId && e.actorId === before.owner.id && Boolean(e.resolutionId)
+      && e.message === before.owner.name + " declines Godess of Luo River; normal turn processing begins.");
+    return notices.length === 1 && ["draw", "play", "play-struck"].includes(candidate.phase ?? "") && candidate.pending === null
+      && candidate.currentAction?.kind === "turn" && candidate.currentAction.actorId === before.owner.id && sameHand();
+  }
+  if (before.kind === "prompt" && intent && intent.kind !== "open") return false;
+  if (before.kind === "judgement" && intent && intent.kind !== "replace" && intent.kind !== "keep") return false;
+  const oldIds = new Set((current.timelineHistory ?? current.timeline).map(e => e.id));
+  const facts = localLuoshenFacts(candidate, before.owner.id).filter(f => before.kind === "judgement"
+    ? f.judgementId === before.fact.judgementId && f.resolutionId === before.fact.resolutionId
+      && f.originatingAction?.eventId === before.fact.originatingAction?.eventId
+      && f.causal?.interactionId === before.fact.causal?.interactionId && f.causal?.frameId === before.fact.causal?.frameId
+    : Boolean(f.originatingAction && !oldIds.has(f.originatingAction.eventId))
+      && (!before.previous || f.causal?.interactionId === before.previous.causal?.interactionId
+        && f.causal?.frameId === before.previous.causal?.frameId));
+  if (new Set(facts.map(f => f.judgementId)).size !== 1) return false;
+  const provisional = facts.filter(f => f.status === "PROVISIONAL"), finals = facts.filter(f => f.status === "FINAL");
+  if (before.kind === "prompt" && provisional.length === 1 && !finals.length) {
+    const next = localLuoshenWindow(candidate);
+    return next?.kind === "judgement" && next.fact.eventId === provisional[0].eventId && sameHand();
+  }
+  if (finals.length !== 1) return false;
+  const final = finals[0];
+  const removed = intent?.kind === "replace" ? intent.cardId : undefined;
+  if (removed && (final.phase !== "REPLACEMENT" || final.replacement?.actorId !== current.meId
+    || final.replacement.materialOwnerId !== current.meId || final.replacement.physicalCardId !== removed
+    || final.replacement.fromZone !== "HAND" || final.replacement.toZone !== "JUDGEMENT"
+    || !current.myHand.some(card => sameCard(card, final.effectiveCard)))) return false;
+  if (intent?.kind === "keep" && final.phase !== "ORIGINAL") return false;
+  if (before.kind === "judgement" && before.ownChoice && !intent) return false;
+  if (final.judgementStatus === "satisfied") {
+    if (candidate.meId === before.owner.id) {
+      const next = localLuoshenWindow(candidate);
+      return localLuoshenArrival(candidate, final) && next?.kind === "prompt" && next.previous?.eventId === final.eventId
+        && sameHand(undefined, final.effectiveCard);
+    }
+    const scene = candidate.presentationSnapshot?.interaction, action = candidate.currentAction;
+    const notices = (candidate.timelineHistory ?? candidate.timeline).filter(e => e.id === action?.presentation?.readyAfterEventId
+      && e.type === "message" && e.presentation !== false && !e.privateToPlayerId && e.resolutionId === final.resolutionId
+      && e.message === before.owner.name + " may use Godess of Luo River again.");
+    return candidate.phase === "response" && action?.kind === "trigger" && action.actorId === before.owner.id
+      && scene?.semantics === "PROVEN" && scene.sourceId === before.owner.id && scene.interactionId === final.causal?.interactionId
+      && scene.rootFrameId === final.causal?.frameId && notices.length === 1 && sameHand(removed);
+  }
+  return ["draw", "play", "play-struck"].includes(candidate.phase ?? "") && candidate.pending === null
+    && candidate.currentAction?.kind === "turn" && candidate.currentAction.actorId === before.owner.id && sameHand(removed);
+}
+
 export function localRoomReadCapability(room: Room | null): "v1" | "local-coherent" | undefined {
   if (!localReadEnabled()) return undefined;
   if (room?.status === "lobby" && !room.isTestRoom && !room.isTestController) return "v1";
   if (room?.status !== "playing") return undefined;
-  if (isLocalBetrothmentRead(room) || isLocalRendeRead(room) || isLocalRendeRecipientRead(room) || isLocalCavalryRead(room) || isLocalComposureTurnRead(room) || isLocalComposureRead(room) || isLocalGanglieRead(room) || isLocalPanFengAxeRead(room) || isLocalOrdinaryDiscardRead(room) || isLocalRetaliationRead(room) || isLocalCommittedLossWindow(room) || isLocalTriumphantRead(room) || isLocalJianxiongRead(room) || isLocalSelfSacrificeRead(room) || isLocalProdigalHealerRead(room)
+  if (isLocalLuoshenRead(room) || isLocalBetrothmentRead(room) || isLocalRendeRead(room) || isLocalRendeRecipientRead(room) || isLocalCavalryRead(room) || isLocalComposureTurnRead(room) || isLocalComposureRead(room) || isLocalGanglieRead(room) || isLocalPanFengAxeRead(room) || isLocalOrdinaryDiscardRead(room) || isLocalRetaliationRead(room) || isLocalCommittedLossWindow(room) || isLocalTriumphantRead(room) || isLocalJianxiongRead(room) || isLocalSelfSacrificeRead(room) || isLocalProdigalHealerRead(room)
     || isLocalOathNegation(room) || isLocalOathRecoveryRead(room) || isLocalBumperHarvestFinalHold(room) || isLocalDyingWindowRead(room)
     || isLocalBorrowedSwordRead(room)) return "local-coherent";
   if (localZhugeStargazing(room) || localGuoJiaJudgement(room) || localGuoJiaArrival(room) || localGuoJiaLegacyWindow(room) || localGuoJiaLegacyArrival(room) || localLightningJudgement(room) || isLocalEightTrigramsWindow(room)

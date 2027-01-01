@@ -16,6 +16,7 @@ export type RoomSessionView = Readonly<{
 export type LocalAxeReadIntent = { kind: "apply"; cardIds: readonly string[] } | { kind: "decline" };
 export type LocalComposureReadIntent = "open" | "arm" | "apply" | "decline";
 export type LocalGanglieReadIntent = "arm" | "judge" | "take_damage";
+export type LocalLuoshenReadIntent = { kind: "arm" | "open" | "decline" | "keep" | "draw" } | { kind: "replace"; cardId: string };
 export type LocalJianxiongReadIntent = "apply" | "decline";
 export type LocalTargetPublicReadIntent = { zone: "equipment" | "judgement"; cardId: string };
 export type LocalDeflectionReadIntent = { cardId: string; targetId: string };
@@ -109,6 +110,11 @@ export type RoomCommandGatewayOptions<TRoom extends RoomSessionRoom> = {
   localGangliePostIntent?: (room: TRoom, view: RoomSessionView, action: string, extra: Record<string, unknown>) => LocalGanglieReadIntent | null;
   isLocalGanglieClockReady?: (view: RoomSessionView) => boolean;
   retainLocalGanglieResult?: (current: TRoom, room: TRoom, view: RoomSessionView, intent: LocalGanglieReadIntent) => boolean;
+  localLuoshenPostIntent?: (room: TRoom, view: RoomSessionView, action: string, extra: Record<string, unknown>) => LocalLuoshenReadIntent | null;
+  isLocalLuoshenClockReady?: (view: RoomSessionView) => boolean;
+  retainLocalLuoshenResult?: (current: TRoom, room: TRoom, view: RoomSessionView, intent: LocalLuoshenReadIntent) => boolean;
+  canWaitForLocalLuoshenRead?: (room: TRoom, view: RoomSessionView) => boolean;
+  allowLegacyLuoshenRead?: (room: TRoom | null | undefined) => boolean;
   localJianxiongPostIntent?: (room: TRoom, view: RoomSessionView, action: string, extra: Record<string, unknown>) => LocalJianxiongReadIntent | null;
   retainLocalJianxiongResult?: (current: TRoom, room: TRoom, view: RoomSessionView, intent: LocalJianxiongReadIntent) => boolean;
   retainLocalAxeResult?: (room: TRoom, view: RoomSessionView, intent: LocalAxeReadIntent, revision: string) => boolean;
@@ -252,6 +258,11 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
   private readonly localGangliePostIntent: RoomCommandGatewayOptions<TRoom>["localGangliePostIntent"];
   private readonly isLocalGanglieClockReady: RoomCommandGatewayOptions<TRoom>["isLocalGanglieClockReady"];
   private readonly retainLocalGanglieResult: RoomCommandGatewayOptions<TRoom>["retainLocalGanglieResult"];
+  private readonly localLuoshenPostIntent: RoomCommandGatewayOptions<TRoom>["localLuoshenPostIntent"];
+  private readonly isLocalLuoshenClockReady: RoomCommandGatewayOptions<TRoom>["isLocalLuoshenClockReady"];
+  private readonly retainLocalLuoshenResult: RoomCommandGatewayOptions<TRoom>["retainLocalLuoshenResult"];
+  private readonly canWaitForLocalLuoshenRead: RoomCommandGatewayOptions<TRoom>["canWaitForLocalLuoshenRead"];
+  private readonly allowLegacyLuoshenRead: RoomCommandGatewayOptions<TRoom>["allowLegacyLuoshenRead"];
   private readonly localJianxiongPostIntent: RoomCommandGatewayOptions<TRoom>["localJianxiongPostIntent"];
   private readonly retainLocalJianxiongResult: RoomCommandGatewayOptions<TRoom>["retainLocalJianxiongResult"];
   private readonly canRefreshLocalDyingFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalDyingFromPost"];
@@ -329,6 +340,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
   private deflectionReadIntent: { epoch: number; instance: string; viewerId: string; revision: string; intent: LocalDeflectionReadIntent } | null = null;
   private composureReadIntent: { epoch: number; instance: string; viewerId: string; room: TRoom; intent: LocalComposureReadIntent; continued: boolean } | null = null;
   private ganglieReadIntent: { epoch: number; instance: string; viewerId: string; room: TRoom; intent: LocalGanglieReadIntent } | null = null;
+  private luoshenReadIntent: { epoch: number; instance: string; viewerId: string; room: TRoom; intent: LocalLuoshenReadIntent } | null = null;
   private jianxiongReadIntent: { epoch: number; instance: string; viewerId: string; room: TRoom; intent: LocalJianxiongReadIntent } | null = null;
   private visible = true;
   private visibilityGeneration = 0;
@@ -361,6 +373,11 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.localGangliePostIntent = options.localGangliePostIntent;
     this.isLocalGanglieClockReady = options.isLocalGanglieClockReady;
     this.retainLocalGanglieResult = options.retainLocalGanglieResult;
+    this.localLuoshenPostIntent = options.localLuoshenPostIntent;
+    this.isLocalLuoshenClockReady = options.isLocalLuoshenClockReady;
+    this.retainLocalLuoshenResult = options.retainLocalLuoshenResult;
+    this.canWaitForLocalLuoshenRead = options.canWaitForLocalLuoshenRead;
+    this.allowLegacyLuoshenRead = options.allowLegacyLuoshenRead;
     this.localJianxiongPostIntent = options.localJianxiongPostIntent;
     this.retainLocalJianxiongResult = options.retainLocalJianxiongResult;
     this.canRefreshLocalDyingFromPost = options.canRefreshLocalDyingFromPost;
@@ -597,6 +614,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.deflectionReadIntent = null;
     this.composureReadIntent = null;
     this.ganglieReadIntent = null;
+    this.luoshenReadIntent = null;
     this.jianxiongReadIntent = null;
     this.legacyLocalReadEpoch = null;
     this.validator = null;
@@ -818,7 +836,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
             const roomMode = this.readMode(room);
             if (mode === "local-coherent" && !roomMode && interpreted.kind === "candidate-body"
               && capture.instance === instance && (this.canWaitForLocalEquipmentRead?.(room, this.view) || this.canWaitForLocalAxeRead?.(room, this.view)
-                || this.canWaitForLocalCavalryRead?.(room, this.view) || this.canWaitForLocalSelfSacrificeRead?.(room, this.view)
+                || this.canWaitForLocalCavalryRead?.(room, this.view) || this.canWaitForLocalLuoshenRead?.(room, this.view) || this.canWaitForLocalSelfSacrificeRead?.(room, this.view)
                 || this.canWaitForLocalBetrothmentRead?.(room, this.view)
                 || this.canWaitForLocalProdigalHealerRead?.(room, this.view))) {
               // The protected server checkpoint is still running. Keep the current
@@ -914,10 +932,19 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
               this.activateSession(capture.code, capture.token, capture.viewerId, true);
               return await this.refresh({ forceFresh: true, reason: "read-mode-retired" });
             }
+            const luoshenIntent = this.luoshenReadIntent;
+            const luoshenResult = Boolean(luoshenIntent && interpreted.kind === "candidate-body"
+              && luoshenIntent.epoch === capture.epoch && luoshenIntent.instance === instance
+              && luoshenIntent.viewerId === capture.viewerId
+              && this.retainLocalLuoshenResult?.(luoshenIntent.room, room, this.view, luoshenIntent.intent));
+            if (luoshenIntent && !luoshenResult) {
+              this.activateSession(capture.code, capture.token, capture.viewerId, true);
+              return await this.refresh({ forceFresh: true, reason: "read-mode-retired" });
+            }
             const retainResult = mode === "local-coherent" && !roomMode && interpreted.kind === "candidate-body"
               && capture.instance === instance
               && room.status === "playing" && typeof room.actionRevision === "string" && Boolean(room.actionRevision)
-              && Boolean(committedLossResult || triumphantResult || selfSacrificeResult || betrothmentResult || rendeResult || prodigalHealerResult || swordResult || deflectionResult || composureResult || ganglieResult || jianxiongResult || this.retainLocalCoherentResult?.(room, this.view) || (axeIntent
+              && Boolean(committedLossResult || triumphantResult || selfSacrificeResult || betrothmentResult || rendeResult || prodigalHealerResult || swordResult || deflectionResult || composureResult || ganglieResult || luoshenResult || jianxiongResult || this.retainLocalCoherentResult?.(room, this.view) || (axeIntent
                 && axeIntent.epoch === capture.epoch && axeIntent.instance === instance && axeIntent.viewerId === capture.viewerId
                 && this.retainLocalAxeResult?.(room, this.view, axeIntent.intent, axeIntent.revision)) || acceptedPublicTarget);
             if (mode === "local-coherent" && !roomMode && !retainResult) {
@@ -959,6 +986,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
                 this.composureReadIntent = composureResult === "continuing" ? { ...composureIntent, continued: true } : null;
               }
               if (ganglieResult && this.ganglieReadIntent === ganglieIntent) this.ganglieReadIntent = null;
+              if (luoshenResult && this.luoshenReadIntent === luoshenIntent) this.luoshenReadIntent = null;
               if (jianxiongResult && this.jianxiongReadIntent === jianxiongIntent) this.jianxiongReadIntent = null;
               this.testController = Boolean(room.isTestController);
               this.validator = roomMode === "v1"
@@ -1002,7 +1030,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
                 || this.allowLegacyHarvestRead?.(room) || this.allowLegacyOathRead?.(room) || this.allowLegacyDyingRead?.(room)
                 || this.allowLegacyOrdinaryDiscardRead?.(room) || this.allowLegacyTargetPublicRead?.(room) || this.allowLegacyRetaliationRead?.(room)
                 || this.allowLegacyBorrowedSwordRead?.(room) || this.allowLegacyDeflectionRead?.(room) || this.allowLegacyComposureRead?.(room)
-                || this.allowLegacyGanglieRead?.(room))) {
+                || this.allowLegacyGanglieRead?.(room) || this.allowLegacyLuoshenRead?.(room))) {
               this.legacyLocalReadEpoch = capture.epoch;
               return await this.publishLegacyRead(capture, room, response.status, diagnostic);
             }
@@ -1128,6 +1156,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.deflectionReadIntent = null;
     this.composureReadIntent = null;
     this.ganglieReadIntent = null;
+    this.luoshenReadIntent = null;
     this.jianxiongReadIntent = null;
     this.generation += 1;
     this.needsFreshSync = true;
@@ -1269,6 +1298,19 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
         || fresh.actionRevision !== revision || !this.localGangliePostIntent?.(fresh, this.view, action, input.extra ?? {})
         || !bound.instance && this.readMode(fresh) === "local-coherent"
         || bound.instance && !this.isLocalGanglieClockReady?.(this.view)) return false;
+      input = { ...input, room: fresh };
+      capture = bound;
+    }
+    if ((!capture.instance || !this.isLocalLuoshenClockReady?.(this.view)) && input.room && this.readMode(input.room) === "local-coherent"
+      && this.localLuoshenPostIntent?.(input.room, this.view, action, input.extra ?? {})) {
+      const previous = capture, revision = input.room.actionRevision;
+      const fresh = await this.refresh({ forceFresh: true, reason: "luoshen-scope" });
+      const bound = this.capture();
+      if (!fresh || !bound || bound.code !== previous.code || bound.token !== previous.token
+        || bound.viewerId !== previous.viewerId || fresh.code !== previous.code || fresh.meId !== previous.viewerId
+        || fresh.actionRevision !== revision || !this.localLuoshenPostIntent?.(fresh, this.view, action, input.extra ?? {})
+        || !bound.instance && this.readMode(fresh) === "local-coherent"
+        || bound.instance && !this.isLocalLuoshenClockReady?.(this.view)) return false;
       input = { ...input, room: fresh };
       capture = bound;
     }
@@ -1449,6 +1491,15 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
           && (room.meId === capture.viewerId || isTestController && room.isTestController) && nextToken === capture.token);
         if (deferSelectedGanglie && ganglieIntent && capture.instance && capture.viewerId && currentRoom) {
           this.ganglieReadIntent = { epoch: capture.epoch, instance: capture.instance, viewerId: capture.viewerId, room: currentRoom, intent: ganglieIntent };
+        }
+        const luoshenIntent = raw.stale !== true && hadLocalCoherentRead && capture.instance && capture.viewerId
+          && currentRoom?.code === capture.code && currentRoom.meId === capture.viewerId && !write?.conflicted
+          ? this.localLuoshenPostIntent?.(currentRoom, this.view, action, input.extra ?? {}) ?? null : null;
+        const deferSelectedLuoshen = Boolean(luoshenIntent && capture.instance && capture.viewerId && currentRoom
+          && room.status === "playing" && room.code === capture.code && targetViewer === capture.viewerId
+          && (room.meId === capture.viewerId || isTestController && room.isTestController) && nextToken === capture.token);
+        if (deferSelectedLuoshen && luoshenIntent && capture.instance && capture.viewerId && currentRoom) {
+          this.luoshenReadIntent = { epoch: capture.epoch, instance: capture.instance, viewerId: capture.viewerId, room: currentRoom, intent: luoshenIntent };
         }
         const deferSelectedDodgeHint = action === "respond" && raw.stale !== true && hadLocalCoherentRead
           && Boolean(capture.instance && capture.viewerId && isTestController && room.isTestController)
@@ -1668,20 +1719,20 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
             input.extra?.providerId, input.extra?.cardId, input.extra?.cardIds));
         deferCavalryRefresh = deferSelectedCavalry;
         deferEquipmentRefresh = deferSelectedEquipment || deferSelectedAxe || deferSelectedSelfSacrifice || deferSelectedBetrothment || deferSelectedProdigalHealer;
-        if (deferResult || deferSelectedDiscard || deferSelectedComposure || deferSelectedJianxiong || deferSelectedGanglie || deferSelectedDodgeHint || deferSelectedDrawTwo || deferSelectedDying || deferSelectedJijiangDamage
+        if (deferResult || deferSelectedDiscard || deferSelectedComposure || deferSelectedJianxiong || deferSelectedGanglie || deferSelectedLuoshen || deferSelectedDodgeHint || deferSelectedDrawTwo || deferSelectedDying || deferSelectedJijiangDamage
           || deferSelectedGuoJia || deferSelectedGuoJiaLegacy || deferSelectedTriumphant || selectedRende || deferSelectedCommittedLoss || deferSelectedRetaliation || deferSelectedStargazing || deferSelectedLightning || deferSelectedEightTrigrams || deferCavalryRefresh || deferEquipmentRefresh || deferSelectedTargetHand || deferSelectedTargetPublic || deferSelectedBorrowedSword || deferSelectedDeflection || deferSelectedYinYang || deferSelectedGreenDragon) {
           // Only the authorized fresh GET may publish the successor and its clock.
           publishRoom = false;
           shouldRefresh = true;
         }
         const retireInstance = Boolean(capture.instance && (selectedRende && !deferSelectedRende || this.readMode(room) !== "v1")
-          && !deferResult && !deferSelectedDiscard && !deferSelectedComposure && !deferSelectedJianxiong && !deferSelectedGanglie && !deferSelectedDodgeHint && !deferSelectedDrawTwo && !deferSelectedDying && !deferSelectedJijiangDamage
+          && !deferResult && !deferSelectedDiscard && !deferSelectedComposure && !deferSelectedJianxiong && !deferSelectedGanglie && !deferSelectedLuoshen && !deferSelectedDodgeHint && !deferSelectedDrawTwo && !deferSelectedDying && !deferSelectedJijiangDamage
           && !deferSelectedGuoJia && !deferSelectedGuoJiaLegacy && !deferSelectedTriumphant && !deferSelectedRende && !deferSelectedCommittedLoss && !deferSelectedRetaliation && !deferSelectedStargazing && !deferSelectedLightning && !deferSelectedEightTrigrams && !deferCavalryRefresh && !deferEquipmentRefresh && !deferSelectedTargetHand && !deferSelectedTargetPublic && !deferSelectedBorrowedSword && !deferSelectedDeflection && !deferSelectedYinYang && !deferSelectedGreenDragon);
         if (targetViewer !== capture.viewerId || nextToken !== capture.token || bootstrap || retireInstance) {
           const changed = this.activateSession(room.code, nextToken, targetViewer ?? (bootstrap ? room.meId : capture.viewerId), retireInstance);
           capture = { ...changed, generation: this.generation, dispatchedAt: this.now() };
         }
-        if (!deferSelectedDiscard && !deferSelectedComposure && !deferSelectedJianxiong && !deferSelectedGanglie && !deferSelectedDodgeHint && !deferSelectedDrawTwo && !deferSelectedDying && !deferSelectedJijiangDamage && !deferSelectedGuoJia
+        if (!deferSelectedDiscard && !deferSelectedComposure && !deferSelectedJianxiong && !deferSelectedGanglie && !deferSelectedLuoshen && !deferSelectedDodgeHint && !deferSelectedDrawTwo && !deferSelectedDying && !deferSelectedJijiangDamage && !deferSelectedGuoJia
           && !deferSelectedGuoJiaLegacy && !deferSelectedTriumphant && !deferSelectedRende && !deferSelectedCommittedLoss && !deferSelectedRetaliation && !deferSelectedStargazing && !deferSelectedLightning && !deferSelectedEightTrigrams && !deferCavalryRefresh && !deferEquipmentRefresh && !deferSelectedTargetHand && !deferSelectedTargetPublic && !deferSelectedBorrowedSword && !deferSelectedDeflection && !deferSelectedYinYang && !deferSelectedGreenDragon) this.testController = Boolean(room.isTestController);
 
         const activeWrites = this.writesByRoom.get(write?.roomCode ?? capture.code);
@@ -1691,6 +1742,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
           this.borrowedSwordReadIntent = null;
           this.deflectionReadIntent = null;
           this.ganglieReadIntent = null;
+          this.luoshenReadIntent = null;
           this.jianxiongReadIntent = null;
           publishRoom = false;
           shouldRefresh = true;
@@ -1778,6 +1830,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.deflectionReadIntent = null;
     this.composureReadIntent = null;
     this.ganglieReadIntent = null;
+    this.luoshenReadIntent = null;
     this.jianxiongReadIntent = null;
     this.legacyLocalReadEpoch = null;
     this.validator = null;
@@ -1801,6 +1854,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.coherentResult = null;
     this.composureReadIntent = null;
     this.ganglieReadIntent = null;
+    this.luoshenReadIntent = null;
     this.jianxiongReadIntent = null;
     this.legacyLocalReadEpoch = null;
     this.clearReadValidation();
