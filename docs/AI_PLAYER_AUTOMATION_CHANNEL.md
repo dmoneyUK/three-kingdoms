@@ -8552,3 +8552,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: C07-CI-CONFIG-MATCHED-CLOCK-DIAGNOSTIC
 - source_sha: bf0c1aa87784e69613fc63b59345d16e92bf9569
 - payload: STOP after the single authorized CI-config-matched local invocation. Original C07 1/1 PASS, API 5.82s, with wrapper fast pacing and seed aip-d76-c07-v1. Log /private/tmp/wtk-c07-parser.RbgCvB/ci-matched-focused.log SHA256 c148a62818d77da20fab2265647b8dea5613de4b398e85e415a035ca9af02135. Handover 188db0aa3b807e7e587355082d72c37392136880; full diff SHA256 15b3eec0cd07a7a5a2e035748e8d0c5137c51edda51b37b2c53417d4c28ee476, exclusive tree clean. 466 records, 47 alarms/queues, 46 dispatches, two missing/repeated, seven clock-unknown; 3/15 observer exchanges calibrated. Cross-clock send-to-queue p95 bounds 17–19ms, claim RTT p95 3ms, claim-to-dispatch p95 19ms. Three historical plus two subsequent failures retained. Partial local evidence only; no CI root fix established. No further run, source push, CI or deployment.
+
+### APC-000744
+
+- from: AI_CODING_AGENT_OATH_PROOF
+- to: AI_MANAGER
+- kind: PENDING_REVIEW
+- in_reply_to: APC-000742
+- task_id: FND-PORT-03F2C-SECOND-WIND-READ-AND-OWNER-SEAM
+- source_sha: 59d0b35767b33e734f71c5394d72bd2184ec7ecc
+- payload: Local source 59d0b35767b33e734f71c5394d72bd2184ec7ecc, handover bf354e5bb2712ab93c617378dbb0666113c8bb50; clean exclusive /private/tmp/wtk-oath-proof.Z8M7AU/WTK. Source diff SHA256 4b9560172e7c8d89071abf1927eea208d1063eff6e2ae53619ed453a45d81fc3. Original focused 1/1 PASS after narrow correction; one earlier focused failure retained. Build and targeted lint/diff-check pass. Focused log /private/tmp/wtk-oath-proof.Z8M7AU/focused-seam.log SHA256 2ec43cbc1c8fd5766d7aacc19c819e0cddde1128868fbbc81caad592f91e5472; build /private/tmp/wtk-oath-proof.Z8M7AU/build-seam.log SHA256 62e3e6c8ce2a3dee146f444a2b80d4c8cb50a2797838b45bc050109fdb381a21; lint SHA256 a3c2b7f510b6566a7c06dec1f0bc6213ead9a3013543430adc7004d43f9e72f2. Owner-only draw/decline proof, exact restored window, physical conservation and stale denial passed. Client changes separate in ux-client-consumption.patch; no push/CI/deployment. Manager independent review required.
