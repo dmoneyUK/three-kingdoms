@@ -5515,7 +5515,7 @@ export function buildCanonicalZhiheng(snapshot: CanonicalSnapshot, actorId: stri
   const { room, protocol } = snapshot;
   if (protocol.kind !== "protected" || protocol.control.lifecycle !== "active" || protocol.control.scheduler_initialized !== 1
     || room.status !== "playing" || room.write_protocol !== 1 || !["play", "play-struck"].includes(room.phase ?? "")
-    || room.pending_json !== null || room.turn_seat === null || room.shared_response_commit_id
+    || room.pending_json !== null || room.causal_envelope_json !== null || room.turn_seat === null || room.shared_response_commit_id
     || snapshot.work.length || snapshot.scheduler || snapshot.scratchCount || snapshot.submissions.length
     || !judgementRosterIsHumanOrControlledTest(snapshot) || !judgementCardLocations(snapshot)
     || !/^[0-9a-f]{64}$/.test(tokenHash) || !actionRevision || actionRevision.length > 512
