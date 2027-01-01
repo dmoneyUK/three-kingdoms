@@ -1,18 +1,15 @@
 # WTK GPP 会话交接
 
-**2027-01-01 23:47 UTC · Main `7f77e99c` · 产品计分 R23**
+**2027-01-01 23:56 UTC · Main `a13621de` · Owner 暂停**
 
-## 恢复入口
+## 停止与恢复
 
-先读 [GPP Guide](GAME_PRODUCT_PLANNER_GUIDE.md)、[Master §2.6](WTK_MASTER_ROADMAP.md) 和 [产品计分表](WTK_PRODUCT_DELIVERY_SCORECARD.md)。当前事实见[状态](GAME_PRODUCT_PLANNER_STATUS.md)。仅在涉及共享接口时读 ADR/Matrix。各域先读自己的 Handover 和 Roadmap，核对实际 SHA、工作树、PR/CI、保留的失败计数与下一授权动作。聊天只作线索。
+Owner 要求各单位整理当前 Handover 后停止，等待额度重置再继续。禁止在暂停期间启动开发、测试、诊断、派工或合并后续功能。恢复触发为既有授权渠道的实际额度重置通知或 Owner 新指令。无需额外逐项审批。恢复时先核对各域负责人、工作树、精确 SHA、在途 PR/CI、失败计数和原授权，再继续已授权工作。
 
-## 当前边界
+## 当前入口
 
-- 整项 13/38，固定场景 21.5833/38。计分按实际已合范围，发布另核。无新产品计分。
-- AI [#291](https://github.com/dmoneyUK/three-kingdoms/pull/291) 的带弃牌致死路径尚未合入，原同库重启控制断言失败。由 AI Manager 按本域证据处理。
-- UX [#298](https://github.com/dmoneyUK/three-kingdoms/pull/298) 保存静态恢复点。未救败亡缺通用 typed 结果；C07 专项暂停，正常 CI 再失败时按日志处理。原 STOP 和次数保留。
-- UX 恢复资料见本域 Handover。若隔离树丢失，`/Users/jingedai/Documents/ChatGPT/WTK-UX3-recovery/dauntless-288-985f501f.bundle` 的 SHA256 为 `39c674697cd9ea093cbe9cd3d02844ebf42347f3d13d46dc0106a8c6a9df3d3d`，基于 `267298dc`。
-
-## 下一步
-
-在实际工作边界由两位 Manager 核对当前 Main、各自记录和在途工作，继续独立已授权范围。GPP 仅处理真实共享冲突、跨域依赖与明确请求。额度监控不由本会话恢复；文档交接不启动任务或扩大权限。
+- [GPP Guide](GAME_PRODUCT_PLANNER_GUIDE.md)、[Master §2.6](WTK_MASTER_ROADMAP.md)、[产品计分表](WTK_PRODUCT_DELIVERY_SCORECARD.md) 与[状态](GAME_PRODUCT_PLANNER_STATUS.md)。整项 13/38，固定场景 21.5833/38，计分不因文档整理改变。
+- AI [#301](https://github.com/dmoneyUK/three-kingdoms/pull/301) 已整理本域记录；#291 带弃牌致死路径未合，原失败与工作树见 AI 自有 Handover/Manager 记录。
+- UX [#300](https://github.com/dmoneyUK/three-kingdoms/pull/300) 已整理 Design；#288 静态 WIP 与恢复 bundle、#221/#252/#272 STOP 和计数见 [UX3 Handover](../UX3_HANDOVER.md)。未救败亡仍缺真实接口，C07 专项暂停。
+- UX bundle `/Users/jingedai/Documents/ChatGPT/WTK-UX3-recovery/dauntless-288-985f501f.bundle`，SHA256 `39c674697cd9ea093cbe9cd3d02844ebf42347f3d13d46dc0106a8c6a9df3d3d`，基于 `267298dc`。
+- GPP [#299](https://github.com/dmoneyUK/three-kingdoms/pull/299) 已整理公共文档。各域开发分支同步留到恢复边界处理，保留原 WIP。文档整理不授予新范围或生产启用。
