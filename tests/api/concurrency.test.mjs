@@ -6903,7 +6903,15 @@ registerProtectedRuntimeTest("FND-PORT-04B2 protected lethal Dauntless rescues o
     await act("end_turn", ending);
     await waitFor(r => r.phase === "response" && r.pending?.kind === "trigger"
       && r.pending.event === "turn_end" && r.pending.actorId === yue.id, "Dauntless turn-end choice");
-    const before = privateChoiceControl(room);
+    const baselineUntil = Date.now() + 15_000;
+    let before;
+    do {
+      before = privateChoiceControl(room);
+      if (before.reserved === before.sealed && before.sealed === before.acked) break;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    } while (Date.now() < baselineUntil);
+    assert.equal(before.reserved, before.sealed, "the turn choice is sealed before the baseline");
+    assert.equal(before.sealed, before.acked, "the turn choice is acknowledged before the baseline");
     await act("trigger", yue, { providerId: "yue_jin_dauntless", cardId: cost.id });
     const dying = await waitFor(r => r.phase === "dying" && r.pending?.kind === "shared_response_window", "real Dauntless dying window");
     assert.equal(dying.pending.continuation.mode, "DYING_PEACH");
