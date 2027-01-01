@@ -15,7 +15,7 @@ import { isLocalAxePending, isLocalAxePostHint, isLocalAxeSuccessor } from "./lo
 import { isLocalDyingPostHint, isLocalDyingWindowRead, ownsCanonicalDyingExpiry } from "./local-room-read-capability";
 import { isLocalComposureRead, isLocalComposureSuccessor, isLocalComposureTurnRead, isLocalOrdinaryDiscardRead, localComposurePostIntent } from "./local-room-read-capability";
 import { isLocalGanglieRead, isLocalGanglieSuccessor, localGangliePostIntent } from "./local-room-read-capability";
-import { isLocalPanFengAxeLethalSuccessor, isLocalPanFengAxeSuccessor } from "./local-room-read-capability";
+import { isLocalPanFengAxeDefeatPending, isLocalPanFengAxeDefeatSuccessor, isLocalPanFengAxeLethalSuccessor, isLocalPanFengAxeSuccessor } from "./local-room-read-capability";
 import { isLocalCommittedLossWindow, isLocalCommittedLossSuccessor, localCommittedLossPostIntent } from "./local-room-read-capability";
 import { isLocalTriumphantRead, isLocalTriumphantPostHint, isLocalTriumphantSuccessor } from "./local-room-read-capability";
 import { isLocalSelfSacrificeRead, localSelfSacrificePostIntent, isLocalSelfSacrificePending, isLocalSelfSacrificeSuccessor } from "./local-room-read-capability";
@@ -494,7 +494,7 @@ export function useRoomEntrySession(): RoomEntrySession {
         return Boolean(current && view.active && view.instance && view.roomCode === current.code
           && view.viewerId === current.meId && pair.sessionView.epoch === view.epoch
           && pair.sessionView.instance === view.instance && pair.sessionView.viewerId === view.viewerId
-          && isLocalAxePending(current, candidate));
+          && (isLocalAxePending(current, candidate) || isLocalPanFengAxeDefeatPending(current, candidate)));
       },
       retainLocalAxeResult: (candidate, view, intent, revision) => {
         const pair = roomSessionStore.getPairedSnapshot();
@@ -539,6 +539,11 @@ export function useRoomEntrySession(): RoomEntrySession {
             && pair.sessionView.viewerId === view.viewerId);
         }
         const current = pair.room;
+        if (isLocalPanFengAxeDefeatSuccessor(current, candidate)) {
+          return Boolean(view.active && view.instance && view.roomCode === current?.code && view.viewerId === current?.meId
+            && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
+            && pair.sessionView.viewerId === view.viewerId);
+        }
         return Boolean(view.instance && view.active && view.viewerId === current?.meId && view.roomCode === current?.code
           && pair.sessionView.epoch === view.epoch && pair.sessionView.instance === view.instance
           && pair.sessionView.viewerId === view.viewerId)

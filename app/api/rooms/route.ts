@@ -17098,12 +17098,21 @@ async function readBotControllerSnapshotFromRows(
 const LOCAL_CANONICAL_CREATE_ROUTE_CONTEXT = Object.freeze({ kind: "local-canonical-create" });
 const LOCAL_CANONICAL_CREATE_TIMES = new WeakMap<object, number | null>([[LOCAL_CANONICAL_CREATE_ROUTE_CONTEXT, null]]);
 
-/** Read-only, bounded evidence for an explicitly opted-in local test failure. */
-async function localCanonicalDrawEvidence(request: Request, roomId: string, reason: CanonicalDrawRejection | "planner") {
+function allowsLocalCanonicalDrawEvidence(request: Request) {
   const url = new URL(request.url);
-  if ((env as typeof env & { WTK_TEST_CAPABILITIES?: string }).WTK_TEST_CAPABILITIES !== "1"
-    || url.protocol !== "http:" || !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
-    || request.headers.get("x-wtk-test-canonical-draw-evidence") !== "1") return null;
+  return (env as typeof env & { WTK_TEST_CAPABILITIES?: string }).WTK_TEST_CAPABILITIES === "1"
+    && url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+    && request.headers.get("x-wtk-test-canonical-draw-evidence") === "1";
+}
+
+type LocalDrawTrace = {
+  stage: "entry" | "session" | "draw_prepare" | "draw_commit" | "post_commit" | "projection";
+  roomId: string | null;
+};
+
+/** Read-only, bounded evidence for an explicitly opted-in local test failure. */
+async function localCanonicalDrawEvidence(request: Request, roomId: string, reason: CanonicalDrawRejection | "planner" | "exception") {
+  if (!allowsLocalCanonicalDrawEvidence(request)) return null;
   try {
     const row = await env.DB.prepare(`SELECT scheduling_revision AS s, projection_revision AS p,
       reserved_high AS reserved, sealed_through AS sealed, acked_through AS acked,
@@ -17127,7 +17136,24 @@ async function localCanonicalDrawEvidence(request: Request, roomId: string, reas
   }
 }
 
-async function postRoomCore(request: Request, routeContext?: unknown) {
+async function localCanonicalDrawExceptionEvidence(request: Request, trace: LocalDrawTrace) {
+  const evidence = trace.roomId ? await localCanonicalDrawEvidence(request, trace.roomId, "exception") : null;
+  let phase: string | null = null, pendingKind: string | null = null;
+  if (trace.roomId) {
+    try {
+      const row = await env.DB.prepare(`SELECT phase, json_extract(pending_json, '$.kind') AS pending_kind
+        FROM rooms WHERE id = ? AND test_room = 1 AND write_protocol = 1`).bind(trace.roomId)
+        .first<{ phase: string | null; pending_kind: string | null }>();
+      const phases = ["heroes", "draw", "play", "play-struck", "discard", "response", "dying", "resolving"];
+      const kinds = ["response", "trigger", "dying", "shared_response_window", "negation_window", "canonical_paid_checkpoint", "turn_end_checkpoint"];
+      phase = row?.phase == null ? null : phases.includes(row.phase) ? row.phase : "other";
+      pendingKind = row?.pending_kind == null ? null : kinds.includes(row.pending_kind) ? row.pending_kind : "other";
+    } catch { /* The diagnostic read must never replace the original failure. */ }
+  }
+  return { stage: trace.stage, phase, pendingKind, watermarks: evidence?.watermarks ?? null, lastPermit: evidence?.lastPermit ?? null };
+}
+
+async function postRoomCore(request: Request, routeContext?: unknown, drawTrace?: LocalDrawTrace) {
   const localCreateTime = routeContext && typeof routeContext === "object"
     ? LOCAL_CANONICAL_CREATE_TIMES.get(routeContext) : undefined;
   const localProtectedCreate = allowsLocalProtectedLobbyTest(
@@ -17279,6 +17305,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     return json({ token: playerToken, room: await roomState(code, playerToken) }, 201);
   }
 
+  if (drawTrace) drawTrace.stage = "session";
   let tokenHash = "";
   let sessionPlayers: PlayerRow[] = [];
   if (shouldLookupAuthenticatedSession(Boolean(internalBot))) {
@@ -17286,6 +17313,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     const authenticated = await db.prepare("SELECT * FROM players WHERE room_id = ? AND token_hash = ? ORDER BY seat").bind(room.id, tokenHash).all<PlayerRow>();
     sessionPlayers = authenticated.results ?? [];
   }
+  if (drawTrace && sessionPlayers.length && room.test_room === 1 && room.write_protocol === 1) drawTrace.roomId = room.id;
   let allPlayers = await db.prepare("SELECT * FROM players WHERE room_id = ? ORDER BY seat").bind(room.id).all<PlayerRow>();
   let allRoomPlayers: PlayerRow[] = allPlayers.results ?? [];
   if (internalBot) {
@@ -22475,6 +22503,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     const deck = parse<Card[]>(liveRoom.deck_json, []); const discard = parse<Card[]>(liveRoom.discard_json, []); let log = parse<string[]>(liveRoom.log_json, []); let hand = parse<Card[]>(me.hand_json, []); const handBeforeAction = [...hand]; let drawnCards: Card[] = [];
 
     if (action === "draw") {
+      if (drawTrace) drawTrace.stage = "draw_prepare";
       const protectedRoom = liveRoom.write_protocol === 1;
       const drawCheckpoint = internalBot
         ? resumableBotActionCheckpoint(liveRoom, parseBotActionCheckpoint(liveRoom.pending_json), allRoomPlayers)
@@ -22513,6 +22542,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
         return json({ room: await roomState(code, token), ...(delayedDrawn?.length ? { drawnCards: delayedDrawn } : {}) });
       }
       const normalDrawFailure: { status: 409 | 503; reason: CanonicalDrawRejection | "planner" } = { status: 503, reason: "planner" };
+      if (drawTrace) drawTrace.stage = "draw_commit";
       const settled = await beginDrawPhaseDecision(drawRoom, me, drawPhase, deck, discard, log, 0, [], players,
         protectedRoom ? internalBot : undefined, protectedRoom ? (status, reason) => {
           normalDrawFailure.status = status; normalDrawFailure.reason = reason;
@@ -22523,6 +22553,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
           ...(evidence ? { localDrawEvidence: evidence } : {}) }, normalDrawFailure.status);
       }
       drawnCards = settled ?? [];
+      if (drawTrace) drawTrace.stage = "post_commit";
       if (protectedRoom && botContext) recordCanonicalBotCommit(botContext, room.id, "transition", { kind: "row", id: room.id });
       if (drawCheckpoint) recordCanonicalBotCommit(botContext, room.id, "checkpoint", { kind: "checkpoint", id: drawCheckpoint.id });
     } else if (action === "serpent_spear_attack") {
@@ -23052,6 +23083,7 @@ async function postRoomCore(request: Request, routeContext?: unknown) {
     }
     await maybeOpenHandLossTrigger(room.id, me.id, handBeforeAction);
     if (action === "play_card") return playCardRoomResponse(code, token, uxTraceId, botContext);
+    if (drawTrace) drawTrace.stage = "projection";
     return json({ room: await roomState(code, token), ...(drawnCards.length ? { drawnCards } : {}) });
   }
 
@@ -23552,18 +23584,24 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request, routeContext?: unknown) {
+  let drawTrace: LocalDrawTrace | undefined;
   try {
     const submittedAction = await request.clone().json().then((body) =>
       body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>).action : undefined,
     ).catch(() => undefined);
+    if (submittedAction === "draw" && allowsLocalCanonicalDrawEvidence(request)) drawTrace = { stage: "entry", roomId: null };
     if (submittedAction === "download_server_diagnostics") return await postRoomCore(request, routeContext);
     const identity = await authenticatedBotRoomIdentity(request, routeContext);
     const namespace = (env as unknown as { BOT_PROGRESS_DO?: BotProgressNamespace }).BOT_PROGRESS_DO;
     const recovery = namespace ? createBotProgressRecovery(namespace) : null;
-    return await withBotMutationGuard(identity, recovery, () => postRoomCore(request, routeContext));
+    return await withBotMutationGuard(identity, recovery, () => postRoomCore(request, routeContext, drawTrace));
   } catch (error) {
     if (error instanceof CanonicalStratagemRootFailure) return json({ error: "The Stratagem effect could not be safely confirmed." }, error.status);
     if (error instanceof BotMutationPrepareError) return json({ error: "Bot progression could not be durably prepared. Retry the action." }, 503);
+    if (drawTrace) {
+      const evidence = await localCanonicalDrawExceptionEvidence(request, drawTrace).catch(() => ({ stage: drawTrace!.stage }));
+      return json({ error: "Internal server error.", localDrawExceptionEvidence: evidence }, 500);
+    }
     throw error;
   }
 }
