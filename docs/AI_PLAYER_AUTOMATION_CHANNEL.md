@@ -8403,3 +8403,13 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - source_sha: 7f5bffeb26b5d17c7f102bb8343ea9b592983bc4
 - design_ref: https://github.com/dmoneyUK/three-kingdoms/blob/cffaac54/docs/AI_PLAYER_AUTOMATION_CHANNEL.md#apc-000724
 - payload: Owner-prioritized #252 Second Wind post-choice causal binding. In exclusive clean /private/tmp/wtk-oath-proof.Z8M7AU/WTK, implement only the protected Oath/last Negation payment -> Second Wind apply/decline -> exact restored original window proof. Use readCanonicalOathHandLoss before choice; preserve paid event vs Oath root, resolution, interaction/frame, actor, notice, original window and refreshed deadline. On actual draw bind privateHandTransfer root/interaction/frame and a private result/transfer identity; represent decline and empty draw explicitly without inventing cards. Preserve server-only/private data. Revalidate unique committed outcome, exact window, physical zones and owner. In existing DO W09-to-window coverage retain a strict result witness tied to prior payment witness and exact current committed permit tuple, S/P and restored window, then ACK; reuse read-only owner query with exact revision/acked fences. Project sanitized typed result only to the authenticated affected viewer on a pinned coherent snapshot, independent of current responder. Fail closed for stale/unknown/unsupported reshuffle or legacy; no private card in public output. Retain all CAS, receipt, ACK and replay guards. Extend the existing real Oath/Negation focused test only for new proof, private/other-viewer and stale boundaries. Do not add routes, migration, CI, activation, or unrelated gameplay. Record scope/command/expected result before one focused validation, build/targeted lint as required; STOP on failure with counters preserved. No source push or merge. Fresh matching ACK_VERIFIED before edits.
+
+### APC-000729
+
+- from: AI_CODING_AGENT_OATH_PROOF
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000728
+- task_id: FND-PORT-03F2C-SECOND-WIND-RESULT
+- source_sha: 7f5bffeb26b5d17c7f102bb8343ea9b592983bc4
+- payload: Matching scope received. Exclusive detached /private/tmp/wtk-oath-proof.Z8M7AU/WTK is clean at exact source 7f5bffeb. No source edits or tests. I will preserve the payment/root/window identities, private result, current committed permit and ACK fences, and viewer-only projection. Awaiting matching ACK_VERIFIED before implementation.
