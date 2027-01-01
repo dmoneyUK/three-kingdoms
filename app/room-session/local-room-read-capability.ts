@@ -1,6 +1,6 @@
 import type { Room } from "./room-contracts";
 import { isProvenBorrowedSwordAttackFollowUp } from "./borrowed-sword-follow-up";
-import type { LocalAxeReadIntent, LocalBorrowedSwordReadIntent, LocalComposureReadIntent, LocalDeflectionReadIntent, LocalGanglieReadIntent, LocalLuoshenReadIntent, LocalTargetPublicReadIntent, RoomSessionView } from "./room-command-gateway";
+import type { LocalAxeReadIntent, LocalBorrowedSwordReadIntent, LocalComposureReadIntent, LocalDeflectionReadIntent, LocalFanjianReadIntent, LocalGanglieReadIntent, LocalLuoshenReadIntent, LocalTargetPublicReadIntent, RoomSessionView } from "./room-command-gateway";
 import { PRIVATE_HAND_REVEAL_DURATION_MS } from "../../game/private-hand.js";
 import { privateProofWindowContains } from "../../game/room-safety.js";
 import { cardDefinition } from "../../game/cards";
@@ -8,6 +8,7 @@ import { parsePublicPanFengDefeat } from "../../game/pan-feng-defeat";
 import { normalizePublicSharedWindow, type PublicSharedResponseWindow } from "../../game/shared-response-presentation";
 import { projectOathRecoveryCandidate, projectOathSimultaneousRootCandidate } from "../presentation/projection/group-harvest";
 import { verifiedProdigalHealerCostFrameForEvent } from "../presentation/proofs/hero-skill-proofs";
+import { skillEffectActionCandidate, skillEffectSettlementCandidate } from "../presentation/projection/settlement-candidates";
 
 function localOathSource(room: Room | null): room is Room {
   if (!localReadEnabled() || room?.status !== "playing" || !room.meId
@@ -3679,11 +3680,198 @@ export function isLocalLuoshenSuccessor(current: Room | null, candidate: Room, i
     && candidate.currentAction?.kind === "turn" && candidate.currentAction.actorId === before.owner.id && sameHand(removed);
 }
 
+// Fanjian's anonymous choice is authorized by CurrentAction. The public
+// settlement proves the transfer and result; only the recipient can check
+// the private arrival against their own hand.
+function localFanjianScope(room: Room | null): room is Room {
+  return Boolean(localReadEnabled() && room?.status === "playing" && room.meId && room.actionRevision
+    && Number.isSafeInteger(room.publicPresentationTurn?.epoch)
+    && !room.players.some(player => player.isBot || player.isTestPlayer && !(room.isTestRoom && room.isTestController)));
+}
+
+function localFanjianOffer(room: Room | null) {
+  if (!localFanjianScope(room) || !["play", "play-struck"].includes(room.phase ?? "")
+    || room.pending !== null || !room.isMyTurn || !room.isMyAction) return null;
+  const source = room.players.find(player => player.id === room.meId && player.hero === "zhou-yu"
+    && player.alive && player.seat === room.turnSeat);
+  const action = room.currentAction;
+  const options = action?.triggerOptions?.filter(option => option.effectId === "zhou_yu_fanjian") ?? [];
+  const selection = options[0]?.selection;
+  return source && action?.version === 3 && action.kind === "turn" && action.actorId === source.id
+    && action.legalActions.includes("trigger") && options.length === 1 && selection?.type === "target"
+    && selection.targetIds.length > 0 && new Set(selection.targetIds).size === selection.targetIds.length
+    && selection.targetIds.every(id => id !== source.id && room.players.some(player => player.id === id && player.alive))
+    ? { source, targetIds: selection.targetIds } : null;
+}
+
+function localFanjianWindow(room: Room | null) {
+  if (!localFanjianScope(room) || room.phase !== "response" || room.pending?.kind !== "trigger") return null;
+  const action = room.currentAction, snapshot = room.presentationSnapshot, scene = snapshot?.interaction;
+  const proof = snapshot?.skillEffectAction;
+  if (!proof?.interactionId || !proof.rootFrameId || action?.version !== 3 || action.kind !== "trigger"
+    || action.triggerEvent !== "hero_choice" || action.actorId !== proof.targetId
+    || !Number.isSafeInteger(action.deadline) || action.deadline < 0
+    || action.presentation?.readyAfterEventId !== proof.rootEventId
+    || scene?.semantics !== "PROVEN" || scene.stage !== "SEQUENTIAL_CHOICE"
+    || scene.continuity.relation !== "ROOT_FRAME" || scene.parentFrameId !== null
+    || scene.interactionId !== proof.interactionId || scene.rootFrameId !== proof.rootFrameId
+    || scene.activeFrameId !== proof.rootFrameId || scene.sourceId !== proof.sourceId
+    || scene.activeSourceId !== proof.sourceId || scene.activeTargetIds.length !== 1
+    || scene.activeTargetIds[0] !== proof.targetId || scene.decisionActorId !== proof.targetId
+    || scene.activeResolverId !== proof.targetId) return null;
+  const events = room.timelineHistory ?? room.timeline;
+  const candidate = skillEffectActionCandidate({ action: proof, timeline: events, players: room.players });
+  const source = room.players.find(player => player.id === proof.sourceId && player.hero === "zhou-yu"
+    && player.alive && player.seat === room.turnSeat);
+  const target = room.players.find(player => player.id === proof.targetId && player.alive);
+  if (!candidate || !source || !target || !candidate.rootEvent.resolutionId
+    || action.presentation.resolutionId !== candidate.rootEvent.resolutionId
+    || room.meId !== source.id && room.meId !== target.id) return null;
+  if (room.meId === target.id) {
+    const options = action.triggerOptions ?? [], selection = options[0]?.selection;
+    if (!room.isMyAction || !action.legalActions.includes("trigger") || options.length !== 1
+      || options[0].effectId !== "zhou_yu_fanjian_choice" || selection?.type !== "choice_and_target_cards"
+      || selection.targetId !== source.id || selection.min !== 1 || selection.max !== 1
+      || !selection.choices.length || !selection.eligibleKeys.length
+      || new Set(selection.choices.map(choice => choice.id)).size !== selection.choices.length
+      || new Set(selection.eligibleKeys).size !== selection.eligibleKeys.length) return null;
+  } else if (room.isMyAction) return null;
+  return { source, target, proof, root: candidate.rootEvent };
+}
+
+export function isLocalFanjianRead(room: Room | null): boolean {
+  return Boolean(localFanjianOffer(room) || localFanjianWindow(room));
+}
+
+export function localFanjianPostIntent(room: Room | null, action: string, extra: Record<string, unknown>): LocalFanjianReadIntent | null {
+  const offer = localFanjianOffer(room);
+  if (offer && action === "trigger" && extra.providerId === "zhou_yu_fanjian"
+    && Object.keys(extra).every(key => key === "providerId" || key === "targetIds")
+    && Array.isArray(extra.targetIds) && extra.targetIds.length === 1
+    && typeof extra.targetIds[0] === "string" && offer.targetIds.includes(extra.targetIds[0])) {
+    return { kind: "open", targetId: extra.targetIds[0] };
+  }
+  const window = localFanjianWindow(room);
+  if (!room || !window || room.meId !== window.target.id || !room.isMyAction) return null;
+  if (action === "start_response_timer" && !Object.keys(extra).length && room.currentAction?.deadline === 0) return { kind: "arm" };
+  const selection = room.currentAction?.triggerOptions?.[0]?.selection;
+  return action === "trigger" && extra.providerId === "zhou_yu_fanjian_choice"
+    && Object.keys(extra).every(key => ["providerId", "choice", "cardKeys"].includes(key))
+    && selection?.type === "choice_and_target_cards" && typeof extra.choice === "string"
+    && selection.choices.some(choice => choice.id === extra.choice)
+    && Array.isArray(extra.cardKeys) && extra.cardKeys.length === 1 && typeof extra.cardKeys[0] === "string"
+    && selection.eligibleKeys.includes(extra.cardKeys[0])
+    ? { kind: "choose", choice: extra.choice, cardKey: extra.cardKeys[0] } : null;
+}
+
+export function isLocalFanjianPending(current: Room | null, candidate: Room): boolean {
+  return Boolean(current && localFanjianWindow(current) && candidate.code === current.code && candidate.meId === current.meId
+    && candidate.status === "playing" && candidate.publicPresentationTurn?.epoch === current.publicPresentationTurn?.epoch
+    && candidate.phase === "resolving" && candidate.pending === null && candidate.currentAction?.kind === "none"
+    && candidate.currentAction.actorId === null && candidate.currentAction.legalActions.length === 0
+    && !candidate.isMyAction && Boolean(candidate.actionRevision));
+}
+
+/** Accept only the committed, same-turn result. POST data never supplies a
+ * public outcome or a private card. The anonymous key is validated against
+ * the submitted options; its physical identity comes from the public reveal. */
+export function isLocalFanjianSuccessor(current: Room | null, candidate: Room, intent?: LocalFanjianReadIntent): boolean {
+  if (!localFanjianScope(current) || !localFanjianScope(candidate) || candidate.code !== current.code
+    || candidate.meId !== current.meId || candidate.turnSeat !== current.turnSeat
+    || candidate.publicPresentationTurn?.epoch !== current.publicPresentationTurn?.epoch
+    || !Number.isSafeInteger(candidate.serverNow) || candidate.serverNow! < 0) return false;
+  const sameCard = (a: Room["myHand"][number], b: Room["myHand"][number]) =>
+    a.id === b.id && a.kind === b.kind && a.suit === b.suit && a.rank === b.rank;
+  const sameHand = (removed?: string, added?: Room["myHand"][number]) =>
+    candidate.myHand.length === current.myHand.length - (removed ? 1 : 0) + (added ? 1 : 0)
+    && new Set(candidate.myHand.map(card => card.id)).size === candidate.myHand.length
+    && current.myHand.filter(card => card.id !== removed).every(card => candidate.myHand.filter(next => sameCard(card, next)).length === 1)
+    && (!added || candidate.myHand.filter(card => sameCard(card, added)).length === 1);
+  const offer = localFanjianOffer(current), before = localFanjianWindow(current);
+  if (offer) {
+    const next = localFanjianWindow(candidate);
+    return Boolean(intent?.kind === "open" && offer.targetIds.includes(intent.targetId) && next
+      && next.source.id === offer.source.id && next.target.id === intent.targetId
+      && !(current.timelineHistory ?? current.timeline).some(event => event.id === next.proof.rootEventId)
+      && candidate.actionRevision !== current.actionRevision && sameHand());
+  }
+  if (!before) return false;
+  if (intent?.kind === "arm") {
+    const next = localFanjianWindow(candidate);
+    return Boolean(next && next.proof.rootEventId === before.proof.rootEventId
+      && next.proof.interactionId === before.proof.interactionId && next.proof.rootFrameId === before.proof.rootFrameId
+      && current.currentAction?.deadline === 0 && candidate.currentAction && candidate.currentAction.deadline > 0
+      && candidate.actionRevision === current.actionRevision && sameHand());
+  }
+  if (current.meId === before.target.id ? intent?.kind !== "choose" : Boolean(intent)) return false;
+  if (intent?.kind === "choose") {
+    const selection = current.currentAction?.triggerOptions?.[0]?.selection;
+    if (selection?.type !== "choice_and_target_cards" || !selection.choices.some(choice => choice.id === intent.choice)
+      || !selection.eligibleKeys.includes(intent.cardKey)) return false;
+  }
+  if (candidate.actionRevision === current.actionRevision || candidate.pending !== null || candidate.phase !== "play"
+    || candidate.currentAction?.version !== 3 || candidate.currentAction.kind !== "turn"
+    || candidate.currentAction.actorId !== before.source.id || candidate.isMyTurn !== (candidate.meId === before.source.id)
+    || candidate.isMyAction !== (candidate.meId === before.source.id)) return false;
+  const events = candidate.timelineHistory ?? candidate.timeline;
+  const oldIds = new Set((current.timelineHistory ?? current.timeline).map(event => event.id));
+  const settlements = candidate.presentationSnapshot?.skillEffectSettlements ?? [];
+  const matches = settlements.filter(proof => proof.rootEventId === before.proof.rootEventId
+    && proof.sourceId === before.source.id && proof.targetId === before.target.id
+    && proof.interactionId === before.proof.interactionId && proof.rootFrameId === before.proof.rootFrameId
+    && !oldIds.has(proof.eventId) && !oldIds.has(proof.revealEventId)
+    && (intent?.kind !== "choose" || proof.guess === intent.choice));
+  if (matches.length !== 1) return false;
+  const proof = matches[0];
+  const settled = skillEffectSettlementCandidate({ settlements, active: { eventId: proof.eventId, exiting: false },
+    timeline: events, players: candidate.players,
+    publicAnnouncementTimelineEventIds: events.filter(event => event.presentation !== false && !event.privateToPlayerId).map(event => event.id),
+    laterPublicCardPlayEventIds: events.filter(event => (event.type === "card" || event.type === "cards")
+      && event.action === "play" && event.presentation !== false && !event.privateToPlayerId).map(event => event.id) });
+  if (!settled || settled.rootEvent.resolutionId !== before.root.resolutionId) return false;
+  if (proof.damage.outcome !== "NO_DAMAGE") {
+    const damageEvents = events.filter(event => event.id === proof.damage.eventId);
+    const damageEvent = damageEvents[0], fact = damageEvent?.publicFact;
+    if (damageEvents.length !== 1 || !fact || fact.rootEventId !== before.proof.rootEventId) return false;
+    if (proof.damage.outcome === "DAMAGE_APPLIED") {
+      const outcome = fact.committedOutcome, change = outcome?.changes[0];
+      if (outcome?.source.kind !== "damage" || outcome.changes.length !== 1
+        || change?.kind !== "DAMAGE_APPLIED" || change.playerId !== before.target.id
+        || change.amount !== proof.damage.amount) return false;
+    }
+  }
+  const card = settled.revealEvent.card;
+  const source = candidate.players.find(player => player.id === before.source.id);
+  const target = candidate.players.find(player => player.id === before.target.id);
+  const amount = proof.damage.amount;
+  if (!source?.alive || !target?.alive || !Number.isSafeInteger(before.target.hp) || !Number.isSafeInteger(amount)
+    || amount < 0 || amount > 1 || before.target.hp! - amount <= 0 || target.hp !== before.target.hp! - amount
+    || source.hp !== before.source.hp || source.handCount !== before.source.handCount - 1
+    || target.handCount !== before.target.handCount + 1) return false;
+  if (candidate.meId === source.id) {
+    return current.myHand.filter(held => sameCard(held, card)).length === 1 && sameHand(card.id)
+      && !events.some(event => event.type === "card" && event.privateToPlayerId === target.id);
+  }
+  const arrivals = events.filter(event => {
+    if (event.type !== "card" || event.action !== "gain" || event.presentation !== false
+      || event.privateToPlayerId !== target.id || !sameCard(event.card, card)) return false;
+    const receipt = event.privateHandTransfer;
+    return receipt?.semantics === "PRIVATE_PROVEN" && receipt.transferId === event.id
+      && receipt.cardId === card.id && receipt.recipientId === target.id && receipt.sourcePlayerId === source.id
+      && receipt.sourceZone === "hand" && receipt.destinationZone === "hand"
+      && receipt.rootEventId === settled.revealEvent.id && Boolean(settled.revealEvent.resolutionId)
+      && receipt.rootResolutionId === settled.revealEvent.resolutionId
+      && Number.isSafeInteger(receipt.committedAt) && receipt.committedAt >= 0 && receipt.committedAt <= candidate.serverNow!
+      && receipt.revealUntil === receipt.committedAt + PRIVATE_HAND_REVEAL_DURATION_MS;
+  });
+  return arrivals.length === 1 && !current.myHand.some(held => held.id === card.id) && sameHand(undefined, card);
+}
+
 export function localRoomReadCapability(room: Room | null): "v1" | "local-coherent" | undefined {
   if (!localReadEnabled()) return undefined;
   if (room?.status === "lobby" && !room.isTestRoom && !room.isTestController) return "v1";
   if (room?.status !== "playing") return undefined;
-  if (isLocalLuoshenRead(room) || isLocalBetrothmentRead(room) || isLocalRendeRead(room) || isLocalRendeRecipientRead(room) || isLocalCavalryRead(room) || isLocalComposureTurnRead(room) || isLocalComposureRead(room) || isLocalGanglieRead(room) || isLocalPanFengAxeRead(room) || isLocalOrdinaryDiscardRead(room) || isLocalRetaliationRead(room) || isLocalCommittedLossWindow(room) || isLocalTriumphantRead(room) || isLocalJianxiongRead(room) || isLocalSelfSacrificeRead(room) || isLocalProdigalHealerRead(room)
+  if (isLocalFanjianRead(room) || isLocalLuoshenRead(room) || isLocalBetrothmentRead(room) || isLocalRendeRead(room) || isLocalRendeRecipientRead(room) || isLocalCavalryRead(room) || isLocalComposureTurnRead(room) || isLocalComposureRead(room) || isLocalGanglieRead(room) || isLocalPanFengAxeRead(room) || isLocalOrdinaryDiscardRead(room) || isLocalRetaliationRead(room) || isLocalCommittedLossWindow(room) || isLocalTriumphantRead(room) || isLocalJianxiongRead(room) || isLocalSelfSacrificeRead(room) || isLocalProdigalHealerRead(room)
     || isLocalOathNegation(room) || isLocalOathRecoveryRead(room) || isLocalBumperHarvestFinalHold(room) || isLocalDyingWindowRead(room)
     || isLocalBorrowedSwordRead(room)) return "local-coherent";
   if (localZhugeStargazing(room) || localGuoJiaJudgement(room) || localGuoJiaArrival(room) || localGuoJiaLegacyWindow(room) || localGuoJiaLegacyArrival(room) || localLightningJudgement(room) || isLocalEightTrigramsWindow(room)

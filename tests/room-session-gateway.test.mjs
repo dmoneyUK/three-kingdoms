@@ -30,6 +30,7 @@ import { isLocalRetaliationRead, isLocalRetaliationSuccessor, localRetaliationPo
 import { runSharedResponseExpiryAttempt } from "../game/shared-response-expiry.ts";
 import { projectPublicJudgementPresentations } from "../game/public-judgement-presentation.ts";
 import { isLocalLuoshenRead, isLocalLuoshenPending, isLocalLuoshenSuccessor, localLuoshenPostIntent } from "../app/room-session/local-room-read-capability.ts";
+import { isLocalFanjianRead, isLocalFanjianPending, isLocalFanjianSuccessor, localFanjianPostIntent } from "../app/room-session/local-room-read-capability.ts";
 import { PRIVATE_HAND_REVEAL_DURATION_MS } from "../game/private-hand.js";
 import { reducePublicGameHistory } from "../app/room-session/public-game-history.ts";
 import {
@@ -1101,7 +1102,7 @@ function v1Response({ status = 200, value = room(), headers = {}, onJson } = {})
   return response;
 }
 
-function v1Harness({ isLocalBetrothmentPostIntent, canRefreshLocalBetrothmentFromPost, canWaitForLocalBetrothmentRead, validateLocalBetrothmentResult, isLocalRendePostIntent, isLocalRendeRecipientRead, canRefreshLocalRendeFromPost, validateLocalRendeResult, localJianxiongPostIntent, retainLocalJianxiongResult, isLocalProdigalHealerSelection, validateLocalProdigalHealerResult, canWaitForLocalProdigalHealerRead, canRefreshLocalProdigalHealerFromPost, localComposurePostIntent: composurePostIntent, isLocalComposureClockReady, retainLocalComposureResult, allowLegacyComposureRead, localGangliePostIntent: gangliePostIntent, isLocalGanglieClockReady, retainLocalGanglieResult, allowLegacyGanglieRead, localLuoshenPostIntent: luoshenPostIntent, isLocalLuoshenClockReady, retainLocalLuoshenResult, canWaitForLocalLuoshenRead, validateLocalTriumphantResult, canRefreshLocalTriumphantFromPost, localDeflectionPostIntent: deflectionIntent, retainLocalDeflectionResult, validateLocalCommittedLossResult, canRefreshLocalCommittedLossFromPost, validateLocalSelfSacrificeResult, canWaitForLocalSelfSacrificeRead, canRefreshLocalSelfSacrificeFromPost, onSessionChange, readCapability = "v1", retainLocalCoherentResult, retainLocalAxeResult, retainLocalBorrowedSwordResult, canRefreshLocalAxeFromPost, canWaitForLocalAxeRead, allowLegacyDrawTwoRead, allowLegacyDyingRead, allowLegacyTargetPublicRead, allowLegacyBorrowedSwordRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalDyingFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalCavalryFromPost, canWaitForLocalCavalryRead, canRefreshLocalEquipmentFromPost, canRefreshLocalTargetHandFromPost, canRefreshLocalTargetPublicFromPost, canRefreshLocalBorrowedSwordFromPost, retainLocalTargetPublicResult, canRefreshLocalYinYangFromPost, canRefreshLocalGreenDragonFromPost, canRefreshLocalGuoJiaLegacyFromPost, canRefreshLocalRetaliationFromPost, canRefreshLocalStargazingFromPost, canWaitForLocalEquipmentRead } = {}) {
+function v1Harness({ isLocalBetrothmentPostIntent, canRefreshLocalBetrothmentFromPost, canWaitForLocalBetrothmentRead, validateLocalBetrothmentResult, isLocalRendePostIntent, isLocalRendeRecipientRead, canRefreshLocalRendeFromPost, validateLocalRendeResult, localJianxiongPostIntent, retainLocalJianxiongResult, isLocalProdigalHealerSelection, validateLocalProdigalHealerResult, canWaitForLocalProdigalHealerRead, canRefreshLocalProdigalHealerFromPost, localComposurePostIntent: composurePostIntent, isLocalComposureClockReady, retainLocalComposureResult, allowLegacyComposureRead, localGangliePostIntent: gangliePostIntent, isLocalGanglieClockReady, retainLocalGanglieResult, allowLegacyGanglieRead, localLuoshenPostIntent: luoshenPostIntent, isLocalLuoshenClockReady, retainLocalLuoshenResult, canWaitForLocalLuoshenRead, localFanjianPostIntent: fanjianPostIntent, isLocalFanjianClockReady, retainLocalFanjianResult, canWaitForLocalFanjianRead, validateLocalTriumphantResult, canRefreshLocalTriumphantFromPost, localDeflectionPostIntent: deflectionIntent, retainLocalDeflectionResult, validateLocalCommittedLossResult, canRefreshLocalCommittedLossFromPost, validateLocalSelfSacrificeResult, canWaitForLocalSelfSacrificeRead, canRefreshLocalSelfSacrificeFromPost, onSessionChange, readCapability = "v1", retainLocalCoherentResult, retainLocalAxeResult, retainLocalBorrowedSwordResult, canRefreshLocalAxeFromPost, canWaitForLocalAxeRead, allowLegacyDrawTwoRead, allowLegacyDyingRead, allowLegacyTargetPublicRead, allowLegacyBorrowedSwordRead, canRefreshLocalJijiangDamageFromPost, canRefreshLocalDrawTwoFromPost, canRefreshLocalDyingFromPost, canRefreshLocalLightningFromPost, canRefreshLocalEightTrigramsFromPost, canRefreshLocalCavalryFromPost, canWaitForLocalCavalryRead, canRefreshLocalEquipmentFromPost, canRefreshLocalTargetHandFromPost, canRefreshLocalTargetPublicFromPost, canRefreshLocalBorrowedSwordFromPost, retainLocalTargetPublicResult, canRefreshLocalYinYangFromPost, canRefreshLocalGreenDragonFromPost, canRefreshLocalGuoJiaLegacyFromPost, canRefreshLocalRetaliationFromPost, canRefreshLocalStargazingFromPost, canWaitForLocalEquipmentRead } = {}) {
   const steps = [];
   const requests = [];
   const roomCalls = [];
@@ -1182,6 +1183,10 @@ function v1Harness({ isLocalBetrothmentPostIntent, canRefreshLocalBetrothmentFro
     isLocalLuoshenClockReady,
     retainLocalLuoshenResult,
     canWaitForLocalLuoshenRead,
+    localFanjianPostIntent: fanjianPostIntent,
+    isLocalFanjianClockReady,
+    retainLocalFanjianResult,
+    canWaitForLocalFanjianRead,
     storage: () => storage,
     now: () => wall,
     monotonicNow: () => monotonic,
@@ -4811,6 +4816,117 @@ test("local Luoshen binds the public Judgement and the viewer's physical arrival
       extra: { providerId: "zhen_ji_luoshen" } }), true);
     assert.equal(h.store.getSnapshot().actionRevision, "judgement-rev");
     assert.ok(h.store.getClockSnapshot());
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else delete globalThis.document;
+  }
+});
+
+test("local Fanjian binds the public outcome and recipient-only physical arrival", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { body: { dataset: { wtkLocalRoomRead: "v1" } } } });
+  try {
+    const selected = { id: "selected", kind: "Dodge", suit: "♦", rank: "2" };
+    const sourceOther = { id: "source-other", kind: "Attack", suit: "♠", rank: "7" };
+    const targetOther = { id: "target-other", kind: "Peach", suit: "♥", rank: "3" };
+    const players = [
+      { id: "zhou", name: "Zhou", hero: "zhou-yu", seat: 0, alive: true, hp: 4, maxHp: 4, handCount: 2 },
+      { id: "target", name: "Target", hero: "caocao", seat: 1, alive: true, hp: 4, maxHp: 4, handCount: 1 },
+    ];
+    const action = { semantics: "PROVEN", effectId: "zhou_yu_fanjian", rootEventId: "root",
+      sourceId: "zhou", targetId: "target", interactionId: "interaction", rootFrameId: "frame" };
+    const root = { type: "message", id: "root", resolutionId: "root-resolution", message: "Sowing Distrust",
+      publicSkillEffect: { effectId: action.effectId, sourceId: action.sourceId, targetId: action.targetId },
+      publicFact: { semantics: "PROVEN", visibility: "PUBLIC", category: "SKILL_USED", rootEventId: "root",
+        actorId: "zhou", affectedPlayerIds: ["target"], effect: { kind: "targeted_skill" },
+        interactionId: "interaction", frameId: "frame", committedIdentity: { interactionId: "interaction", rootFrameId: "frame" } } };
+    const scene = { semantics: "PROVEN", stage: "SEQUENTIAL_CHOICE", interactionId: "interaction",
+      rootFrameId: "frame", activeFrameId: "frame", parentFrameId: null, sourceId: "zhou",
+      activeSourceId: "zhou", activeTargetIds: ["target"], decisionActorId: "target",
+      activeResolverId: "target", continuity: { relation: "ROOT_FRAME", parentFrameId: null } };
+    const selection = { type: "choice_and_target_cards", targetId: "zhou", min: 1, max: 1,
+      choices: ["♥", "♦", "♣", "♠"].map(id => ({ id, label: id })), eligibleKeys: ["hand:0", "hand:1"] };
+    const base = { players, turnSeat: 0, isTestRoom: false, isTestController: false, serverNow: 1100,
+      publicPresentationTurn: { epoch: 4, startPublicSequence: 0 } };
+    const normalized = value => normalizeRoomData(value, 1100);
+    const offer = normalized(room("ABCDE", "zhou", { ...base, phase: "play", pending: null, actionRevision: "offer",
+      isMyTurn: true, isMyAction: true, myHand: [selected, sourceOther], timeline: [],
+      currentAction: { version: 3, kind: "turn", actorId: "zhou", deadline: 0, legalActions: ["trigger", "end_turn"],
+        triggerOptions: [{ effectId: "zhou_yu_fanjian", label: "Sowing Distrust", selection: { type: "target", targetIds: ["target"] } }] } }));
+    const window = viewer => normalized(room("ABCDE", viewer, { ...base, phase: "response", pending: { kind: "trigger" },
+      actionRevision: "window", isMyTurn: viewer === "zhou", isMyAction: viewer === "target",
+      myHand: viewer === "zhou" ? [selected, sourceOther] : [targetOther], timeline: [root],
+      presentationSnapshot: { interaction: scene, skillEffectAction: action },
+      currentAction: { version: 3, kind: "trigger", actorId: "target", deadline: 1000, triggerEvent: "hero_choice",
+        legalActions: viewer === "target" ? ["trigger"] : [], presentation: { resolutionId: "root-resolution", readyAfterEventId: "root" },
+        triggerOptions: viewer === "target" ? [{ effectId: "zhou_yu_fanjian_choice", label: "Choose", selection, allowDecline: false }] : [] } }));
+    const sourceWindow = window("zhou"), targetWindow = window("target");
+    const proof = { ...action, eventId: "result", outcome: "SUITS_DIFFERED", guess: "♥",
+      revealEventId: "reveal", physicalCardId: selected.id, damage: { outcome: "DAMAGE_APPLIED", amount: 1, eventId: "damage" } };
+    const reveal = { type: "card", id: "reveal", resolutionId: "reveal-resolution", action: "reveal", card: selected,
+      publicZoneTransition: { semantics: "PROVEN", visibility: "PUBLIC", eventId: "reveal", sourceEventId: "reveal",
+        rootEventId: "root", physicalCardId: selected.id, from: { zone: "HAND", ownerId: "zhou" }, to: { zone: "HAND", ownerId: "target" } } };
+    const result = { type: "message", id: "result", message: "Sowing Distrust resolved", importance: "essential", finalResult: true,
+      publicSkillEffectSettlement: proof };
+    const damage = { type: "message", id: "damage", message: "Damage", publicFact: { semantics: "PROVEN", visibility: "PUBLIC",
+      category: "DAMAGE_APPLIED", rootEventId: "root", actorId: "zhou", affectedPlayerIds: ["target"], amount: 1,
+      interactionId: "interaction", frameId: "frame", committedIdentity: { interactionId: "interaction", rootFrameId: "frame" },
+      committedOutcome: { source: { kind: "damage", label: "Sowing Distrust" }, changes: [{ kind: "DAMAGE_APPLIED", playerId: "target", amount: 1 }] } } };
+    const arrival = { type: "card", id: "arrival", action: "gain", presentation: false, privateToPlayerId: "target", card: selected,
+      privateHandTransfer: { semantics: "PRIVATE_PROVEN", transferId: "arrival", cardId: selected.id, recipientId: "target",
+        sourcePlayerId: "zhou", sourceZone: "hand", destinationZone: "hand", rootEventId: "reveal",
+        rootResolutionId: "reveal-resolution", committedAt: 1000, revealUntil: 1000 + PRIVATE_HAND_REVEAL_DURATION_MS } };
+    const settled = viewer => normalized(room("ABCDE", viewer, { ...base, phase: "play", pending: null, actionRevision: "settled",
+      players: [{ ...players[0], handCount: 1 }, { ...players[1], hp: 3, handCount: 2 }],
+      isMyTurn: viewer === "zhou", isMyAction: viewer === "zhou",
+      myHand: viewer === "zhou" ? [sourceOther] : [targetOther, selected],
+      timeline: [root, reveal, result, damage, ...(viewer === "target" ? [arrival] : [])],
+      presentationSnapshot: { skillEffectSettlements: [proof] },
+      currentAction: { version: 3, kind: "turn", actorId: "zhou", deadline: 0, legalActions: viewer === "zhou" ? ["end_turn"] : [] } }));
+    const targetIntent = localFanjianPostIntent(targetWindow, "trigger",
+      { providerId: "zhou_yu_fanjian_choice", choice: "♥", cardKeys: ["hand:0"] });
+    assert.deepEqual(targetIntent, { kind: "choose", choice: "♥", cardKey: "hand:0" });
+    assert.equal(isLocalFanjianRead(offer), true);
+    assert.equal(isLocalFanjianRead(sourceWindow), true);
+    assert.equal(isLocalFanjianRead(targetWindow), true);
+    assert.equal(isLocalFanjianSuccessor(offer, sourceWindow, { kind: "open", targetId: "target" }), true);
+    assert.equal(isLocalFanjianSuccessor(targetWindow, settled("target"), targetIntent), true);
+    assert.equal(isLocalFanjianSuccessor(sourceWindow, settled("zhou")), true);
+    assert.equal(isLocalFanjianSuccessor(targetWindow, settled("target"), { ...targetIntent, choice: "♠" }), false);
+    assert.equal(isLocalFanjianSuccessor(targetWindow, { ...settled("target"), timelineHistory: [root, reveal, result, damage] }, targetIntent), false);
+    assert.equal(isLocalFanjianSuccessor(sourceWindow, { ...settled("zhou"), timelineHistory: [root, reveal, result, damage, arrival] }), false);
+    assert.equal(isLocalFanjianSuccessor(targetWindow, { ...settled("target"), players }, targetIntent), false);
+    assert.equal(isLocalFanjianSuccessor(targetWindow, { ...settled("target"), serverNow: 999 }, targetIntent), false);
+    const matchedProof = { ...proof, outcome: "SUITS_MATCHED", guess: "♦", damage: { outcome: "NO_DAMAGE", amount: 0 } };
+    const matchedResult = { ...result, publicSkillEffectSettlement: matchedProof };
+    const matched = { ...settled("target"), players: [{ ...players[0], handCount: 1 }, { ...players[1], handCount: 2 }],
+      timelineHistory: [root, reveal, matchedResult, arrival], presentationSnapshot: { skillEffectSettlements: [matchedProof] } };
+    assert.equal(isLocalFanjianSuccessor(targetWindow, matched, { ...targetIntent, choice: "♦" }), true);
+    assert.equal(isLocalFanjianSuccessor(targetWindow, { ...matched, timelineHistory: [root, reveal, matchedResult,
+      { ...arrival, privateHandTransfer: { ...arrival.privateHandTransfer, rootEventId: "other" } }] },
+      { ...targetIntent, choice: "♦" }), false);
+    assert.equal(isLocalFanjianPending(targetWindow, { ...targetWindow, phase: "resolving", pending: null, isMyAction: false,
+      currentAction: { kind: "none", actorId: null, legalActions: [] } }), true);
+    assert.equal(localFanjianPostIntent(targetWindow, "trigger", { providerId: "zhou_yu_fanjian_choice",
+      choice: "♥", cardKeys: ["hand:9"] }), null);
+
+    const h = v1Harness({ readCapability: candidate => localRoomReadCapability(candidate ?? h.store.getSnapshot()),
+      localFanjianPostIntent: (value, _view, action, extra) => localFanjianPostIntent(value, action, extra),
+      isLocalFanjianClockReady: () => true,
+      retainLocalFanjianResult: (before, after, _view, intent) => isLocalFanjianSuccessor(before, after, intent) });
+    h.queue(json(offer));
+    await h.gateway.restoreSavedSession();
+    h.queue(v1Response({ value: offer }));
+    assert.ok(await h.gateway.refresh());
+    h.queue(json({ room: sourceWindow }), () => {
+      assert.equal(h.store.getSnapshot().actionRevision, "offer");
+      return v1Response({ value: sourceWindow });
+    });
+    assert.equal(await h.gateway.command({ action: "trigger", name: "Zhou", code: "ABCDE", room: h.store.getSnapshot(),
+      extra: { providerId: "zhou_yu_fanjian", targetIds: ["target"] } }), true);
+    assert.equal(h.store.getSnapshot().actionRevision, "window");
+    assert.equal(h.requests.find(request => request.method === "POST").body.targetId, "target");
+    assert.equal(h.requests.find(request => request.method === "POST").body.targetIds, undefined);
   } finally {
     if (previous) Object.defineProperty(globalThis, "document", previous);
     else delete globalThis.document;
