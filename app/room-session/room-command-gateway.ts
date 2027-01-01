@@ -173,6 +173,9 @@ export type RoomCommandGatewayOptions<TRoom extends RoomSessionRoom> = {
   canRefreshLocalDauntlessFromPost?: (current: TRoom, view: RoomSessionView, action: string, extra: Record<string, unknown>) => boolean;
   canWaitForLocalDauntlessRead?: (room: TRoom, view: RoomSessionView) => boolean;
   validateLocalDauntlessResult?: (room: TRoom, view: RoomSessionView) => boolean | null;
+  isLocalZhihengPostIntent?: (current: TRoom | null, action: string, extra: Record<string, unknown>) => boolean;
+  canRefreshLocalZhihengFromPost?: (current: TRoom, view: RoomSessionView, action: string, extra: Record<string, unknown>) => boolean;
+  validateLocalZhihengResult?: (room: TRoom, view: RoomSessionView) => boolean | null;
   isLocalBetrothmentPostIntent?: (current: TRoom | null, action: string, extra: Record<string, unknown>) => boolean;
   canRefreshLocalBetrothmentFromPost?: (current: TRoom, view: RoomSessionView, action: string, extra: Record<string, unknown>) => boolean;
   canWaitForLocalBetrothmentRead?: (room: TRoom, view: RoomSessionView) => boolean;
@@ -318,6 +321,9 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
   private readonly canRefreshLocalDauntlessFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalDauntlessFromPost"];
   private readonly canWaitForLocalDauntlessRead: RoomCommandGatewayOptions<TRoom>["canWaitForLocalDauntlessRead"];
   private readonly validateLocalDauntlessResult: RoomCommandGatewayOptions<TRoom>["validateLocalDauntlessResult"];
+  private readonly isLocalZhihengPostIntent: RoomCommandGatewayOptions<TRoom>["isLocalZhihengPostIntent"];
+  private readonly canRefreshLocalZhihengFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalZhihengFromPost"];
+  private readonly validateLocalZhihengResult: RoomCommandGatewayOptions<TRoom>["validateLocalZhihengResult"];
   private readonly isLocalBetrothmentPostIntent: RoomCommandGatewayOptions<TRoom>["isLocalBetrothmentPostIntent"];
   private readonly canRefreshLocalBetrothmentFromPost: RoomCommandGatewayOptions<TRoom>["canRefreshLocalBetrothmentFromPost"];
   private readonly canWaitForLocalBetrothmentRead: RoomCommandGatewayOptions<TRoom>["canWaitForLocalBetrothmentRead"];
@@ -451,6 +457,9 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
     this.canRefreshLocalDauntlessFromPost = options.canRefreshLocalDauntlessFromPost;
     this.canWaitForLocalDauntlessRead = options.canWaitForLocalDauntlessRead;
     this.validateLocalDauntlessResult = options.validateLocalDauntlessResult;
+    this.isLocalZhihengPostIntent = options.isLocalZhihengPostIntent;
+    this.canRefreshLocalZhihengFromPost = options.canRefreshLocalZhihengFromPost;
+    this.validateLocalZhihengResult = options.validateLocalZhihengResult;
     this.isLocalBetrothmentPostIntent = options.isLocalBetrothmentPostIntent;
     this.canRefreshLocalBetrothmentFromPost = options.canRefreshLocalBetrothmentFromPost;
     this.canWaitForLocalBetrothmentRead = options.canWaitForLocalBetrothmentRead;
@@ -925,11 +934,13 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
               && capture.instance === instance ? this.validateLocalSelfSacrificeResult?.(room, this.view) ?? null : null;
             const dauntlessResult = mode === "local-coherent" && interpreted.kind === "candidate-body"
               && capture.instance === instance ? this.validateLocalDauntlessResult?.(room, this.view) ?? null : null;
+            const zhihengResult = mode === "local-coherent" && interpreted.kind === "candidate-body"
+              && capture.instance === instance ? this.validateLocalZhihengResult?.(room, this.view) ?? null : null;
             const betrothmentResult = mode === "local-coherent" && interpreted.kind === "candidate-body"
               && capture.instance === instance ? this.validateLocalBetrothmentResult?.(room, this.view) ?? null : null;
             const prodigalHealerResult = mode === "local-coherent" && interpreted.kind === "candidate-body"
               && capture.instance === instance ? this.validateLocalProdigalHealerResult?.(room, this.view) ?? null : null;
-            if (committedLossResult === false || triumphantResult === false || selfSacrificeResult === false || dauntlessResult === false || betrothmentResult === false || prodigalHealerResult === false) {
+            if (committedLossResult === false || triumphantResult === false || selfSacrificeResult === false || dauntlessResult === false || zhihengResult === false || betrothmentResult === false || prodigalHealerResult === false) {
               this.activateSession(capture.code, capture.token, capture.viewerId, true);
               return await this.refresh({ forceFresh: true, reason: "read-mode-retired" });
             }
@@ -1019,7 +1030,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
             const retainResult = mode === "local-coherent" && !roomMode && interpreted.kind === "candidate-body"
               && capture.instance === instance
               && room.status === "playing" && typeof room.actionRevision === "string" && Boolean(room.actionRevision)
-              && Boolean(committedLossResult || triumphantResult || selfSacrificeResult || dauntlessResult || betrothmentResult || rendeResult || prodigalHealerResult || swordResult || deflectionResult || composureResult || ganglieResult || luoshenResult || fanjianResult || jianxiongResult || this.retainLocalCoherentResult?.(room, this.view) || (axeIntent
+              && Boolean(committedLossResult || triumphantResult || selfSacrificeResult || dauntlessResult || zhihengResult || betrothmentResult || rendeResult || prodigalHealerResult || swordResult || deflectionResult || composureResult || ganglieResult || luoshenResult || fanjianResult || jianxiongResult || this.retainLocalCoherentResult?.(room, this.view) || (axeIntent
                 && axeIntent.epoch === capture.epoch && axeIntent.instance === instance && axeIntent.viewerId === capture.viewerId
                 && this.retainLocalAxeResult?.(room, this.view, axeIntent.intent, axeIntent.revision)) || acceptedPublicTarget);
             if (mode === "local-coherent" && !roomMode && !retainResult) {
@@ -1432,6 +1443,12 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
       return false;
     }
     if (input.room && this.readMode(input.room) === "local-coherent"
+      && this.isLocalZhihengPostIntent?.(input.room, action, input.extra ?? {})
+      && (!capture.instance || !this.isLocalComposureClockReady?.(this.view))) {
+      await this.refresh({ forceFresh: true, reason: "zhiheng-scope" });
+      return false;
+    }
+    if (input.room && this.readMode(input.room) === "local-coherent"
       && this.isLocalBetrothmentPostIntent?.(input.room, action, input.extra ?? {})
       && (!capture.instance || !this.isLocalComposureClockReady?.(this.view))) {
       await this.refresh({ forceFresh: true, reason: "betrothment-scope" });
@@ -1678,6 +1695,13 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
           && (room.meId === capture.viewerId || Boolean(isTestController && room.isTestController))
           && targetViewer === capture.viewerId && nextToken === capture.token && !write?.conflicted
           && Boolean(input.room && this.canRefreshLocalDauntlessFromPost?.(input.room, this.view, action, input.extra ?? {}));
+        const deferSelectedZhiheng = action === "trigger" && input.extra?.providerId === "sun_quan_zhiheng"
+          && raw.stale !== true && hadLocalCoherentRead && Boolean(capture.instance && capture.viewerId)
+          && Boolean(input.room && input.room.code === capture.code && input.room.meId === capture.viewerId)
+          && room.status === "playing" && room.code === capture.code
+          && (room.meId === capture.viewerId || Boolean(isTestController && room.isTestController))
+          && targetViewer === capture.viewerId && nextToken === capture.token && !write?.conflicted
+          && Boolean(input.room && this.canRefreshLocalZhihengFromPost?.(input.room, this.view, action, input.extra ?? {}));
         const deferSelectedBetrothment = action === "trigger" && input.extra?.providerId === "sun_shangxiang_betrothment"
           && raw.stale !== true && hadLocalCoherentRead && Boolean(capture.instance && capture.viewerId)
           && Boolean(input.room && input.room.code === capture.code && input.room.meId === capture.viewerId)
@@ -1830,7 +1854,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
           && Boolean(input.room && this.canRefreshLocalGreenDragonFromPost?.(input.room, room, this.view, action,
             input.extra?.providerId, input.extra?.cardId, input.extra?.cardIds));
         deferCavalryRefresh = deferSelectedCavalry;
-        deferEquipmentRefresh = deferSelectedEquipment || deferSelectedAxe || deferSelectedSelfSacrifice || deferSelectedDauntless || deferSelectedBetrothment || deferSelectedProdigalHealer;
+        deferEquipmentRefresh = deferSelectedEquipment || deferSelectedAxe || deferSelectedSelfSacrifice || deferSelectedDauntless || deferSelectedZhiheng || deferSelectedBetrothment || deferSelectedProdigalHealer;
         if (deferResult || deferSelectedDiscard || deferSelectedComposure || deferSelectedJianxiong || deferSelectedGanglie || deferSelectedLuoshen || deferSelectedFanjian || deferSelectedDodgeHint || deferSelectedDrawTwo || deferSelectedDying || deferSelectedJijiangDamage
           || deferSelectedGuoJia || deferSelectedGuoJiaLegacy || deferSelectedTriumphant || selectedRende || deferSelectedCommittedLoss || deferSelectedRetaliation || deferSelectedStargazing || deferSelectedLightning || deferSelectedEightTrigrams || deferCavalryRefresh || deferEquipmentRefresh || deferSelectedTargetHand || deferSelectedTargetPublic || deferSelectedBorrowedSword || deferSelectedDeflection || deferSelectedYinYang || deferSelectedGreenDragon) {
           // Only the authorized fresh GET may publish the successor and its clock.
