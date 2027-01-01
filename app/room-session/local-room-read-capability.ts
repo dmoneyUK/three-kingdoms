@@ -4,6 +4,7 @@ import type { LocalAxeReadIntent, LocalBorrowedSwordReadIntent, LocalComposureRe
 import { PRIVATE_HAND_REVEAL_DURATION_MS } from "../../game/private-hand.js";
 import { privateProofWindowContains } from "../../game/room-safety.js";
 import { cardDefinition } from "../../game/cards";
+import { parsePublicPanFengDefeat } from "../../game/pan-feng-defeat";
 import { normalizePublicSharedWindow, type PublicSharedResponseWindow } from "../../game/shared-response-presentation";
 import { projectOathRecoveryCandidate, projectOathSimultaneousRootCandidate } from "../presentation/projection/group-harvest";
 
@@ -2850,6 +2851,68 @@ export function isLocalPanFengAxeLethalSuccessor(current: Room | null, candidate
   const held = spent ? current.myHand.filter(card => card.id !== spent.id) : current.myHand;
   return new Set(held.map(card => card.id)).size === held.length && candidate.myHand.length === held.length
     && held.every(card => candidate.myHand.filter(next => sameCard(card, next)).length === 1);
+}
+
+/** W09 may leave a paid checkpoint before W12. The public view cannot prove
+ * no-rescue here. Keep the original scope without publishing this read. */
+export function isLocalPanFengAxeDefeatPending(current: Room | null, candidate: Room): boolean {
+  if (!localReadEnabled() || !current || candidate.code !== current.code || candidate.meId !== current.meId
+    || candidate.status !== "playing" || candidate.phase !== "resolving" || candidate.turnSeat !== null
+    || candidate.pending !== null || candidate.pendingDying !== null || candidate.isMyTurn || candidate.isMyAction
+    || candidate.currentAction?.kind !== "none" || candidate.currentAction.actorId !== null
+    || candidate.currentAction.legalActions.length !== 0 || !candidate.actionRevision
+    || candidate.actionRevision === current.actionRevision || !Number.isSafeInteger(current.publicPresentationTurn?.epoch)
+    || candidate.publicPresentationTurn?.epoch !== current.publicPresentationTurn?.epoch
+    || candidate.isTestRoom !== current.isTestRoom || candidate.isTestController !== current.isTestController) return false;
+  const dying = localPanFengDyingScope(current);
+  if (!dying) return false;
+  const root = localPanFengLossRoot(candidate, dying.root), before = dying.root;
+  if (!root || root.damageId !== before.damageId || root.lossId !== before.lossId
+    || root.target.id !== before.target.id || root.root.resolutionId !== before.root.resolutionId
+    || root.root.card.id !== before.root.card.id || root.root.card.kind !== before.root.card.kind
+    || root.root.card.suit !== before.root.card.suit || root.root.card.rank !== before.root.card.rank
+    || candidate.players.length !== current.players.length
+    || !current.players.every(old => candidate.players.filter(player => player.id === old.id
+      && player.seat === old.seat && player.alive === old.alive && player.hp === old.hp).length === 1)) return false;
+  return candidate.myHand.length === current.myHand.length
+    && current.myHand.every(card => candidate.myHand.filter(next => next.id === card.id && next.kind === card.kind
+      && next.suit === card.suit && next.rank === card.rank).length === 1);
+}
+
+/** The acknowledged no-rescue result belongs to the original Axe root. The
+ * public proof owns the defeat and next seat; player state only corroborates it. */
+export function isLocalPanFengAxeDefeatSuccessor(current: Room | null, candidate: Room): boolean {
+  if (!localReadEnabled() || !current || current.status !== "playing" || candidate.status !== "playing"
+    || candidate.code !== current.code || candidate.meId !== current.meId || !current.meId
+    || !current.actionRevision || !candidate.actionRevision || candidate.actionRevision === current.actionRevision
+    || candidate.isTestRoom !== current.isTestRoom || candidate.isTestController !== current.isTestController
+    || current.players.some(player => player.isBot || player.isTestPlayer && !(current.isTestRoom && current.isTestController))
+    || candidate.players.some(player => player.isBot || player.isTestPlayer && !(candidate.isTestRoom && candidate.isTestController))) return false;
+  const dying = localPanFengDyingScope(current), proof = parsePublicPanFengDefeat(candidate.publicPanFengDefeat);
+  if (!dying || !proof || proof.defeatedPlayerId !== current.meId || proof.rootEventId !== dying.root.rootId
+    || proof.rootResolutionId !== dying.root.root.resolutionId || proof.interactionId !== dying.root.interactionId
+    || proof.frameId !== dying.root.frameId || proof.costEventId !== dying.root.lossId
+    || proof.turnEpoch !== current.publicPresentationTurn?.epoch || proof.nextTurnEpoch !== candidate.publicPresentationTurn?.epoch
+    || candidate.turnSeat !== proof.nextSeat || candidate.phase !== "draw" || candidate.pending !== null
+    || candidate.isMyTurn || candidate.isMyAction || candidate.currentAction?.kind !== "turn"
+    || candidate.currentAction.actorId !== proof.nextPlayerId || candidate.currentAction.legalActions.length !== 0
+    || candidate.myHand.length !== 0) return false;
+  const owners = candidate.players.filter(player => player.id === current.meId);
+  const next = candidate.players.filter(player => player.id === proof.nextPlayerId && player.seat === proof.nextSeat);
+  const targets = candidate.players.filter(player => player.id === dying.root.target.id);
+  const oldOwner = current.players.find(player => player.id === current.meId);
+  if (owners.length !== 1 || !oldOwner || owners[0].alive || owners[0].hp !== 0 || owners[0].hero !== "pan-feng"
+    || owners[0].seat !== oldOwner.seat || next.length !== 1 || !next[0].alive
+    || candidate.players.filter(player => player.seat === proof.nextSeat).length !== 1
+    || targets.length !== 1 || !targets[0].alive || targets[0].seat !== dying.root.target.seat
+    || targets[0].hp !== dying.root.target.hp) return false;
+  const roots = (candidate.timelineHistory ?? candidate.timeline).filter(event => event.id === proof.rootEventId);
+  const root = roots[0], original = dying.root.root;
+  return roots.length === 1 && root.type === "card" && root.action === "play" && root.presentation !== false
+    && !root.privateToPlayerId && root.playedAs === undefined && !root.publicCardEffects?.length
+    && (!root.actorId || root.actorId === current.meId) && root.resolutionId === proof.rootResolutionId
+    && root.card.id === original.card.id && root.card.kind === "Attack" && root.card.suit === original.card.suit
+    && root.card.rank === original.card.rank;
 }
 
 /** The current viewer's lawful ordinary discard, used only to request a local coherent read. */
