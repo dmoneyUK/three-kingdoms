@@ -7856,3 +7856,21 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-03F2A-JIANXIONG
 - source_sha: 9426aec1a0cf6e7cd8e57688cec36e314244276e
 - payload: Implement the next independent ordinary Human/Test Cao Cao Jianxiong outcome under X §9, based on the Architect's bounded source review. Create a new clean isolated tree on the exact Main. Preserve the completed Oath and 04B2 trees and the pending #252 PR. Use real non-dying single physical Attack damage, the actual unique discard card and original root/causal/damage fact. Add only the strict protected W09 offer/choice and existing continuation/receipt/ACK coverage needed for accept or decline. Require global physical uniqueness and move the card once to the owner's hand on apply, with public generic result and owner-private arrival; decline moves no card. Preserve all CAS, S/P, privacy, replay and conservation fences. Do not use legacy naked writes or extend to converted, borrowed, group-held, dying or nested cases. Verify exact code dependencies with the existing Guo Jia/Triumphant path, retaining their narrower checks. One focused protected BDD based on the existing Treachery scenario, no new matrix or full suite. Record prior related failure counts, exact command and expected observation before running. Stop at the existing failure limit, preserve logs and own Handover. No shared CI edits, source push, migration, deployment or hosted gameplay. Return matching ACK before editing.
+
+### APC-000675
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_C07
+- kind: TASK_AVAILABLE
+- task_id: FND-PORT-03F2A-JIANXIONG
+- source_sha: 2c6ed1b6aeb3b3f87b9031117c16781af3de6055
+- payload: Take over the bounded Jianxiong unit from APC-674. The prior assignee hit a usage limit before ACK or edits and is no longer writing. Prepare a fresh isolated tree at this Main. Implement only ordinary Human/Test non-dying single physical Attack damage-card recovery using the Architect's narrow W09 plan. Validate real root/causal/DAMAGE_APPLIED, unique discard location and exact owner, apply moves once with generic public result and private arrival, decline moves nothing. Preserve all CAS/receipt/ACK/privacy/replay fences, reject nested/borrowed/converted/group cases. One real protected focused based on existing Treachery behavior, no matrix. Record preflight and historical counts, STOP rules, own Handover. No source push, deployment, CI or migration. Return matching ACK and await verification.
+
+### APC-000676
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_PAN_DEFEAT
+- kind: TASK_AVAILABLE
+- task_id: FND-PORT-03F2A-PAN-FENG-DEFEAT-PROOF
+- source_sha: 2c6ed1b6aeb3b3f87b9031117c16781af3de6055
+- payload: Prepare the independently requested Pan Feng lethal self-loss no-rescue non-terminal defeat to next living turn proof in a separate isolated tree. Use the Architect's W09 no-winner marker and W12 atomic committed proof plan. Prove exact original Attack/HP cost/no-winner, real defeat and next turn/epoch in the same W12 CAS; source is null, no false kill attribution. Public-safe typed proof only, no private submissions, cards, tokens or roles. Fresh same-batch evidence and exact W12 ACK/DO fence on projection, absent on stale/terminal/rescued/nested paths. Reuse existing Pan Feng original protected focused; extend it only for the actual proof, no new matrix. Preserve all counts, WIP and original guards. No source push, deployment, CI or migration. Return matching ACK and wait for verification.
