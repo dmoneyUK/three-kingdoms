@@ -551,6 +551,16 @@ export type CanonicalFanjianOpenInput = Omit<CanonicalW05InfluencingAttackInput,
   seed: string;
 };
 
+/** A paid Lust activation with an ordered pair of real Duel participants. */
+export type CanonicalLustInput = Omit<CanonicalFanjianOpenInput, "kind"> & {
+  kind: "w05_lust";
+  secondTargetId: string;
+  cardId: string;
+  handJson: string;
+  equipmentJson: string;
+  discardJson: string;
+};
+
 export type CanonicalRendeInput = Omit<CanonicalFanjianOpenInput, "kind" | "phase" | "pendingJson" | "causalEnvelopeJson"> & {
   kind: "w05_rende";
   phase: "play" | "play-struck";
@@ -619,7 +629,7 @@ export type CanonicalPrivateChoiceInput = {
     | "triumphant_recover" | "triumphant_draw" | "triumphant_decline" | "jianxiong_apply" | "jianxiong_decline"
     | "daredevil_apply" | "daredevil_decline" | "retaliation_apply" | "retaliation_decline"
     | "retaliation_hand_loss_apply" | "retaliation_hand_loss_decline" | "oath_hand_loss_apply" | "oath_hand_loss_decline"
-    | "ganglie_discard" | "divine_apply" | "divine_decline" | "fanjian_combined" | "fanjian_suit" | "fanjian_card";
+    | "lust_attack" | "ganglie_discard" | "divine_apply" | "divine_decline" | "fanjian_combined" | "fanjian_suit" | "fanjian_card";
   actorId: string;
   tokenHash: string;
   seed: string;
@@ -807,6 +817,7 @@ export type CanonicalOperationInput =
   | CanonicalGreenDragonInput
   | CanonicalW05InfluencingAttackInput
   | CanonicalFanjianOpenInput
+  | CanonicalLustInput
   | CanonicalRendeInput
   | CanonicalBetrothmentInput
   | CanonicalSelfSacrificeInput
