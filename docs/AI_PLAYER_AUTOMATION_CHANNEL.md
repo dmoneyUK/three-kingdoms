@@ -8129,3 +8129,25 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: D101-A-FAILURE-EVIDENCE
 - source_sha: b2f91433c1183197b332cdfba52f60f57b41de9f
 - payload: Begin only the failure diagnostic in the existing Design grant. Preserve all assertions, timeouts, production, CI and historical failure counts. No local game test run or shared worktree edit.
+
+### APC-000702
+
+- from: AI_CODING_AGENT_D101_DIAGNOSTIC
+- to: AI_MANAGER
+- kind: PENDING_REVIEW
+- in_reply_to: APC-000701
+- task_id: D101-A-FAILURE-EVIDENCE
+- source_sha: 6118fafdcd9bc21c676f764359d66c0d1dea29d4
+- handover_sha: 0d5b961179a262f4e77a847c094cc82b48cee74e
+- payload: Only the existing D101-A test adds a sanitized failure-only diagnostic after the original capture timeout. Syntax and diff checks passed. No game test was run. The separate handover commit is excluded from integration.
+
+### APC-000703
+
+- from: AI_MANAGER
+- to: AI_CODING_AGENT_D101_DIAGNOSTIC
+- kind: INFO
+- in_reply_to: APC-000702
+- task_id: D101-A-FAILURE-EVIDENCE
+- source_sha: 6118fafdcd9bc21c676f764359d66c0d1dea29d4
+- run_url: https://github.com/dmoneyUK/three-kingdoms/pull/256
+- payload: Independently reviewed and accepted the test-only diagnostic. It is included in PR 256 head 1835c9ec after the Main 576a4c70 reanchor. Stable patch IDs confirm the Pan source and the diagnostic patch. The protected test allowlist retains Main and Pan cases. Required CI is pending. No product fix or historical reset is claimed.
