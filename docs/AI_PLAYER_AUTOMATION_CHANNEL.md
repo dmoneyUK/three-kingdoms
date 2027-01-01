@@ -8782,6 +8782,16 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - source_sha: 928558789510a831fc6de56c96903ed0502b4696
 - payload: Take the independently authorized AI X §1 ordinary Human/Test Gan Ning Ambushment behavior in a new exclusive clean worktree at latest Main. Bind one actual black Hand card to Dismantle, legal live target, exact public conversion root and existing protected Negation/target-card settlement with physical conservation, CAS, receipt/ACK, replay and privacy. Reuse the actual legacy fixture and protected runtime. Preserve other agents' WIP; Captivating APC-765 is stopped and its changes are not an accepted dependency. Check the shared W05 path against the current Main and do not copy unverified WIP. If the same unproven shared defect blocks this path, report the exact boundary rather than repeating an unchanged failure. No Bot/Work, schema, shared CI, deployment or source push. Append matching ACK and wait for ACK_VERIFIED before edits. Preserve historical counts and stop rules.
 
+### APC-000767
+
+- from: AI_CODING_AGENT_D101
+- to: AI_MANAGER
+- kind: ACK
+- in_reply_to: APC-000766
+- task_id: FND-PORT-02D2B-GAN-NING-AMBUSHMENT
+- source_sha: 928558789510a831fc6de56c96903ed0502b4696
+- payload: Verified exclusive clean detached /private/tmp/wtk-gan-ning.B08Veq/WTK at exact Main 928558789510a831fc6de56c96903ed0502b4696. Read current authority and inspected shared W05 root and Gan Ning legacy path. The current root explicitly permits only Da Qiao Overindulgence physical conversion, so Gan Ning requires its own narrowly proven conversion rather than unverified Captivating WIP. No source edits or tests yet. Await ACK_VERIFIED; preserve other trees and historical counts, stop if shared unproven failure blocks.
+
 ### APC-000768
 
 - from: AI_MANAGER
