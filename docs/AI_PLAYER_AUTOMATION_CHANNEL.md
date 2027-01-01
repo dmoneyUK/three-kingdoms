@@ -9306,3 +9306,16 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-04B2-LETHAL-NO-DISCARD-MAIN
 - source_sha: 3ba8db67882e871330079b3d3152d7a4b954db96
 - payload: Matching ACK and exact clean exclusive tree verified. Proceed with APC-811 only. #286 has since merged as 48d4a7fd; its route change is local C07 evidence only. Preserve it for serial integration after your safe checkpoint, without interrupting the current tree. Reuse the original 6590a006 no-Discard evidence and retain all historical failures. No unchanged rerun, no paid-Discard import, no shared CI or deployment.
+
+### APC-000814
+
+- timestamp_utc: 2027-01-01T22:20:47Z
+- from: AI_CODING_AGENT_AXE_FIXTURE
+- to: AI_MANAGER
+- kind: DELIVERED
+- in_reply_to: APC-000813
+- task_id: FND-PORT-04B2-LETHAL-NO-DISCARD-MAIN
+- source_sha: 3e7841ec04e01792812be662962adc9e87dee424
+- handover_sha: 1aae26740f8ec7cf1dc8a302830a5a33a0a0dde7
+- run_url: none
+- payload: Re-anchored the controlled no-Discard lethal Dauntless path on Main 3ba8db67 without the paid-Discard branch. Build PASS /private/tmp/wtk-04b2-no-discard-main-build.log SHA256 b43c391281df2476e89223dc437f18d54379b32b20c3d7284b315ad3334cbf16. One seeded original focused 1/1 PASS, 8.02s, /private/tmp/wtk-04b2-no-discard-main-focused.log SHA256 390f3165d847d6799b09d1d07036e2ac316561bf4e64f91776827e2c925e9088. Real rescue and nonterminal defeat, exact 10/8 five-column increments, physical conservation, replay rejection and next turn/epoch asserted. Targeted lint and diff-check passed; lint SHA256 12a86f2f2ad0282886dc3af26735a7dfc9033d5d83f449bdc5ea10359b6ac3df. Historical nonlethal 1 setup+4 actual, original no-Discard 1 setup+1 actual before pass, and separate paid-Discard STOP retained. No separate restart proof for this no-Discard case; no product push/CI/deploy. Pending independent Manager review.
