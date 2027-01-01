@@ -53,7 +53,7 @@ R14 核对 [#249](https://github.com/dmoneyUK/three-kingdoms/pull/249) 的潘凤
 
 R15 核对 [#251](https://github.com/dmoneyUK/three-kingdoms/pull/251) 的潘凤斧非致死摸牌私有到达、同实例时钟与恢复出牌。该限定范围已合入， [Main CI/CD](https://github.com/dmoneyUK/three-kingdoms/actions/runs/53040387744) 成功。UX-07/08 的其他适用路径仍开放，固定场景分不变。致濒死分支由 [#253](https://github.com/dmoneyUK/three-kingdoms/pull/253) 补充真实救援、恢复出牌与私牌到达；其 PR CI 已通过，Main 流程运行中。
 
-R16 核对 [#252](https://github.com/dmoneyUK/three-kingdoms/pull/252) 的桃园结义或无懈可击付款来源读取，以及 [#256](https://github.com/dmoneyUK/three-kingdoms/pull/256) 的潘凤斧自损未获救援后的败亡与下一活座。#252 的 Main CI/CD 成功。#256 的 PR CI 全绿，Main 的 [bot API](https://github.com/dmoneyUK/three-kingdoms/actions/runs/53076099013) 出现既有流离断言失败及 C07/D64 自动推进超时，部署跳过，AI Manager 处理原日志。其余场景及 UX 实际接入仍开放，固定分不变。
+R16 核对 [#252](https://github.com/dmoneyUK/three-kingdoms/pull/252) 的桃园结义或无懈可击付款来源读取，以及 [#256](https://github.com/dmoneyUK/three-kingdoms/pull/256) 的潘凤斧自损未获救援后的败亡与下一活座。#252 的 Main CI/CD 成功。#256 的 PR CI 全绿，Main 的 [bot API](https://github.com/dmoneyUK/three-kingdoms/actions/runs/53076099013) 出现既有流离断言失败及 C07/D64 自动推进超时，部署跳过，AI Manager 处理原日志。[#258](https://github.com/dmoneyUK/three-kingdoms/pull/258) 仅补 C07 失败时的票据阶段耗时证据，根因仍未证实，计零产品分。其余场景及 UX 实际接入仍开放，固定分不变。
 
 ## AI Player 主责
 

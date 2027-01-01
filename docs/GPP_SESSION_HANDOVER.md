@@ -18,6 +18,8 @@ GPP 自己维护本文件。恢复时读 [GPP Guide](GAME_PRODUCT_PLANNER_GUIDE.
 
 - [#252](https://github.com/dmoneyUK/three-kingdoms/pull/252) 的付款来源读取已合入并发布。[#256](https://github.com/dmoneyUK/three-kingdoms/pull/256) 的潘凤斧未救败亡与下一活座已合入，Main 流程因既有流离断言失败及 C07/D64 自动推进超时跳过部署。
 
+- [#258](https://github.com/dmoneyUK/three-kingdoms/pull/258) 已合入 C07 失败票据阶段证据，根因未证实，Main CI 运行中。
+
 ## 接续
 
 - AI Manager 与 Architect 按 #243 的失败证据继续定位 C07，独立推进已授权的回合边界工作。UX 已合入 #213、#247、#251 的限定续读，已合入潘凤斧致濒死救援的限定续读，继续其他已有服务端证明的客户端行为。

@@ -21,6 +21,8 @@
 - [#231](https://github.com/dmoneyUK/three-kingdoms/pull/231) 仅补 DrawTwo 展示失败诊断，历史根因未证实，计零产品分。
 - #242 的 [Main CI](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52860613705) 因 Deflection 夹具失败跳过部署。[#241](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52860800041)、[#237](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52862920661)、[#231](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52863987424)、[#245](https://github.com/dmoneyUK/three-kingdoms/actions/runs/52865495977) 的 Main 自动 CI/CD 已成功。功能启用与设备验收仍各自核实。
 
+- [#258](https://github.com/dmoneyUK/three-kingdoms/pull/258) 合入 C07 失败票据阶段诊断，根因尚未证实；[Main CI](https://github.com/dmoneyUK/three-kingdoms/actions/runs/53078732435) 核对时运行中。
+
 ## 后续工作
 
 1. AI 已合入 [#240](https://github.com/dmoneyUK/three-kingdoms/pull/240) 的真实座位夹具修正，Main 自动发布已成功。AI Manager 跟进 [#243](https://github.com/dmoneyUK/three-kingdoms/pull/243) 合入后的 C07 失败时序证据；Architect 与负责人继续定位，未确认根因。
