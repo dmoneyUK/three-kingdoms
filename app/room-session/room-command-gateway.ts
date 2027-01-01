@@ -1154,6 +1154,14 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
   async command(input: RoomCommandInput<TRoom>): Promise<boolean> {
     if (this.activeTransitionRead) return false;
     const { action } = input;
+    const extra = input.extra ?? {};
+    const prodigalHealer = action === "trigger" && extra.providerId === "hua_tuo_prodigal_healer";
+    let commandExtra = extra;
+    if (prodigalHealer && "cardId" in extra) {
+      if ("cardIds" in extra || typeof extra.cardId !== "string" || !extra.cardId) return false;
+      const { cardId, ...rest } = extra;
+      commandExtra = { ...rest, cardIds: [cardId] };
+    }
     const bootstrap = action === "create" || action === "join";
     const background = action === "preview_harvest" || action === "heartbeat";
     const maintenance = action === "advance_timers";
@@ -1260,7 +1268,7 @@ export class RoomCommandGateway<TRoom extends RoomSessionRoom> {
         token: capture.token,
         ...(input.context ? { context: input.context } : {}),
         ...(traceId ? { uxTraceId: traceId } : {}),
-        ...(input.extra ?? {}),
+        ...commandExtra,
       };
       const { response, data: raw } = await this.timeoutJson<{ error?: string; token?: string; room?: unknown; stale?: boolean; attackDodgeUxTrace?: Record<string, unknown> }>("/api/rooms", {
         method: "POST",

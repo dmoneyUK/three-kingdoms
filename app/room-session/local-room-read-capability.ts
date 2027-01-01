@@ -243,8 +243,9 @@ export function localProdigalHealerPostIntent(current: Room, action: string, ext
     || current.turnSeat === null) return null;
   const option = current.currentAction!.triggerOptions!.find(item => item.effectId === "hua_tuo_prodigal_healer");
   const selection = option?.selection;
-  const cards = extra.cardId === undefined && Array.isArray(extra.cardIds) ? extra.cardIds : [];
-  const cardId = cards.length === 1 && typeof cards[0] === "string" ? cards[0] : null;
+  const cardId = typeof extra.cardId === "string" && !("cardIds" in extra) ? extra.cardId
+    : !("cardId" in extra) && Array.isArray(extra.cardIds) && extra.cardIds.length === 1
+      && typeof extra.cardIds[0] === "string" ? extra.cardIds[0] : null;
   const target = current.players.find(player => player.id === extra.targetId && player.alive
     && typeof player.hp === "number" && typeof player.maxHp === "number" && player.hp > 0 && player.hp < player.maxHp);
   // Lady Gan may open a separate private Prudence decision. Keep that path unchanged.

@@ -1172,6 +1172,7 @@ function v1Harness({ isLocalProdigalHealerSelection, validateLocalProdigalHealer
       requests.push({
         url: new URL(url, "http://component.invalid"),
         method: init.method ?? "GET",
+        body: init.body ? JSON.parse(String(init.body)) : null,
         mode: headers.get("X-WTK-Read-Mode"),
         tag: headers.get("If-None-Match"),
         cache: init.cache,
@@ -4087,10 +4088,15 @@ test("local Prodigal Healer binds the paid cost and recovery to the clocked view
     const pending = { ...done, phase: "resolving", isMyTurn: false, isMyAction: false,
       currentAction: { kind: "none", actorId: null, legalActions: [] } };
     const before = normalizeRoomData(raw), after = normalizeRoomData(done);
-    const extra = { providerId: "hua_tuo_prodigal_healer", cardIds: [card.id], targetId: "player-2" };
+    const extra = { providerId: "hua_tuo_prodigal_healer", cardId: card.id, targetId: "player-2" };
     assert.equal(isLocalProdigalHealerRead(before), true);
     const intent = localProdigalHealerPostIntent(before, "trigger", extra);
     assert.ok(intent);
+    assert.deepEqual(localProdigalHealerPostIntent(before, "trigger", {
+      providerId: extra.providerId, cardIds: [card.id], targetId: extra.targetId,
+    }), intent);
+    assert.equal(localProdigalHealerPostIntent(before, "trigger", { ...extra, cardIds: [card.id] }), null);
+    assert.equal(localProdigalHealerPostIntent(before, "trigger", { ...extra, cardIds: [kept.id] }), null);
     assert.equal(isLocalProdigalHealerPending(before, normalizeRoomData(pending), intent), true);
     assert.equal(isLocalProdigalHealerSuccessor(before, after, intent), true);
     assert.equal(isLocalProdigalHealerSuccessor(before, { ...after, meId: "player-2" }, intent), false);
@@ -4122,8 +4128,16 @@ test("local Prodigal Healer binds the paid cost and recovery to the clocked view
     await h.gateway.refresh({ viewerId: "player-1", forceFresh: true });
     const original = h.store.getSnapshot(), instance = h.gateway.view.instance;
     assert.ok(instance);
+    const requestCount = h.requests.length;
+    assert.equal(await h.gateway.command({ action: "trigger", name: "Hua Tuo", code: "ABCDE", room: original,
+      extra: { ...extra, cardIds: [kept.id] } }), false);
+    assert.equal(h.requests.length, requestCount);
     h.queue(json({ room: { ...pending, meId: "player-2", myHand: [] } }), v1Response({ value: pending }));
     assert.equal(await h.gateway.command({ action: "trigger", name: "Hua Tuo", code: "ABCDE", room: original, extra }), true);
+    const post = h.requests.find(request => request.method === "POST" && request.body?.action === "trigger");
+    assert.ok(post);
+    assert.deepEqual(post.body.cardIds, [card.id]);
+    assert.equal("cardId" in post.body, false);
     assert.equal(h.store.getSnapshot(), original, "the POST and pending checkpoint are not published");
     h.queue(v1Response({ value: done }));
     assert.equal(Boolean(await h.gateway.refresh({ forceFresh: true })), true);
