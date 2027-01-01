@@ -6,6 +6,19 @@ const ALLOWED_STAGES = new Set([
   "hero_selection_started", "hero_human_commit", "hero_route_reads", "hero_lease_renewal", "hero_decision",
   "hero_canonical_write", "begin_match", "work_consumed", "successor_schedule", "do_completion", "next_schedule",
 ]);
+const D1_AWAIT_KINDS = new Set(["read", "write", "batch_read", "batch_write", "batch_unknown"]);
+
+function parseLocalD1Await(value) {
+  const bounded = (n, max) => Number.isSafeInteger(n) && n >= 0 && n <= max;
+  if (!value || !bounded(value.startWallMs, Number.MAX_SAFE_INTEGER) || !bounded(value.elapsedMs, 180_000)
+    || typeof value.clockStable !== "boolean" || !bounded(value.uncovered, 4096) || !bounded(value.inFlight, 4096)
+    || !bounded(value.omitted, 4096) || !Array.isArray(value.spans) || value.spans.length > 96) return null;
+  if (value.spans.some((span) => !span || !D1_AWAIT_KINDS.has(span.kind)
+    || !bounded(span.startMs, value.elapsedMs) || !bounded(span.endMs, value.elapsedMs) || span.endMs < span.startMs)) return null;
+  return { startWallMs: value.startWallMs, elapsedMs: value.elapsedMs, clockStable: value.clockStable,
+    uncovered: value.uncovered, inFlight: value.inFlight, omitted: value.omitted,
+    spans: value.spans.map(({ kind, startMs, endMs }) => ({ kind, startMs, endMs })) };
+}
 
 function percentile(values, fraction) {
   if (values.length === 0) return null;
@@ -53,6 +66,53 @@ function unionOverlap(left, right) {
     else j += 1;
   }
   return total;
+}
+
+function summarizeLocalD1Await(trace, start, end, dispatch) {
+  const deadline = trace?.localDeadlineEvidence?.deadlineOffsetMs;
+  const observerEntries = trace?.localDeadlineEvidence?.observerSpanEvidence?.entries;
+  const observerAvailable = Number.isSafeInteger(deadline) && deadline > 0 && deadline <= end - start
+    && Array.isArray(observerEntries) && observerEntries.length <= 64
+    && observerEntries.every((entry) => Number.isSafeInteger(entry?.startOffsetMs)
+      && Number.isSafeInteger(entry?.endOffsetMs) && entry.startOffsetMs >= 0 && entry.endOffsetMs >= entry.startOffsetMs);
+  const observer = observerAvailable
+    ? intervalUnion(observerEntries.map(({ startOffsetMs, endOffsetMs }) => [startOffsetMs, endOffsetMs]), deadline) : [];
+  const ordered = [...dispatch].sort(([a], [b]) => a.atMs - b.atMs);
+  const usable = ordered.flatMap(([a, b], index) => {
+    const evidence = b.localD1Await;
+    if (!evidence || evidence.startWallMs < a.atMs - 25
+      || evidence.startWallMs + evidence.elapsedMs > b.atMs + 25) return [];
+    return [{ evidence, ordinal: index + 1 }];
+  });
+  const entries = usable.slice(-64).map(({ evidence: e, ordinal }) => {
+    const relative = e.spans.map(({ startMs, endMs }) => [e.startWallMs - start + startMs, e.startWallMs - start + endMs]);
+    const nominal = observerAvailable && e.clockStable ? intervalUnion(relative, deadline) : null;
+    const monotonic = intervalUnion(e.spans.map(({ startMs, endMs }) => [startMs, endMs]), e.elapsedMs);
+    return {
+      ordinal, dispatchElapsedMs: e.elapsedMs, clockStable: e.clockStable,
+      coveredSpans: e.spans.length, coveredUnionMs: unionDuration(monotonic),
+      uncoveredKnownCalls: e.uncovered, inFlight: e.inFlight, omittedSpans: e.omitted,
+      byKind: Object.fromEntries([...D1_AWAIT_KINDS].map((kind) => {
+        const spans = e.spans.filter((span) => span.kind === kind);
+        return [kind, { count: spans.length, durationMs: distribution(spans.map((span) => span.endMs - span.startMs)) }];
+      })),
+      longestSpans: [...e.spans].sort((a, b) => (b.endMs - b.startMs) - (a.endMs - a.startMs)).slice(0, 3)
+        .map(({ kind, startMs, endMs }) => ({ kind, startMs, durationMs: endMs - startMs })),
+      nominalObserverOverlapMs: nominal === null ? null : unionOverlap(nominal, observer),
+      verifiedObserverOverlapMs: null,
+    };
+  });
+  return {
+    pairedDispatches: ordered.length, usableDispatches: usable.length,
+    missingOrInvalidDispatches: ordered.length - usable.length, omittedDecisions: Math.max(0, usable.length - 64),
+    clock: "worker_monotonic_spans; cross_process_wall_offset_unverified",
+    coverage: "wrapped_d1_promises_only; known_unwrapped_calls_counted; other_direct_access_unknown",
+    overlap: "nominal_wall_alignment_only; cross_process_offset_unbounded; not_causation",
+    coveredUnionMs: distribution(entries.map((entry) => entry.coveredUnionMs)),
+    nominalObserverOverlapMs: distribution(entries.flatMap((entry) => entry.nominalObserverOverlapMs === null
+      ? [] : [entry.nominalObserverOverlapMs])),
+    entries,
+  };
 }
 
 function summarizeC07IntervalEvidence(trace, start, end, dispatch, links) {
@@ -135,6 +195,10 @@ export function parseBotRuntimeTimingLines(text) {
         }
         if (typeof value.ticketId === "string" && /^[0-9a-f-]{36}$/i.test(value.ticketId)) event.ticketId = value.ticketId;
         if (typeof value.cacheHit === "boolean") event.cacheHit = value.cacheHit;
+        if (value.stage === "dispatch_end") {
+          const awaitEvidence = parseLocalD1Await(value.localD1Await);
+          if (awaitEvidence) event.localD1Await = awaitEvidence;
+        }
         events.push(event);
       }
     } catch { /* Ignore Wrangler prefixes and unrelated Worker output. */ }
@@ -383,7 +447,8 @@ export function summarizeLocalC07FailureTimings(events, trace) {
       schedulePairs: schedules.length, predecessorSuccessorLinks: links.length,
       unpairedSuccessorSchedules: successors.length - schedules.length, missingOrAmbiguousLinks: schedules.length - links.length,
       dispatchesWithD1Counters: d1.length, dispatchEndsWithoutUsableD1: ends.length - d1.length,
-      unwrappedD1Coverage: "unavailable", d1ElapsedMs: "unavailable" },
+      unwrappedD1Coverage: "unknown_beyond_known_raw_calls",
+      d1ElapsedMs: "see_local_opt_in_d1_await_evidence" },
     dispatchLinkEvidence: { selection: "last_64_by_dispatch_start", limit: linkLimit,
       totalPairedDispatches: orderedDispatch.length, omitted: Math.max(0, orderedDispatch.length - linkLimit),
       pairedDispatchesWithoutPredecessor: orderedDispatch.filter(([a]) => !linkByStart.has(a)).length,
@@ -396,6 +461,7 @@ export function summarizeLocalC07FailureTimings(events, trace) {
       clock: "wall_clock_offsets; dispatch_pairs_require_elapsed_agreement; cross_process_skew_unverified",
       entries: dispatchLinks },
     intervalEvidence: summarizeC07IntervalEvidence(trace, start, end, dispatch, links),
+    localD1AwaitEvidence: summarizeLocalD1Await(trace, start, end, dispatch),
     linkedStageEvidence,
     d1CounterDeltas: Object.fromEntries(d1Keys.map((key) => [key, countStats(d1.map((sample) => sample[key]))])),
   };

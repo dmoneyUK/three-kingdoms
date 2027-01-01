@@ -279,19 +279,24 @@ function assertObserverPrivacy(view) {
 export async function runFourBotHeadless({ fullMatch = false,
   profile = fullMatch ? BOT_PROGRESS_PROFILES.FULL_MATCH : BOT_PROGRESS_PROFILES.LOCAL_SUSTAINED,
   deadlineMs = fullMatch ? FULL_MATCH_DEADLINE_MS : BOT_SMOKE_DEADLINE_MS,
-  onRoomCreated, onObservation, onLocalDeadline, postRequest = post } = {}) {
+  localC07D1AwaitEvidence = false, onRoomCreated, onObservation, onLocalDeadline, postRequest = post } = {}) {
   if (![BOT_PROGRESS_PROFILES.LOCAL_SUSTAINED, BOT_PROGRESS_PROFILES.HOSTED_INTEGRATION, BOT_PROGRESS_PROFILES.FULL_MATCH].includes(profile)) {
     throw new TypeError(`Unsupported four-Bot progression profile: ${String(profile)}`);
   }
   if (fullMatch !== (profile === BOT_PROGRESS_PROFILES.FULL_MATCH)) {
     throw new TypeError("Full-match ad hoc mode must be selected separately from the two smoke profiles.");
   }
+  if (localC07D1AwaitEvidence && profile !== BOT_PROGRESS_PROFILES.LOCAL_SUSTAINED) {
+    throw new TypeError("C07 D1 evidence is limited to the local sustained test.");
+  }
   if (profile === BOT_PROGRESS_PROFILES.HOSTED_INTEGRATION && deadlineMs > BOT_SMOKE_DEADLINE_MS) {
     throw new RangeError(`Hosted integration smoke cannot exceed ${BOT_SMOKE_DEADLINE_MS}ms.`);
   }
   const startedAt = Date.now();
   const overallDeadline = startedAt + deadlineMs;
-  const created = await postRequest("create", { name: "Headless Test Controller" }, overallDeadline);
+  const created = await postRequest("create", {
+    name: localC07D1AwaitEvidence ? "C07 D1 local smoke" : "Headless Test Controller",
+  }, overallDeadline);
   assert.equal(created.status, 201, `all-Bot Test Mode create failed: ${safeError(created.status, created.data)}`);
   const code = created.data?.room?.code;
   const token = created.data?.token;

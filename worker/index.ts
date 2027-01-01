@@ -46,6 +46,7 @@ interface Env {
   DB: D1Database;
   WTK_TEST_CAPABILITIES?: string;
   BOT_TEST_FAST_PACING?: string;
+  BOT_TEST_D1_AWAIT_EVIDENCE?: string;
   BOT_DEMO_ENABLED?: string;
   BOT_TEST_MODE_ENABLED?: string;
   BOT_POSTWRITE_SCHEDULER_ENABLED?: string;
@@ -214,6 +215,7 @@ async function setupTestCapabilities(env: Env) {
 function botSchedulerDiagnostics(env: Env, wakeSource: BotWakeSource, sink?: BotSchedulerDiagnosticContext["sink"], identity?: BotRoomIdentity): BotSchedulerDiagnosticContext {
   return {
     enabled: env.BOT_DIAGNOSTICS_ENABLED === "true",
+    localD1AwaitEvidenceEnabled: env.WTK_TEST_CAPABILITIES === "1" && env.BOT_TEST_D1_AWAIT_EVIDENCE === "true",
     issueDiagnosticsEnabled: env.BOT_ISSUE_DIAGNOSTICS_ENABLED === "true",
     // D74 runtime evidence is strictly sanitized, including local test output.
     // Never enable private hand/role decision traces through the runtime path.
