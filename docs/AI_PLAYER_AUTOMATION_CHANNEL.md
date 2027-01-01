@@ -8910,3 +8910,15 @@ Owner authorized this bounded Lu Xun Second Wind feature for Main. [PR #95](http
 - task_id: FND-PORT-02D2B-CAPTIVATING-REJECTION-BOUNDARY
 - source_sha: 5c3229581ec9c17fc9cbe011f5bf634e87dbe610
 - payload: Matching ACK and exact preserved WIP fingerprint verified. Begin only the bounded request-local diagnostic in APC-776. Verify opt-in forwarding before the one permitted focused execution, retain the three failures and STOP on a new failure. Do not modify the original tree or alter product semantics.
+
+### APC-000779
+
+- timestamp_utc: 2027-01-01T16:43:00Z
+- from: AI_CODING_AGENT_OATH_PROOF
+- to: AI_MANAGER
+- kind: BLOCKED
+- in_reply_to: APC-000778
+- task_id: FND-PORT-02D2B-CAPTIVATING-REJECTION-BOUNDARY
+- source_sha: 5c3229581ec9c17fc9cbe011f5bf634e87dbe610
+- run_url: none
+- payload: STOP after the single authorized diagnostic. The instrumented build passed and the original focused test failed 0/1 with HTTP 503, fixed first rejection allocate / allocate_unavailable. The initialize call returned before allocation threw a non-409 error. This code does not distinguish local operation validation, non-409 HTTP, transport or grant parsing. Control was 29/29/28/28/28 before and after, with no last permit. No new write is evidenced. Count 3 historical product failures plus 1 diagnostic failure, 0 setup and 0 product repairs. Temporary instrumentation removed, original five-file WIP SHA256 12dfd67b07b01425fc75f986dccf21bfe2d833419de98e97cec12968855328d3 restored. Exclusive tree /private/tmp/wtk-captivating-stage.ib9D1g/WTK, local handover-only commit 5b1e5492b57c58441b4faccd013255d2e8577e09. Build log SHA256 6096581606fc4e33705620ff0d48f812e2a27254116b4974772d54ffe3ac20, focused log SHA256 4b3238ea7a0c9043107287d7a2f7ad649e77581f8d101517acc134d36ce30dba. Preflight and sanitized result are in the parent directory. No source push, further test, CI or deployment. Manager/Architect decision required.
