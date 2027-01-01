@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { botMutationGuardedDatabase, withBotMutationGuard } from "../worker/bot-mutation-guard.ts";
+import { botMutationGuardedDatabase, createBotD1AccessStats, withBotD1AccessStats, withBotMutationGuard } from "../worker/bot-mutation-guard.ts";
 
 function fixture({ now = () => Date.now(), onWrite = () => {}, uuid = (() => {
   let sequence = 0;
@@ -120,4 +120,71 @@ test("D99 read-only requests do not create mutation intents", async () => {
     async () => database.prepare("SELECT status FROM rooms").bind().first(), { uuid });
   assert.equal(calls.prepare, 0);
   assert.equal(calls.finish, 0);
+});
+
+function batchFixture({ fail = false } = {}) {
+  const events = [];
+  const statement = (sql, parameters = []) => ({
+    sql,
+    parameters,
+    bind(...values) { return statement(sql, values); },
+  });
+  const database = botMutationGuardedDatabase({
+    prepare(sql) { return statement(sql); },
+    async batch(statements) {
+      events.push({ kind: "batch", statements: statements.map(({ sql, parameters }) => ({ sql, parameters })) });
+      if (fail) throw new Error("batch failed");
+      return statements.map(() => ({ success: true }));
+    },
+  });
+  const recovery = {
+    async prepareMutation(_identity, mutationId) { events.push({ kind: "prepare", mutationId }); },
+    async finishMutation(_identity, mutationId) { events.push({ kind: "finish", mutationId }); },
+  };
+  return { database, recovery, events };
+}
+
+test("D76 a mixed bound batch acquires and finishes one intent around the raw write", async () => {
+  const { database, recovery, events } = batchFixture();
+  const stats = createBotD1AccessStats();
+  await withBotD1AccessStats(stats, () => withBotMutationGuard(
+    { roomId: "room-1", roomCode: "ABCDE" }, recovery,
+    () => database.batch([
+      database.prepare("SELECT status FROM rooms WHERE id = ?").bind("room-1"),
+      database.prepare("UPDATE rooms SET status = ?").bind("ready"),
+    ]),
+    { uuid: () => "batch-intent" },
+  ));
+  assert.deepEqual(events, [
+    { kind: "prepare", mutationId: "batch-intent" },
+    { kind: "batch", statements: [
+      { sql: "SELECT status FROM rooms WHERE id = ?", parameters: ["room-1"] },
+      { sql: "UPDATE rooms SET status = ?", parameters: ["ready"] },
+    ] },
+    { kind: "finish", mutationId: "batch-intent" },
+  ]);
+  assert.deepEqual(stats, {
+    roundTrips: 1, readRoundTrips: 0, writeRoundTrips: 1, batchRoundTrips: 1,
+    statements: 2, readStatements: 1, writeStatements: 1, unknownStatements: 0,
+  });
+});
+
+test("D76 a failed bound batch still finishes its acquired intent", async () => {
+  const { database, recovery, events } = batchFixture({ fail: true });
+  await assert.rejects(withBotMutationGuard(
+    { roomId: "room-1", roomCode: "ABCDE" }, recovery,
+    () => database.batch([database.prepare("UPDATE rooms SET status = ?").bind("ready")]),
+    { uuid: () => "batch-intent" },
+  ), /batch failed/);
+  assert.deepEqual(events.map(({ kind }) => kind), ["prepare", "batch", "finish"]);
+  assert.equal(events[0].mutationId, events[2].mutationId);
+});
+
+test("D76 a read-only bound batch creates no mutation intent", async () => {
+  const { database, recovery, events } = batchFixture();
+  await withBotMutationGuard(
+    { roomId: "room-1", roomCode: "ABCDE" }, recovery,
+    () => database.batch([database.prepare("SELECT status FROM rooms WHERE id = ?").bind("room-1")]),
+  );
+  assert.deepEqual(events.map(({ kind }) => kind), ["batch"]);
 });

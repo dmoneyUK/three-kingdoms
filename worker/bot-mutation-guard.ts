@@ -260,7 +260,7 @@ export async function withBotMutationGuard<T>(
 
 function wrapStatement(statement: D1Statement, sql: string): D1Statement {
   preparedQueries.set(statement, sql);
-  return new Proxy(statement, {
+  const wrapped = new Proxy(statement, {
     get(target, property) {
       const value = Reflect.get(target, property, target);
       if (property === "bind" && typeof value === "function") {
@@ -286,6 +286,8 @@ function wrapStatement(statement: D1Statement, sql: string): D1Statement {
       return typeof value === "function" ? value.bind(target) : value;
     },
   });
+  preparedQueries.set(wrapped, sql);
+  return wrapped;
 }
 
 /** Wrap the route's D1 access so intent is durable immediately before writes. */
